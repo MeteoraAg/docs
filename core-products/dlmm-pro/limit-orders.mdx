@@ -2,7 +2,7 @@
 title: "Limit Orders"
 sidebarTitle: "Limit Orders"
 description: "How DLMM Pro limit orders rest at single ticks inside the pool, fill at the tick price, earn a share of the trading fee, and are canceled and closed."
-llmsDescription: "Explains DLMM Pro limit orders: a Token 2022 limit-order NFT plus a LimitOrder PDA seeded by the NFT mint, up to 25 ticks per order (LIMIT_ORDER_MAX_TICK) on one side, asks selling token X strictly above the current tick and bids buying token X with token Y at or below it, absolute and relative tick ids with a slippage band, one side per tick, fills at the tick price after LP liquidity reaches the tick, batch fills with pro-rata sharing inside a batch, the limit-order share of the trading fee with 50% to the protocol (LIMIT_ORDER_PROTOCOL_FEE_BPS) and 50% to makers, the 20% order referral share (LIMIT_ORDER_REFERRAL_FEE_BPS), cancel and close lifecycle, rent, and the CancelLimitOrder delegate permission."
+llmsDescription: "Explains DLMM Pro limit orders: a Token 2022 limit-order NFT plus a LimitOrder PDA seeded by the NFT mint, up to 25 ticks per order (LIMIT_ORDER_MAX_TICK) on one side, asks selling token X strictly above the current tick and bids buying token X with token Y at or below it, absolute and relative tick ids with a slippage band, one side per tick, fills at the tick price after LP liquidity reaches the tick, batch fills with pro-rata sharing inside a batch, the limit-order share of the trading fee with 50% to the protocol (LIMIT_ORDER_PROTOCOL_FEE_BPS) and 50% to makers, the 20% order referral share (LIMIT_ORDER_REFERRAL_FEE_BPS), partial fill swaps that place an order crossing the current price, cancel and close lifecycle, rent, and the CancelLimitOrder delegate permission."
 ---
 
 A DLMM Pro limit order is an amount of one token placed at one or more ticks inside the pool. When a swap moves the price to one of those ticks, it fills the order at that tick's exact price. Limit orders work on every DLMM Pro pool, alongside LP liquidity.
@@ -30,6 +30,7 @@ Each order tick charges the payer one tick's worth of rent, refunded when the or
 - Every tick is a usable tick of the pool's tick spacing.
 - For an ask, the lowest tick is strictly above the current tick. For a bid, the highest tick is at or below the current tick.
 - Any tick that still holds an unfilled order of the other side is not used. A tick can switch side once none of its orders is waiting to be filled.
+- At each tick, the tick's fulfilled amount on the order's side, plus its pending orders and the new amount, is at most `u64::MAX`.
 
 The pool must accept deposits from the owner, or the order fails with `InvalidActivationAccess`. `max_amount` caps the total deposit, transfer fee included, and a larger total fails with `ExceededSlippage`. An ask deposits token X and a bid deposits token Y, from the owner's token account. The payer of rent and the owner who signs and pays the tokens can be different accounts. The order can name a referral wallet, fixed for the life of the order.
 
@@ -74,6 +75,29 @@ A relative bid ladder with offsets `-3, -2, -1, 0` and a band of `[90, 110]` at 
 
 An ask ladder with offsets `1, 2, 3` and the same band uses 110, 120, 130 at current tick 105 and 100, 110, 120 at current tick 99.
 
+### Orders That Cross the Price
+
+The placement rules reject an ask at or below the current tick and a bid above it. To place an order like that, run a partial fill swap first and open the order afterwards. `swap_partial_fill` takes the same accounts as `swap` and a `tick_id_limit`. It fills as much of the input as it can without moving the price past that tick, and takes only the input it fills. The part of the input that can trade now trades at the pool's prices up to the limit, through LP liquidity and resting orders. The rest stays in the trader's wallet, and a limit order at `tick_id_limit` places it at that price.
+
+After a swap that reaches the limit, the current tick is where the placement rules accept an order at `tick_id_limit`:
+
+| Swap | Current tick after the fill | Order that can then be placed at `tick_id_limit` |
+| --- | --- | --- |
+| Sell X for Y | `tick_id_limit - 1` | An ask, which must be strictly above the current tick |
+| Sell Y for X | `tick_id_limit` | A bid, which can sit on the current tick |
+
+With tick spacing 10 and the current tick at 105, a seller of X who wants to sell at tick 100 cannot place that ask directly. A partial fill swap with `tick_id_limit` 100 trades down to the price of tick 100 and leaves the current tick at 99, and an ask at 100 is then accepted. A buyer of X who wants a bid at tick 110 runs a partial fill swap with `tick_id_limit` 110, which leaves the current tick at 110, and then opens the bid.
+
+What to know about the swap:
+
+- The fill is best-effort over the tick arrays the transaction passes. If a tick array with liquidity before the limit is missing, the swap stops short of the limit and returns the rest of the input, so a long fill can take more than one transaction. The tick array that holds `tick_id_limit` has to be passed too when it holds liquidity. Read the pool's current tick after the swap and before opening the order, because the order is accepted only if the tick is where the table above says.
+- `tick_id_limit` does not have to be a multiple of the tick spacing, but it has to be inside the tick range, or the swap fails with `InvalidParameters`. Leaving it unset fills as much as the tick arrays passed allow, with no limit price.
+- A move through a range with no liquidity is free. When the liquidity runs out before the limit, or the pool has none, the price still moves to the limit, nothing more is filled, and no trading fee is charged for the move.
+- With a limit set, a swap that fills nothing can still succeed, for example when the price has already reached the limit and `minimum_output_amount` is 0. With no limit, the swap must fill at least one unit of input, or it fails with `LiquidityIsZero` when the pool has no liquidity in that direction, or `NothingFilled` when there is liquidity but nothing was filled.
+- `fee_limit` bounds the transfer fee of either mint and the trading fee, and is checked once some input is filled. `minimum_output_amount` is measured after the output transfer fee.
+- A partial fill swap that moves the price without transferring a token emits `EvtPoolUpdate` instead of `EvtSwap`, with the pool's tick and price before and after.
+
+See [`swap_partial_fill`](/developer-guides/dlmm-pro/program/instructions#swap_partial_fill) for its arguments and accounts, and the TypeScript SDK reference for [`quotePartialFill`](/developer-guides/dlmm-pro/typescript-sdk/reference#quotepartialfill), which returns the tick arrays to pass, and [`swapPartialFill`](/developer-guides/dlmm-pro/typescript-sdk/reference#swappartialfill).
 
 ## How Orders Fill
 
@@ -141,7 +165,7 @@ flowchart LR
 
 Filled proceeds are not sent automatically. Canceling is how you collect: you can cancel some ticks or all of them, and each canceled tick pays out its unfilled amount, its filled proceeds and its fee share. Once every tick is canceled, close the order to burn the NFT and get its rent back.
 
-Opening an order counts as a deposit and canceling one counts as a withdrawal. On a pool with [activation rules](/core-products/dlmm-pro/pool-creation-and-activation#activation-rules), an order can be opened only once deposits are open and canceled only once withdrawals are open, unless the order's owner is the whitelisted wallet for that action. A pause on deposits also blocks new orders. Cancels are never paused.
+Opening an order counts as a deposit and canceling one counts as a withdrawal. On a pool with [activation rules](/core-products/dlmm-pro/pool-creation-and-activation#activation-rules), an order can be opened only once deposits are open and canceled only once withdrawals are open, unless the order's owner is the whitelisted wallet for that action. A pause on deposits also blocks new orders. Pool status never pauses a cancel, but the [circuit breaker](/core-products/dlmm-pro/pool-creation-and-activation#circuit-breaker) can disable canceling and closing orders.
 
 ### Cancel and Close Details
 
