@@ -215,12 +215,10 @@ Reading the result:
 | --- | --- |
 | `amount_in` | Input the swapper pays, including `transfer_fee_in`. It is 0 when nothing is filled. |
 | `amount_left` | Input the swapper keeps: `input_amount` minus `amount_in`. The program does not take it from the user account. |
-| `transfer_fee_excluded_out_amount` | What the swapper receives, after the output mint's transfer fee. The program compares this with `minimum_output_amount`. |
-| `out_amount`, `transfer_fee_out`, `transfer_fee_in` | Output the pool sends, and the output and input mint transfer fees. |
-| `mm_fee`, `limit_order_fee`, `protocol_fee`, `host_fee`, `partner_fee` | How the trading fee splits. |
-| `next_sqrt_price`, `next_tick_id`, `next_liquidity` | Pool state after the swap. |
 
-The quote does not check `minimum_output_amount`, the `fee_limit` argument or the circuit breaker. Compare `transfer_fee_excluded_out_amount` with your minimum yourself, and check the `fee_limit` bounds against the pool's trading fee and the two mints' transfer fees. Unlike `quote_exact_in`, it returns `Ok` whatever part of the input is left, because leaving input unfilled is what the instruction is for. When `tick_id_limit` is `None` and nothing is filled it fails with `NothingFilled`. When the pool's current tick is already past `tick_id_limit` in the swap direction, the quote returns `amount_in` 0, `amount_left` equal to `input_amount`, and the pool state unchanged.
+The other fields are those of `QuoteExactInResult` above, without `consumed_in_amount`.
+
+The quote does not check `minimum_output_amount`, the `fee_limit` argument or the circuit breaker, so compare `transfer_fee_excluded_out_amount` with your minimum yourself. Unlike `quote_exact_in`, a quote with input left is a normal result. When `tick_id_limit` is `None` and nothing is filled it fails with `NothingFilled`. When the price has already reached `tick_id_limit`, the quote returns `amount_in` 0, `amount_left` equal to `input_amount`, and the pool state unchanged.
 
 ## Checking the Circuit Breaker
 
@@ -254,21 +252,7 @@ pub fn is_action_enabled(
 }
 ```
 
-`ActionGroup` has one variant per group of instructions, and the variant's number is its bit in `CircuitBreaker::disabled_actions`:
-
-| Group | Bit | Instructions |
-| --- | --- | --- |
-| `Swap` | 0 | `swap`, `swap_partial_fill` |
-| `AddLiquidity` | 1 | `open_position`, `expand_position`, `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance` |
-| `RemoveLiquidity` | 2 | `remove_liquidity`, `remove_liquidity_by_bps` |
-| `OpenLimitOrder` | 3 | `open_limit_order` |
-| `CloseLimitOrder` | 4 | `cancel_limit_order`, `close_limit_order` |
-| `ClaimFee` | 5 | `claim_fee`, `claim_protocol_fee2`, `claim_partner_fee` |
-| `ClaimReward` | 6 | `claim_reward` |
-| `PositionManagement` | 7 | `close_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `update_position_delegate_permission`, `update_limit_order_delegate_permission` |
-| `RewardManagement` | 8 | `initialize_reward`, `set_reward_emission`, `withdraw_ineligible_rewards`, `update_reward_authority` |
-| `CreatePool` | 9 | `initialize_pool_with_static_config`, `initialize_pool_with_dynamic_config`, `initialize_launch_pool` |
-| `Maintenance` | 10 | `initialize_tick_array`, `initialize_tick_bitmap_extension`, `increase_oracle_length`, `refresh_fees_and_rewards` |
+`ActionGroup` has one variant per group of instructions, and the variant's number is its bit in `CircuitBreaker::disabled_actions`. [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker) lists the instructions in each group.
 
 A disabled instruction fails with `ActionDisabled`. The quote functions do not read the circuit breaker, so check `ActionGroup::Swap` yourself before you send a swap.
 
@@ -988,7 +972,7 @@ pub fn quote_partial_fill(
 ) -> Result<QuotePartialFillResult>
 ```
 
-Quotes a `swap_partial_fill` with the same traversal, fees and rounding as `quote_exact_in`. It takes the same `QuoteExactInParams`, where `input_amount` is the most the swapper pays and `has_referral` and `swapper` mean the same. `tick_id_limit` is the price limit of the instruction. The swap fills up to it and stops with the pool's price on the limit: for a sale of X the current tick ends at `tick_id_limit - 1`, and for a sale of Y at `tick_id_limit`. The limit does not have to be a multiple of the tick spacing. It can lie in a range without liquidity, and the price still moves to it for free. Without a limit the swap fills as much as the supplied tick arrays allow, and stops only on an initialized tick. The fill is best effort over the arrays you supplied: when an array with liquidity before the limit is missing, the quote stops short and returns the rest as `amount_left`. Supply the array that holds `tick_id_limit` as well whenever it has liquidity, even if all of that liquidity lies past the limit, because the program cannot tell where its ticks are without reading it.
+Quotes a `swap_partial_fill` with the same traversal, fees and rounding as `quote_exact_in`. It takes the same `QuoteExactInParams`, where `input_amount` is the most the swapper pays and `has_referral` and `swapper` mean the same. `tick_id_limit` is the price limit of the instruction. A swap with enough input fills up to it and stops with the pool's price on the limit: for a sale of X the current tick ends at `tick_id_limit - 1`, and for a sale of Y at `tick_id_limit`. The limit does not have to be a multiple of the tick spacing. It can lie in a range without liquidity, and the price still moves to it for free. Without a limit the swap fills as much as the supplied tick arrays allow, and when input is left it stops on an initialized tick. The fill is best-effort over the arrays you supplied: when an array with liquidity before the limit is missing, the quote stops short and returns the rest as `amount_left`. Supply the array that holds `tick_id_limit` as well whenever it has liquidity, even if all of that liquidity lies past the limit, because the program cannot tell where its ticks are without reading it.
 
 ```text
 pub struct QuotePartialFillResult {
@@ -1025,7 +1009,7 @@ pub struct QuotePartialFillResult {
 | `mm_fee`, `limit_order_fee`, `protocol_fee`, `host_fee`, `partner_fee` | The fee split, as in `QuoteExactInResult`. |
 | `next_sqrt_price`, `next_tick_id`, `next_liquidity` | The pool's price, current tick and active liquidity after the swap. |
 
-When the swap takes no input but moves the price, the program emits `EvtPoolUpdate` instead of `EvtSwap`, and `amount_in` is 0. When the pool's current tick is already past `tick_id_limit` in the swap direction, the instruction leaves the pool as it is. The quote returns `amount_left` equal to `input_amount`, `amount_in` 0 and the pool's current price, tick and liquidity. `minimum_output_amount`, `fee_limit` and the circuit breaker are not part of the quote.
+When the swap takes no input but moves the price, the program emits `EvtPoolUpdate` instead of `EvtSwap`, and `amount_in` is 0. When the price has already reached `tick_id_limit`, the instruction leaves the pool as it is. The quote returns `amount_left` equal to `input_amount`, `amount_in` 0 and the pool's current price, tick and liquidity. `minimum_output_amount`, `fee_limit` and the circuit breaker are not part of the quote.
 
 Errors: `AmountIsZero` for a zero input and when the input mint's transfer fee takes the whole input, `InvalidParameters` for a `tick_id_limit` outside the tick bounds, `NothingFilled` when `tick_id_limit` is `None` and no input is taken, and the other errors of `quote_exact_in`, of which `LiquidityIsZero` applies only when `tick_id_limit` is `None`.
 
@@ -1359,7 +1343,7 @@ Fee split and curve math. Each returns `Result` unless its signature shows other
 
 ### `PoolError`
 
-`PoolError` is the program's error enum, with the same names, codes and messages as the IDL: 56 variants from `MathOverflow` (6000) to `UnexpectedCircuitBreakerState` (6055). Commons 0.2.0 adds `NothingFilled` (6051), `InvalidRentReceiver` (6052), `ActionDisabled` (6053), `PoolAuthorityMustBeReadOnly` (6054) and `UnexpectedCircuitBreakerState` (6055). See [Program Errors](/developer-guides/dlmm-pro/program/errors) for the full table. The crate returns these variants:
+`PoolError` is the program's error enum, with the same names, codes and messages as the IDL: 56 variants from `MathOverflow` (6000) to `UnexpectedCircuitBreakerState` (6055). See [Program Errors](/developer-guides/dlmm-pro/program/errors) for the full table. The crate returns these variants:
 
 | Error | Returned by |
 | --- | --- |

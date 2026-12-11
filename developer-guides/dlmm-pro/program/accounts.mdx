@@ -34,7 +34,7 @@ The program ID is `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` on mainnet and d
 | Operator | `"operator"`, whitelisted address | `deriveOperator` |
 | TokenBadge (access registry program) | `"token_badge"`, mint | `deriveTokenBadge` |
 
-The pool authority `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru` signs token transfers out of the reserve and reward vaults. It holds no data until an operator runs `initialize_circuit_breaker`, and it may not exist as an account at all before that. From then on it is a [CircuitBreaker](#circuitbreaker) account owned by the program.
+The pool authority `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru` signs token transfers out of the reserve and reward vaults. It holds no data until an operator runs `initialize_circuit_breaker`, which turns it into a [CircuitBreaker](#circuitbreaker) account owned by the program.
 
 A tick array index is `floor(floor(tick_id / tick_spacing) / 128)`. The SDK helper `tickIndexFromId` computes it.
 
@@ -435,34 +435,16 @@ The average tick over an interval is `(tick_cumulative_end - tick_cumulative_sta
 
 ## CircuitBreaker
 
-`CircuitBreaker` is the global switch that turns groups of user instructions off for every pool. It lives in the pool authority PDA (seed `"pool_auth"`, address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`), so each user instruction can check it with the `pool_authority` account it already takes. The size is 64 bytes with no tail, 72 bytes with the discriminator.
+`CircuitBreaker` is the global switch that turns groups of user instructions off for every pool. It lives in the pool authority PDA (seed `"pool_auth"`, address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`), so each user instruction checks it through the `pool_authority` account it takes. The size is 64 bytes with no tail, 72 bytes with the discriminator.
 
-An operator with the CircuitBreaker permission creates the account with `initialize_circuit_breaker`, which allocates it with every action enabled. Before that the pool authority holds no circuit breaker and every action is enabled. Creating it also changes the owner of the pool authority from the system program to the DLMM Pro program. It still signs the token transfers out of the reserves, so a transfer hook program receives a program-owned account as the transfer authority. Nothing closes the account again. `set_circuit_breaker` replaces `disabled_actions` and emits `EvtSetCircuitBreaker`. The SDK reads the account with `client.state.fetchCircuitBreaker()`, which returns `null` while it does not exist, and `isActionEnabled` tests a group.
+Until an operator with the CircuitBreaker permission runs `initialize_circuit_breaker`, the pool authority is owned by the system program, or does not exist, and every action is enabled. The instruction creates the account with nothing disabled, and nothing closes it again. `set_circuit_breaker` replaces `disabled_actions` and emits `EvtSetCircuitBreaker`. The SDK reads the account with `client.state.fetchCircuitBreaker()`, which returns `null` while it does not exist.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `disabled_actions` | `u64` | Bitmask of disabled `ActionGroup` values. A set bit disables the group, and zero enables everything. |
-| `nonce` | `u64` | Counter that every `set_circuit_breaker` increments. The instruction takes `expected_nonce` and fails with `UnexpectedCircuitBreakerState` unless it equals the current value, so a transaction built before another update cannot apply, even if `disabled_actions` went back to the value it was built from. The counter wraps after 2^64 updates. |
+| `nonce` | `u64` | Counter that every `set_circuit_breaker` increments. The instruction takes `expected_nonce` and fails with `UnexpectedCircuitBreakerState` unless it equals the current value, so a transaction built before another update cannot apply, even if `disabled_actions` went back to the value it was built from. |
 
-Bit `i` of `disabled_actions` is the `ActionGroup` with value `i`. A disabled group makes its instructions fail with `ActionDisabled`. Admin and operator instructions are never disabled.
-
-| Bit | `ActionGroup` | Instructions |
-| --- | --- | --- |
-| 0 | Swap | `swap`, `swap_partial_fill` |
-| 1 | AddLiquidity | `open_position`, `expand_position`, `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance` |
-| 2 | RemoveLiquidity | `remove_liquidity`, `remove_liquidity_by_bps` |
-| 3 | OpenLimitOrder | `open_limit_order` |
-| 4 | CloseLimitOrder | `cancel_limit_order`, `close_limit_order` |
-| 5 | ClaimFee | `claim_fee`, `claim_protocol_fee2`, `claim_partner_fee` |
-| 6 | ClaimReward | `claim_reward` |
-| 7 | PositionManagement | `close_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `update_position_delegate_permission`, `update_limit_order_delegate_permission` |
-| 8 | RewardManagement | `initialize_reward`, `set_reward_emission`, `withdraw_ineligible_rewards`, `update_reward_authority` |
-| 9 | CreatePool | `initialize_pool_with_static_config`, `initialize_pool_with_dynamic_config`, `initialize_launch_pool` |
-| 10 | Maintenance | `initialize_tick_array`, `initialize_tick_bitmap_extension`, `increase_oracle_length`, `refresh_fees_and_rewards` |
-
-`set_circuit_breaker` rejects a `disabled_actions` value with a bit above bit 10, and a value equal to the current one, with `InvalidParameters`. Unlike `pool_status`, the circuit breaker can also disable removing liquidity (RemoveLiquidity) and closing or canceling limit orders (CloseLimitOrder). Disabling a group does not pause anything that depends on time: base fee schedules keep advancing from the pool activation point, the dynamic fee keeps decaying, rewards keep accruing and vesting keeps unlocking.
-
-`close_position` and `remove_position` only close an empty position, so while RemoveLiquidity, ClaimFee or ClaimReward is disabled a position that still holds liquidity, fees or rewards cannot be closed, even with PositionManagement enabled.
+Bit `n` of `disabled_actions` is the `ActionGroup` with value `n`, and a disabled group makes its instructions fail with `ActionDisabled`. [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker) lists the instructions in each group.
 
 ## TokenBadge
 

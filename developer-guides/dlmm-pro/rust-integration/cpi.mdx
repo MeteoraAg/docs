@@ -25,7 +25,7 @@ The integration contract is the deployed program ID, the published IDL and the T
 
 The pool authority is a PDA of the seed `pool_auth` under the program. It owns every reserve and reward vault and signs the transfers out of them, so it is the transfer authority a transfer hook sees for tokens leaving the pool.
 
-It also holds the global circuit breaker. Until an operator runs `initialize_circuit_breaker`, the pool authority holds no data, may not exist as an account, and every action is enabled. After that it is an account of the DLMM Pro program that holds a `CircuitBreaker`, a bitmask of disabled groups of instructions. Every user instruction requires `pool_authority` and checks the circuit breaker: a disabled group fails with `ActionDisabled`. Pass `pool_authority` read-only on every user instruction. A writable pool authority fails with `PoolAuthorityMustBeReadOnly`, because a write lock on it would stop every other user transaction from running in parallel. The generated `dlmm_pro::cpi::accounts` structs pass it read-only.
+It also holds the global circuit breaker once an operator has initialized it. Every user instruction takes `pool_authority` and fails with `ActionDisabled` while the circuit breaker disables its group. Pass it read-only: a writable pool authority fails with `PoolAuthorityMustBeReadOnly`. The generated `dlmm_pro::cpi::accounts` structs pass it read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
 
 ```rust
 use anchor_lang::prelude::*;
@@ -242,7 +242,7 @@ Compute cost depends on the position width, the number of tick arrays and the ho
 
 ## Account Reference
 
-Tables list the accounts in IDL order. Mut means the account is writable in the CPI, and a writable account must also be writable in the outer transaction. Optional accounts are marked in the notes. Every user instruction takes `pool_authority`, and it must be read-only (`PoolAuthorityMustBeReadOnly` otherwise). It carries the circuit breaker, so an instruction whose group is disabled fails with `ActionDisabled`.
+Tables list the accounts in IDL order. Mut means the account is writable in the CPI, and a writable account must also be writable in the outer transaction. Optional accounts are marked in the notes.
 
 ### Swap Accounts
 
@@ -270,46 +270,25 @@ Arguments: `parameters: SwapExactInParameters { input_amount, minimum_output_amo
 
 ### Swap Partial Fill Accounts
 
-`swap_partial_fill` swaps as much of `input_amount` as it can without moving the price past `tick_id_limit`, and takes only the input it fills. The rest stays in `user_token_in`. Its accounts are the same as those of `swap`, in the same order.
+`swap_partial_fill` swaps as much of `input_amount` as it can without moving the price past `tick_id_limit`, and takes only the input it fills. The rest stays in `user_token_in`. Its accounts and remaining accounts are those of `swap`, in the same order.
 
-| Account | Mut | Signer | What it is and how to derive it |
-| --- | --- | --- | --- |
-| `pool` | Yes | | The pool. |
-| `pool_authority` | | | The constant pool authority. It is read-only and carries the circuit breaker. |
-| `tick_array_bitmap_extension` | Yes | | Optional. `derive_tick_array_bitmap_extension(pool)`. Pass it when the pool has an extension. |
-| `reserve_x` | Yes | | `derive_reserve(token_x_mint, pool)`, also stored in the pool. Must match the pool. |
-| `reserve_y` | Yes | | The same for Y. |
-| `user_token_in` | Yes | | The account the input is paid from. `user` is the transfer authority, so it must be the account's owner or approved delegate. The token program enforces this at transfer. |
-| `user_token_out` | Yes | | The swapper's account for the output token. Its mint decides the direction: a mint equal to the pool's token Y mint means a sale of X. |
-| `referral` | Yes | | Optional. A token account that receives the host fee. It must hold the fee token: the output mint, or token Y on a pool with `CollectFeeMode.OnlyY`. It can be the swapper's own account. |
-| `token_x_mint` | | | Stored in the pool. Must match. |
-| `token_y_mint` | | | Stored in the pool. Must match. |
-| `oracle` | Yes | | `derive_oracle(pool)`. |
-| `user` | | Yes | The swapper. A wallet that signs the transaction, or a PDA that your program signs for. |
-| `token_x_program` | | | The token program of mint X. `token_x_flag` in the pool is 0 for Token and 1 for Token 2022. |
-| `token_y_program` | | | The same for Y. |
-| `memo_program` | | | The memo program. Required even when no memo is written. |
-| `event_authority` | | | The event authority PDA. |
-| `program` | | | The DLMM Pro program. |
-
-Arguments: `parameters: SwapPartialFillParameters { input_amount, minimum_output_amount, tick_id_limit, fee_limit }` and `remaining_accounts_info`. Remaining accounts: hook accounts for the slices above, then the tick arrays. The direction is not an argument.
+Arguments: `parameters: SwapPartialFillParameters { input_amount, minimum_output_amount, tick_id_limit, fee_limit }` and `remaining_accounts_info`. The direction is not an argument.
 
 | Argument | Meaning |
 | --- | --- |
-| `input_amount` | The most the swapper is willing to pay, including the input mint's transfer fee. 0 fails with `AmountIsZero`. A swap whose input is taken whole by the input mint's transfer fee also fails with `AmountIsZero`. |
+| `input_amount` | The most the swapper pays, including the input mint's transfer fee. 0 fails with `AmountIsZero`, and so does an input that the transfer fee takes whole. |
 | `minimum_output_amount` | The least the swapper receives after the output mint's transfer fee. The check runs even when nothing is filled, and 0 means no minimum. |
-| `tick_id_limit` | `Option<i32>`. The price limit, in `MIN_TICK_ID` to `MAX_TICK_ID`, or `InvalidParameters`. It does not have to be a multiple of the tick spacing. |
-| `fee_limit` | `FeeLimit { max_transfer_fee_input_mint_bps, max_transfer_fee_output_mint_bps, max_trading_fee_numerator }`, each an `Option`. `None` sets no bound. The transfer fee bounds compare with the mint's current transfer fee in basis points, and the trading fee bound with the trading fee numerator of the swap. A fee above its bound fails with `ExceededSlippage`. The bounds are checked only when some input is filled. |
+| `tick_id_limit` | `Option<i32>`. The tick the price must not move past, in `MIN_TICK_ID` to `MAX_TICK_ID`, or `InvalidParameters`. It does not have to be a multiple of the tick spacing. `None` sets no limit. |
+| `fee_limit` | `FeeLimit { max_transfer_fee_input_mint_bps, max_transfer_fee_output_mint_bps, max_trading_fee_numerator }`, each an `Option`, and `None` sets no bound. A fee above its bound fails with `ExceededSlippage`. The bounds are checked only when some input is filled. |
 
-How `tick_id_limit` works:
+What to plan for:
 
-- With a limit, the swap fills as much as it can until the price reaches the limit. After the fill, `tick_current_id` is `tick_id_limit - 1` for a sale of X and `tick_id_limit` for a sale of Y, with the price on the price of `tick_id_limit`. That is the state in which an ask (sale of X) or a bid (sale of Y) at `tick_id_limit` can be placed with `open_limit_order`. The price reaches the limit even when no initialized tick sits there.
-- The price moves through a range without liquidity for free. When the liquidity runs out before the limit, or the pool has none, the price still moves to the limit, nothing more is filled, and the rest of the input stays with the swapper. No trading fee is charged for that move.
-- The fill is best effort over the tick arrays you pass. When an array with liquidity before the limit is missing, the swap stops short of the limit and keeps the rest of the input with the swapper. Pass the array that holds `tick_id_limit` too whenever it has liquidity, even if all of that liquidity lies past the limit, or the swap stops short. Check `tick_current_id` before you place an order at the limit.
-- When the price has already reached the limit in the swap direction, the call succeeds without changing the pool, after the usual activation and status checks. It fails with `ExceededSlippage` when `minimum_output_amount` is not 0, because nothing is received.
-- With `None` there is no limit. The swap fills as much as the supplied tick arrays allow, like an exact-in swap that keeps what it cannot fill. It must fill at least one unit of input. It fails with `LiquidityIsZero` when no tick array in the swap direction holds liquidity, and with `NothingFilled` when there is liquidity but nothing was filled, for example because the tick arrays that hold it were not passed.
+- A fill that reaches the limit leaves `tick_current_id` at `tick_id_limit - 1` for a sale of X and at `tick_id_limit` for a sale of Y, so an ask (sale of X) or a bid (sale of Y) can then be opened at `tick_id_limit` with `open_limit_order`, when that tick is a multiple of the tick spacing.
+- The fill is best-effort over the tick arrays you pass. When an array with liquidity before the limit is missing, the one that holds the limit included, the swap stops short and the rest of the input stays with the swapper. Read `tick_current_id` before you place an order at the limit.
+- A call whose price has already reached the limit succeeds without changing the pool or emitting an event, and fails with `ExceededSlippage` when `minimum_output_amount` is not 0.
+- With `None` as the limit the swap must fill at least one unit of input. It fails with `LiquidityIsZero` when no tick array in the swap direction holds liquidity, and with `NothingFilled` when the arrays that hold it were not passed.
 
-Only the input that was filled leaves `user_token_in`, including the input mint's transfer fee on it. The event `EvtSwap` reports it as `amount_in` and the input that stayed with the swapper as `amount_left`. When the call transfers no token, for example when it only moves the price, it emits `EvtPoolUpdate` with the pool, the tick ids and the square root prices before and after, instead of `EvtSwap`. Read the result from the token balances as for `swap`, see [Reading the Result of a Swap](#reading-the-result-of-a-swap).
+Only the filled input leaves `user_token_in`, so read the result from the token balances as for `swap`, see [Reading the Result of a Swap](#reading-the-result-of-a-swap). [`swap_partial_fill`](/developer-guides/dlmm-pro/program/instructions#swap_partial_fill) lists every check and the events.
 
 ### Position Accounts
 
@@ -918,16 +897,16 @@ The commons crate does the same planning in Rust. `build_swap_instruction` in th
 | Topic | What to do |
 | --- | --- |
 | Exact-in swaps | `swap` is exact-in. It consumes all of `input_amount` or reverts with `NotConsumingFullAmountIn`. The tick arrays you pass decide whether that is possible: they must cover enough liquidity in the swap direction. Quote off-chain with `quote_exact_in` or `quoteExactIn` and pass the arrays of a quote whose `amount_left` is 0. `swap` has no partial fill. To fill what the liquidity allows and keep the rest, call `swap_partial_fill`. |
-| Partial fills | `swap_partial_fill` never fails with `NotConsumingFullAmountIn`. It takes only the input it fills, so compare the balance of `user_token_in` before and after the call to see how much it took. Quote with `quote_partial_fill` or `quotePartialFill`, and pass the same `tick_id_limit` to the tick array selection and to the instruction. As for `swap`, do not forward 0 as `minimum_output_amount` for a user. |
+| Partial fills | `swap_partial_fill` takes only the input it fills, so compare the balance of `user_token_in` before and after the call to see how much it took. Quote with `quote_partial_fill` or `quotePartialFill`, and pass the same `tick_id_limit` to the tick array selection and to the instruction. |
 | Slippage on the swap | `minimum_output_amount` of `swap` and `swap_partial_fill` is compared with the amount the swapper receives after the output mint's transfer fee. A value of 0 accepts any output. Take the bound from a quote and your own tolerance, or require the caller to supply it, and do not forward 0 for a user. |
 | Slippage on deposits | `max_amount_x`, `max_amount_y` of the add liquidity instructions and `max_amount` of `open_limit_order` cap what leaves the depositor including the transfer fee. A larger amount fails with `ExceededSlippage`. For a Token 2022 mint with a transfer fee, give the headroom for the fee. |
 | Slippage on withdrawals and claims | `min_amount_x`, `min_amount_y` and `min_amount` of the remove, claim and cancel instructions compare with the amount received after the transfer fee. A minimum of 0 skips the check on these instructions. |
 | Relative limit orders | `relative_tick` bounds the spacing-aligned current tick. When the pool moved outside it before the call landed, the call fails with `ExceededSlippage`. |
 | Imbalanced deposits | `add_liquidity_imbalance` also takes a price range and a minimum liquidity in `slippage`. They fail with `ExceededSlippage`. |
 | Pool state from the pool account | Read the mints, reserves and token program flags from the pool, not from the caller, and check them with `has_one`. DLMM Pro checks them too, but your own checks give you a clear error and protect your accounting. |
-| Direction | The program takes the direction from the mint of `user_token_out`. It does not compare `user_token_in` with a mint, and a wrong input account fails when the token program checks the transfer. Check both accounts against the pool's mints yourself. |
+| Direction | The program takes the direction from the mints of `user_token_in` and `user_token_out`. They must be the pool's two mints, one each, or the call fails with `InvalidAccount`. Check both accounts against the pool's mints yourself. |
 | Activation and status | `swap` and `swap_partial_fill` fail with `InvalidActivationAccess` when swaps are disabled in `pool_status` (bit 0) or the pool's activation rules block the `user` that signs. A whitelisted swapper is matched against that signer, so for a PDA integrator the PDA must be the whitelisted address. Adding liquidity, `open_position` and `open_limit_order` fail the same way when bit 1 of `pool_status` is set or the owner of the position or order is blocked. Removing liquidity and `cancel_limit_order` ignore `pool_status` and are still subject to the activation rules. Claims, refresh and the close instructions have no activation check. |
-| Circuit breaker | Every user instruction takes `pool_authority` and fails with `ActionDisabled` when the circuit breaker disables its group. Pass `pool_authority` read-only: a writable one fails with `PoolAuthorityMustBeReadOnly`. Mark it as a plain account, without `mut`, in your own accounts struct. The check cannot be skipped. |
+| Circuit breaker | A user instruction fails with `ActionDisabled` while the circuit breaker disables its group, and with `PoolAuthorityMustBeReadOnly` when `pool_authority` is writable. Declare it without `mut` in your own accounts struct. |
 | Token programs | Token X and token Y can use different token programs, and a pool's reward mints have their own. Pass the program that owns each mint. |
 | Transfer hooks | Forward the hook accounts and the slice list together. Do not reorder them. |
 | After the CPI | Reload any Anchor account whose balance you read after the call. |
@@ -997,7 +976,6 @@ Two runtime errors are not DLMM Pro or Anchor errors. A CPI cannot make an accou
 | Validate the signer path | A wallet path requires the signature. A PDA path requires the PDA address to match your seeds. |
 | Keep hook accounts and slices together | The slice list describes the front of the remaining accounts. Pass both unchanged. |
 | Pass the event accounts | `event_authority` and `program` are the last two fixed accounts. |
-| Pass the pool authority read-only | Every user instruction takes `pool_authority`, and a writable one fails with `PoolAuthorityMustBeReadOnly`. Take its position from the IDL, because the instructions that gained it in 0.2.0 do not all put it in the same place. |
 | Pass the bitmap extension | Include it for every pool that has one. |
 | Read results from balances | Reload the token accounts after the CPI and compute the difference. |
 | Do not forward a zero bound for a user | A minimum of 0 accepts any output. |
