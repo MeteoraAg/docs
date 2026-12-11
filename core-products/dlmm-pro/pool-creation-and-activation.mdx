@@ -2,7 +2,7 @@
 title: "Pool Creation and Activation"
 sidebarTitle: "Pool Creation and Activation"
 description: "The three ways to create a DLMM Pro pool, what each one fixes, and how activation rules and whitelists control when swaps, deposits and withdrawals open."
-llmsDescription: "Explains DLMM Pro pool creation and activation: static configs created by operators (public when pool_creator_authority is the default key, otherwise restricted), dynamic configs tied to one pool creator authority with partner fee bps and the CreatePoolWithoutMintValidation permission, launch pools keyed only by the mint pair with a proof that the payer holds both tokens and a 20% protocol share, pool PDAs and one pool per pair per config, initial sqrt price, activation type slot or timestamp, pool extensions LiquidityMining and ActivationAccess, the ActivationAccess extension with two activation slots and whitelisted swap, add liquidity and remove liquidity wallets, Open, BondingCurve and TimeBased activation modes and their allowed pairs, MAX_TIME_BUFFER, and operator pool status that can pause swaps and deposits while withdrawals stay open."
+llmsDescription: "Explains DLMM Pro pool creation and activation: static configs created by operators (public when pool_creator_authority is the default key, otherwise restricted), dynamic configs tied to one pool creator authority with partner fee bps and the CreatePoolWithoutMintValidation permission, launch pools keyed only by the mint pair with a proof that the payer holds both tokens and a 20% protocol share, pool PDAs and one pool per pair per config, initial sqrt price, activation type slot or timestamp, pool extensions LiquidityMining and ActivationAccess, the ActivationAccess extension with two activation slots and whitelisted swap, add liquidity and remove liquidity wallets, Open, BondingCurve and TimeBased activation modes and their allowed pairs, MAX_TIME_BUFFER, operator pool status that can pause swaps and deposits while withdrawals stay open, and the global circuit breaker that can disable groups of actions across all pools."
 ---
 
 A DLMM Pro pool is created one of three ways. All three set the same things: the token pair, the initial price, the tick spacing, the fee schedule, the fee token, the activation type and the extensions. What differs is who chooses those settings and who can use them.
@@ -142,7 +142,7 @@ Each activation slot uses one mode:
 
 The two slots must be, in this order, `[Open, Open]`, `[Open, BondingCurve]`, `[Open, TimeBased]` or `[BondingCurve, TimeBased]`.
 
-- With a `TimeBased` slot, the swap point must equal the pool's activation point. Every point must be at or after the slot or time at which the pool is created, and at most 30 days ahead (2,592,000 seconds, or 10,368,000 slots on slot pools), so leave a margin for the transaction to land. Fee schedulers count from the activation point.
+- With a `TimeBased` slot, the swap point must equal the pool's activation point. Every point must be at or after the slot or time at which the pool is created, and at most 30 days ahead (2,592,000 seconds, or 12,960,000 slots on slot pools), so leave a margin for the transaction to land. Fee schedulers count from the activation point.
 - With a `BondingCurve` slot, the deposit whitelist cannot be the default key, because nobody else can add liquidity before the target is reached.
 - Without a `TimeBased` slot, the pool activates at creation. Leave the activation point unset, because an explicit one must equal the on-chain clock exactly.
 
@@ -184,7 +184,7 @@ Which actions each whitelist covers:
 
 | Whitelist | Matched against | Covers |
 | --- | --- | --- |
-| Swap | The wallet that signs the swap | `swap` |
+| Swap | The wallet that signs the swap | `swap`, `swap_partial_fill` |
 | Add liquidity | The owner of the position or order | `open_position`, `expand_position`, `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance`, `open_limit_order` |
 | Remove liquidity | The owner of the position or order | `remove_liquidity`, `remove_liquidity_by_bps`, `remove_position`, `cancel_limit_order` |
 
@@ -193,9 +193,29 @@ Claims, locks, closing positions and orders, delegate changes, refreshes and rew
 
 ## Pool Status
 
-Meteora operators can pause swaps, deposits or both on a pool. A pause on deposits also stops new positions, new range slots and new limit orders, including for whitelisted wallets. Withdrawals and claims are never paused by pool status, so LPs can always exit (subject to the pool's activation rules).
+Meteora operators can pause swaps, deposits or both on a pool. A pause on deposits also stops new positions, new range slots and new limit orders, including for whitelisted wallets. Withdrawals and claims are never paused by pool status, so LPs can always exit (subject to the pool's activation rules and the [circuit breaker](#circuit-breaker)).
 
 The status is a number from 0 to 3. Bit 0 set disables swaps and bit 1 set disables adding liquidity, so 1 pauses swaps, 2 pauses deposits and 3 pauses both. The operator needs the `SetPoolStatus` permission, and setting the value the pool already has fails with `InvalidParameters`. A disabled action fails with `InvalidActivationAccess`, including for whitelisted wallets.
+
+### Circuit Breaker
+
+Separate from a pool's status, the program has a global circuit breaker that applies to every pool. It disables groups of actions, and each group is one bit of the `disabled_actions` field of the `CircuitBreaker` account:
+
+| Group | Actions |
+| --- | --- |
+| `Swap` | Swaps, including partial fill swaps |
+| `AddLiquidity` | Opening and expanding positions, and adding liquidity to them |
+| `RemoveLiquidity` | Withdrawals from a position |
+| `OpenLimitOrder` | Opening limit orders |
+| `CloseLimitOrder` | Canceling and closing limit orders |
+| `ClaimFee` | Claiming LP fees, partner fees and protocol fees |
+| `ClaimReward` | Claiming rewards |
+| `PositionManagement` | Closing positions, removing slots, locking liquidity and changing delegate permissions on positions and limit orders |
+| `RewardManagement` | Initializing a reward, setting its emission, withdrawing ineligible rewards and changing a reward authority |
+| `CreatePool` | Creating a pool, by any of the three ways |
+| `Maintenance` | Creating tick arrays and the tick array bitmap extension, extending the oracle and refreshing a position's fees and rewards |
+
+Unlike a pool's status, the circuit breaker can also disable removing liquidity and canceling or closing limit orders. An instruction in a disabled group fails with `ActionDisabled`. Admin and operator instructions are never disabled. Every action is enabled until an operator disables its group, which needs the `CircuitBreaker` permission. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker) for the instructions in each group.
 
 ### Who Can Change What
 
