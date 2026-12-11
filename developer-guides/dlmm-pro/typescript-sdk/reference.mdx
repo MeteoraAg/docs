@@ -2,7 +2,7 @@
 title: "DLMM Pro TS SDK Reference"
 sidebarTitle: "Reference"
 description: "Look up every @meteora-ag/dlmm-pro-sdk export: DlmmProClient services, pure helpers, program IDs, enums, constants and errors."
-llmsDescription: "Reference for the DLMM Pro TypeScript SDK @meteora-ag/dlmm-pro-sdk 0.2.0. Covers dependencies, program IDs, DlmmProClient and its pool, position, limitOrder, reward and state services, builder conventions (token accounts, wrapped SOL, transfer hooks, signers), position slots and bitmaps, limit orders, quoteExactIn, quotePartialFill, swapPartialFill, fetchCircuitBreaker, isActionEnabled, tickArraysForSwap, transfer fee helpers, liquidity shapes, tick helpers, PDA helpers, account codecs, base fee and activation builders, dynamic fee parameters, enums, constants, PoolError and PoolErrorCode."
+llmsDescription: "Reference for the DLMM Pro TypeScript SDK @meteora-ag/dlmm-pro-sdk 0.2.0. Covers dependencies, program IDs, DlmmProClient and its pool, position, limitOrder, reward and state services, builder conventions (token accounts, wrapped SOL, transfer hooks, signers), position slots and bitmaps, limit orders, quoteExactIn, quotePartialFill, swapPartialFill, syncPoolPrice, openCrossedLimitOrder, fetchCircuitBreaker, isActionEnabled, tickArraysForSwap, transfer fee helpers, liquidity shapes, tick helpers, PDA helpers, account codecs, base fee and activation builders, dynamic fee parameters, enums, constants, PoolError and PoolErrorCode."
 ---
 
 The package exports `DlmmProClient` plus pure helpers for quoting, liquidity shapes, ticks, PDAs, fees and activation. Every builder returns an unsigned transaction with the fee payer set and no recent blockhash. You sign it and send it.
@@ -205,6 +205,7 @@ provider.
 | `swap(params)` | Build an exact-in swap. | `user` |
 | `quotePartialFill(params)` | Fetch pool state and tick arrays, quote a partial fill swap and return the accounts `swapPartialFill` needs. | - |
 | `swapPartialFill(params)` | Build a swap that fills as much of the input as it can without moving the price past a tick. | `user` |
+| `syncPoolPrice(params)` | Build a partial fill swap that moves the price to a tick through a range without liquidity. | `user` |
 | `initializePoolWithStaticConfig(params)` | Create a pool from a static config. | `payer`, plus the config's `poolCreatorAuthority` when set |
 | `initializePoolWithDynamicConfig(params)` | Create a pool with caller-chosen fees, spacing, activation and extensions. | `payer`, `poolCreatorAuthority` |
 | `initializeLaunchPool(params)` | Create a launch pool keyed by its mint pair, with no config. | `payer` |
@@ -608,6 +609,8 @@ await sendAndConfirmTransaction(connection, tx, [user]);
   `tickIdLimit - 1` when `swapForY` and at `tickIdLimit` otherwise, so a
   limit order can then be opened at `tickIdLimit`. Read `tickCurrentId`
   before opening it.
+  [`openCrossedLimitOrder`](#opencrossedlimitorder) builds the swap and the
+  order as one transaction.
 - With `tickCurrentId` already below `tickIdLimit` when `swapForY`, or at or
   above it otherwise, the transaction succeeds without changing the pool, and
   `minimumOutputAmount` must be zero.
@@ -622,6 +625,67 @@ await sendAndConfirmTransaction(connection, tx, [user]);
 - Throws `AmountIsZero` for a zero `inputAmount`, and `InvalidParameters`
   for a `tickIdLimit` outside `MIN_TICK_ID..=MAX_TICK_ID` or a fee limit that
   does not fit its integer type.
+
+### syncPoolPrice
+
+Builds a `swapPartialFill` that moves the price to a tick through a range
+without liquidity, without a trade.
+
+**Function**
+
+```typescript
+syncPoolPrice(params: {
+  pool: PublicKey;
+  user: PublicKey;
+  tickId: number;
+}): Promise<{ tx: Transaction }>
+```
+
+**Parameters**
+
+```typescript
+pool: PublicKey; // Pool address
+user: PublicKey; // Any wallet the pool lets swap
+tickId: number; // Tick whose sqrt price the pool moves to
+```
+
+**Returns**
+
+`{ tx }`. Signer: `user`.
+
+**Example**
+
+```typescript
+// Move a pool without liquidity to the price of tick -120.
+const { tx } = await client.pool.syncPoolPrice({
+  pool,
+  user: user.publicKey,
+  tickId: -120,
+});
+await sendAndConfirmTransaction(connection, tx, [user]);
+```
+
+**Notes**
+
+- The price ends on the sqrt price of `tickId`, with `tickCurrentId` at
+  `tickId - 1` when the price moved down and at `tickId` when it moved up.
+  `tickId` is in `MIN_TICK_ID..=MAX_TICK_ID` and need not be a multiple of
+  the pool's tick spacing.
+- The swap offers the least input the program takes: one unit of the token
+  sold in that direction, plus the mint's transfer fee on it. A range without
+  liquidity costs nothing to cross, so no token moves and the program emits
+  `EvtPoolUpdate`.
+- Liquidity or a limit order between the price and `tickId` takes that input
+  and the price stops there. `quotePartialFill` with the same `tickIdLimit`
+  shows where the price ends.
+- With the price already on the sqrt price of `tickId`, the transaction
+  succeeds without changing the pool.
+- The pool treats the move as a swap. `user` must be allowed to swap, and the
+  move is recorded in the oracle, counts as volatility for the dynamic fee,
+  and can change a market cap scheduler base fee or reach a BondingCurve
+  activation target.
+- Throws `InvalidParameters` for a `tickId` outside
+  `MIN_TICK_ID..=MAX_TICK_ID`.
 
 ### initializePoolWithStaticConfig
 
@@ -2113,6 +2177,7 @@ await sendAndConfirmTransaction(connection, tx, [owner]);
 | Method | Use | Signers |
 | --- | --- | --- |
 | `openLimitOrder(params)` | Mint a limit-order NFT and place the order. | `payer`, `owner`, `nftMint` keypair |
+| `openCrossedLimitOrder(params)` | Build one transaction that swaps up to a tick and places the rest of the amount as an order on that tick. | `payer`, `owner`, plus the `nftMint` keypair when an order is placed |
 | `cancelLimitOrder(params)` | Cancel the order at the given ticks and withdraw what they hold. | `signer` |
 | `closeLimitOrder(params)` | Close a fully canceled order and burn its NFT. | `owner` |
 | `updateLimitOrderDelegatePermission(params)` | Set the permissions of the approved delegate. | `owner` |
@@ -2237,6 +2302,98 @@ await sendAndConfirmTransaction(connection, tx, [owner, nftMint]);
 - The program creates missing tick arrays, paid by `payer`. For a relative
   order the default `tickArrays` cover every array the band can resolve the
   ticks to.
+
+### openCrossedLimitOrder
+
+Builds one transaction for a limit order that crosses the price: a
+`swapPartialFill` up to a tick, then an order on that tick for the rest of
+the amount.
+
+**Function**
+
+```typescript
+openCrossedLimitOrder(params): Promise<{
+  tx: Transaction;
+  limitOrder: PublicKey | null;
+  nftAccount: PublicKey | null;
+  quote: QuotePartialFillResult;
+}>
+```
+
+**Parameters**
+
+```typescript
+params: {
+  pool: PublicKey; // Pool address
+  nftMint: PublicKey; // Fresh keypair's public key
+  owner: PublicKey; // Swaps, receives the NFT and pays the order amount
+  payer: PublicKey; // Pays rent and the transaction fee
+  isAskSide: boolean; // true sells X down to tickId, false buys X up to tickId
+  amount: BN; // Most the owner spends, transfer fee included
+  tickId: number; // Usable tick the swap stops on and the order rests on
+  minimumOutputAmount?: BN; // Least the swap pays out. Default 0
+  feeLimit?: FeeLimit; // Bounds on the swap's fees. Default: no bound
+  maxTickArrays?: number; // Initialized tick arrays the swap loads. Default 3
+}
+```
+
+**Returns**
+
+`{ tx, limitOrder, nftAccount, quote }`. `quote` is the `quotePartialFill`
+the two amounts come from. `limitOrder` and `nftAccount` are `null` when the
+quote fills the whole amount, and the transaction is then the swap alone.
+Signers: `payer`, `owner`, and the `nftMint` keypair when `limitOrder` is
+returned.
+
+**Example**
+
+```typescript
+// Buy token X up to tick -120 with at most 1,000,000 of token Y, and rest
+// what the swap leaves as a bid on that tick.
+const nftMint = Keypair.generate();
+const { tx, limitOrder } = await client.limitOrder.openCrossedLimitOrder({
+  pool,
+  nftMint: nftMint.publicKey,
+  owner: owner.publicKey,
+  payer: owner.publicKey,
+  isAskSide: false,
+  amount: new BN(1_000_000),
+  tickId: -120,
+});
+await sendAndConfirmTransaction(
+  connection,
+  tx,
+  limitOrder ? [owner, nftMint] : [owner],
+);
+```
+
+**Notes**
+
+- The swap and the order land together or not at all. The order amount is
+  fixed when the transaction is built, from a quote of the pool at that
+  moment: the swap is offered one unit more than the quote fills, which is
+  what moves the price over a last stretch without liquidity, and the order
+  takes the rest of `amount`. That unit stays with the owner when the swap
+  has no use for it.
+- The owner never spends more than `amount`. When liquidity is added before
+  `tickId` after the quote, the price stops short of the tick, the program
+  rejects the order and the transaction reverts. When liquidity is removed,
+  the swap fills less and the order is unchanged.
+- A bid moves the price up to `tickId` and leaves `tickCurrentId` on it; an
+  ask moves the price down and leaves `tickCurrentId` at `tickId - 1`. Orders
+  already resting on `tickId` on the other side are filled first.
+- With the price already on or past `tickId`, the swap does nothing and the
+  transaction is a plain order on that tick. A `minimumOutputAmount` above 0
+  fails in that case.
+- The swap loads the tick arrays the quote read, `maxTickArrays` of them
+  with liquidity at most. When more lie before `tickId`, `quote.nextTickId`
+  stops short of it and the transaction reverts, so raise `maxTickArrays`.
+- The token accounts are prepared once for both instructions: missing
+  associated token accounts are created, and native SOL is wrapped up to
+  `amount` and unwrapped after the order.
+- Throws `AmountIsZero` for an `amount` of 0, and `InvalidParameters` for a
+  `tickId` outside `MIN_TICK_ID..=MAX_TICK_ID` or one that is not a multiple
+  of the pool's tick spacing.
 
 ### cancelLimitOrder
 

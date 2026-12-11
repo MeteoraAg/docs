@@ -2,7 +2,7 @@
 title: "DLMM Pro TS SDK Examples"
 sidebarTitle: "Examples"
 description: "Complete TypeScript scripts for DLMM Pro: create a launch pool, open a shaped position, claim and compound fees, close a position, place limit orders, run a reward campaign and schedule a launch."
-llmsDescription: "End-to-end DLMM Pro TypeScript SDK examples with @meteora-ag/dlmm-pro-sdk: initializeLaunchPool with fixedBaseFeeParameters, getDynamicFeeParams, OnlyY fee collection and an initial price from a UI price; openPosition and addLiquidityByWeight with a horizontal Curve shape from buildLiquidityShape and multiplierFromAmounts; getClaimableFees, claimFee and compoundFees; removeLiquidityByBps, claimReward and closePosition; a relative Bid-Ask limit order ladder with limitOrderTicksFromShape and relativeTickFromSlippage, cancelLimitOrder and closeLimitOrder; initializeReward and setRewardEmission with calculateRewardAmount; and a timed launch pool with timeSchedulerBaseFeeParameters, ActivationAccess and timeBasedActivationParameters. Further examples cover initializePoolWithStaticConfig and initializePoolWithDynamicConfig, reading a position with getAmountsFromLiquidity and getClaimableFees, addLiquidity with getLiquidityFromAmounts, addLiquidityImbalance, removeLiquidity and removeLiquidityByBps, expandPosition and removePosition with expectedLayoutVersion, lockPermanentPosition and lockVestingPosition, position and limit order delegates, finding positions and limit orders with getProgramAccounts, absolute tick limit orders with a referral, fill state from decodeLimitOrderData, swaps with a referral and with wrapped SOL, quotePartialFill and swapPartialFill with a tickIdLimit, a limit order that crosses the price, the pure quoteExactIn with tickArraysForSwap, account subscriptions with decodePoolExtensionsFromData and decodeTicksFromData, claimReward, updateRewardAuthority and withdrawIneligibleRewards, increaseOracleLength and a time-weighted average price, claimPartnerFee, compute budget and priority fees, versioned transactions with an address lookup table, and PoolError handling."
+llmsDescription: "End-to-end DLMM Pro TypeScript SDK examples with @meteora-ag/dlmm-pro-sdk: initializeLaunchPool with fixedBaseFeeParameters, getDynamicFeeParams, OnlyY fee collection and an initial price from a UI price; openPosition and addLiquidityByWeight with a horizontal Curve shape from buildLiquidityShape and multiplierFromAmounts; getClaimableFees, claimFee and compoundFees; removeLiquidityByBps, claimReward and closePosition; a relative Bid-Ask limit order ladder with limitOrderTicksFromShape and relativeTickFromSlippage, cancelLimitOrder and closeLimitOrder; initializeReward and setRewardEmission with calculateRewardAmount; and a timed launch pool with timeSchedulerBaseFeeParameters, ActivationAccess and timeBasedActivationParameters. Further examples cover initializePoolWithStaticConfig and initializePoolWithDynamicConfig, reading a position with getAmountsFromLiquidity and getClaimableFees, addLiquidity with getLiquidityFromAmounts, addLiquidityImbalance, removeLiquidity and removeLiquidityByBps, expandPosition and removePosition with expectedLayoutVersion, lockPermanentPosition and lockVestingPosition, position and limit order delegates, finding positions and limit orders with getProgramAccounts, absolute tick limit orders with a referral, fill state from decodeLimitOrderData, swaps with a referral and with wrapped SOL, quotePartialFill and swapPartialFill with a tickIdLimit, syncPoolPrice to move the price of a pool without liquidity, a limit order that crosses the price in one transaction with openCrossedLimitOrder and in two with swapPartialFill and openLimitOrder, the pure quoteExactIn with tickArraysForSwap, account subscriptions with decodePoolExtensionsFromData and decodeTicksFromData, claimReward, updateRewardAuthority and withdrawIneligibleRewards, increaseOracleLength and a time-weighted average price, claimPartnerFee, compute budget and priority fees, versioned transactions with an address lookup table, and PoolError handling."
 ---
 
 Each example is a complete script. They read settings from environment variables:
@@ -1679,7 +1679,83 @@ Errors you are likely to hit:
 
 ## Place a Limit Order at the Price You Swap To
 
-A limit order cannot cross the price: a bid sits at or below the current tick and an ask above it. To trade up to a price and leave what is not filled there as an order, swap with `swapPartialFill` up to that tick and then open a limit order on it for the input that is left. Selling token X leaves an ask, and selling token Y leaves a bid. The owner signs both transactions, and the new NFT mint signs the second. The script reads `RPC_URL`, `WALLET_SECRET_KEY`, `POOL_ADDRESS`, `INPUT_AMOUNT` (atoms of the input token), `LIMIT_TICK` and, optionally, `SWAP_FOR_Y` (`false` to sell token Y and leave a bid).
+A limit order cannot cross the price: a bid sits at or below the current tick and an ask above it. To trade up to a price and leave what is not filled there as an order, call `openCrossedLimitOrder`. It builds one transaction that swaps with `swapPartialFill` up to that tick and then opens a limit order on it for the rest of the input. Selling token X leaves an ask, and selling token Y leaves a bid. The owner signs, and so does the new NFT mint when the transaction places an order. The script reads `RPC_URL`, `WALLET_SECRET_KEY`, `POOL_ADDRESS`, `INPUT_AMOUNT` (atoms of the input token), `LIMIT_TICK` and, optionally, `SWAP_FOR_Y` (`false` to sell token Y and leave a bid).
+
+```typescript
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  sendAndConfirmTransaction,
+} from "@solana/web3.js";
+import BN from "bn.js";
+import { DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+
+const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const client = new DlmmProClient(connection);
+const owner = Keypair.fromSecretKey(
+  Uint8Array.from(JSON.parse(process.env.WALLET_SECRET_KEY!)),
+);
+const pool = new PublicKey(process.env.POOL_ADDRESS!);
+const swapForY = process.env.SWAP_FOR_Y !== "false"; // true sells X and leaves an ask
+const inputAmount = new BN(process.env.INPUT_AMOUNT!); // atoms of the input token
+const limitTick = Number(process.env.LIMIT_TICK!);
+
+// One transaction: swap up to the limit tick, then place the rest on it
+const nft = Keypair.generate();
+const { tx, limitOrder, quote } = await client.limitOrder.openCrossedLimitOrder(
+  {
+    pool,
+    nftMint: nft.publicKey,
+    owner: owner.publicKey,
+    payer: owner.publicKey,
+    isAskSide: swapForY,
+    amount: inputAmount,
+    tickId: limitTick,
+  },
+);
+console.log(
+  `the swap fills ${quote.amountIn} of ${inputAmount} and pays ${quote.transferFeeExcludedOutAmount}`,
+);
+
+// The NFT mint signs only when the transaction places an order
+const signature = await sendAndConfirmTransaction(
+  connection,
+  tx,
+  limitOrder ? [owner, nft] : [owner],
+);
+console.log("transaction", signature);
+
+if (limitOrder) {
+  const [order] = await client.state.decodeLimitOrderData(limitOrder);
+  console.log(
+    "limit order NFT",
+    nft.publicKey.toBase58(),
+    "at tick",
+    order.tickId,
+    "for",
+    order.amount.toString(),
+  );
+} else {
+  console.log("The whole input was filled, so there is no order");
+}
+```
+
+How it works:
+
+- The builder quotes the pool with `quotePartialFill` and splits `INPUT_AMOUNT` between the swap and the order. The swap is offered one unit more than the quote fills, which is what carries the price over a last stretch without liquidity, and the order takes the rest. The wallet never spends more than `INPUT_AMOUNT`, transfer fee included.
+- A swap that reaches `LIMIT_TICK` leaves the price on the right side of the order. Selling token X ends with `tickCurrentId` at `LIMIT_TICK - 1`, so an ask at `LIMIT_TICK` is above the price. Selling token Y ends with `tickCurrentId` at `LIMIT_TICK`, so a bid at `LIMIT_TICK` is at or below it. Orders of the other side that rest on `LIMIT_TICK` are filled before the new order is placed.
+- The swap and the order land together or not at all. The order amount is fixed when the transaction is built. When liquidity is added before `LIMIT_TICK` after that, the swap stops short of the tick, the program rejects the order with `InvalidParameters` and the whole transaction reverts. Build the transaction again to quote the pool as it is now. When liquidity is removed, the swap fills less and the order is unchanged.
+- When the quote fills the whole input, `limitOrder` is `null`, the transaction is the swap alone and only the owner signs.
+- The swap loads the tick arrays the quote read, 3 of them with liquidity by default. When more lie before `LIMIT_TICK`, `quote.nextTickId` falls short of the tick and the transaction reverts. Pass a higher `maxTickArrays`, or use the two transactions of the next example.
+- `LIMIT_TICK` has to be a multiple of the tick spacing. The builder throws `InvalidParameters` when it is not.
+- The script sets no `minimumOutputAmount`. `LIMIT_TICK` already bounds the price the swap trades at, and `minimumOutputAmount` and `feeLimit` bound what the swap pays out and the fees it may charge.
+
+See [`openCrossedLimitOrder`](/developer-guides/dlmm-pro/typescript-sdk/reference#opencrossedlimitorder) for every parameter, and [Place Limit Orders at Absolute Ticks](#place-limit-orders-at-absolute-ticks) for the rules of the order itself.
+
+## Swap to a Price and Place the Order in Two Transactions
+
+`openCrossedLimitOrder` combines two builders that you can also call yourself: swap with `swapPartialFill` up to the tick, and then open a limit order on it for the input that is left. The swap and the order are then separate transactions, so you can read the pool between them, and a fill that takes more than one swap can finish before the order is placed. The owner signs both transactions, and the new NFT mint signs the second. The script reads `RPC_URL`, `WALLET_SECRET_KEY`, `POOL_ADDRESS`, `INPUT_AMOUNT` (atoms of the input token), `LIMIT_TICK` and, optionally, `SWAP_FOR_Y` (`false` to sell token Y and leave a bid).
 
 ```typescript
 import {
@@ -2623,6 +2699,75 @@ What to expect:
 - When the price has already reached the limit, the quote has `amountIn` and `outAmount` of 0 and the swap succeeds without moving any token. `minimumOutputAmount` has to be 0 then, which the script's 0.5% margin gives because it starts from a quoted output of 0.
 - The tick arrays come from the quote and end at the tick array that holds the limit. The swap fills only the arrays you pass. The quote loads 3 tick arrays with liquidity by default, so when more lie on the way to the limit, `nextTickId` falls short of `tickIdLimit`: raise `maxTickArrays` or swap again.
 - `feeLimit` bounds the fees the swap may charge, and each field accepts `null` for no bound. A fee above a bound fails the swap with `ExceededSlippage`.
+
+## Move the Price of a Pool Without Liquidity
+
+The price moves through a range without liquidity at no cost, so a pool with none between its price and another tick can be set to that tick without a trade. `syncPoolPrice` builds a `swapPartialFill` of the least input the program takes, limited to the tick you name. The signer is any wallet the pool lets swap. The script reads `RPC_URL`, `WALLET_SECRET_KEY`, `POOL_ADDRESS` and `TICK_ID`.
+
+```typescript
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  sendAndConfirmTransaction,
+} from "@solana/web3.js";
+import BN from "bn.js";
+import {
+  DlmmProClient,
+  getSqrtPriceFromTickId,
+} from "@meteora-ag/dlmm-pro-sdk";
+
+const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const client = new DlmmProClient(connection);
+const user = Keypair.fromSecretKey(
+  Uint8Array.from(JSON.parse(process.env.WALLET_SECRET_KEY!)),
+);
+const pool = new PublicKey(process.env.POOL_ADDRESS!);
+const tickId = Number(process.env.TICK_ID!);
+
+const before = await client.state.fetchPool(pool);
+const target = getSqrtPriceFromTickId(tickId);
+const swapForY = before.sqrtPrice.gt(target); // a lower price is reached by selling X
+
+// A range without liquidity is crossed for free, so the quote takes no input
+const { quote } = await client.pool.quotePartialFill({
+  pool,
+  inputAmount: new BN(1_000_000),
+  swapForY,
+  tickIdLimit: tickId,
+  swapper: user.publicKey,
+});
+if (!quote.amountIn.isZero()) {
+  throw new Error(
+    `Liquidity lies before tick ${tickId}. The price would stop at tick ${quote.nextTickId}.`,
+  );
+}
+
+const { tx } = await client.pool.syncPoolPrice({
+  pool,
+  user: user.publicKey,
+  tickId,
+});
+const signature = await sendAndConfirmTransaction(connection, tx, [user]);
+
+const after = await client.state.fetchPool(pool);
+console.log(
+  "sync",
+  signature,
+  `tick ${before.tickCurrentId} to ${after.tickCurrentId}`,
+  after.sqrtPrice.eq(target) ? "on the price of the tick" : "short of the tick",
+);
+```
+
+What to expect:
+
+- The price ends on the sqrt price of `TICK_ID`. A move down leaves `tickCurrentId` at `TICK_ID - 1`, and a move up leaves it at `TICK_ID`. The tick needs no alignment to the tick spacing.
+- No token moves. The swap offers one unit of the token sold in that direction, plus the mint's transfer fee on it, and a range without liquidity takes none of it.
+- Liquidity or a limit order between the price and `TICK_ID` takes that input, and the price stops there. The script quotes the move first and sends nothing when the quote takes any input.
+- With the price already on `TICK_ID`, the transaction succeeds without changing the pool.
+- The pool treats the move as a swap. The wallet must be allowed to swap, and the move is recorded in the oracle, counts as volatility for the dynamic fee, and can change a market cap scheduler base fee or reach a `BondingCurve` activation target.
+
+See [`syncPoolPrice`](/developer-guides/dlmm-pro/typescript-sdk/reference#syncpoolprice) in the reference.
 
 ## Quote From Cached Accounts
 
