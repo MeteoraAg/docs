@@ -2,10 +2,10 @@
 title: "DLMM Pro Program Accounts"
 sidebarTitle: "Accounts"
 description: "Account layouts, PDA seeds and constants of the DLMM Pro program: pools, configs, tick arrays, position arrays, limit orders, oracle and operator accounts."
-llmsDescription: "Reference for the DLMM Pro program account model (release 0.1.0, program ID dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n). Covers PDA seeds and SDK derive helpers, constants (tick bounds, tick spacing, ticks per array, position range slots, limit order ticks, rewards, fees), the Pool account and its dynamic tail (rewards and activation), StaticConfig and DynamicConfig, TickArray with Tick and TickWithReward, TickArrayBitmapExtension, PositionArray with Position, PositionWithReward and vesting, LimitOrder and LimitOrderData, Oracle observations, Operator, and the access registry TokenBadge. Explains fixed headers versus variable tails and which SDK and commons parsers decode them."
+llmsDescription: "Reference for the DLMM Pro program account model (release 0.2.0, program ID dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n). Covers PDA seeds and SDK derive helpers, constants (tick bounds, tick spacing, ticks per array, position range slots, limit order ticks, rewards, fees), the Pool account and its dynamic tail (rewards and activation), StaticConfig and DynamicConfig, TickArray with Tick and TickWithReward, TickArrayBitmapExtension, PositionArray with Position, PositionWithReward and vesting, LimitOrder and LimitOrderData, Oracle observations, Operator, the CircuitBreaker account stored in the pool authority with its ActionGroup bit layout and nonce, and the access registry TokenBadge. Explains fixed headers versus variable tails and which SDK and commons parsers decode them."
 ---
 
-DLMM Pro keeps its state in nine program accounts. Token badges live in a separate access registry program. The IDL exported by the SDK as `DlmmProIDL` has the exact layout of each fixed header. It does not define the entries of the variable tails (`PoolRewardInfo`, `PoolActivation`, `Tick`, `Position`, `LimitOrderData`, `Observation` and the reward variants), so those layouts are given in the tables below.
+DLMM Pro keeps its state in ten program accounts. Token badges live in a separate access registry program. The IDL exported by the SDK as `DlmmProIDL` has the exact layout of each fixed header. It does not define the entries of the variable tails (`PoolRewardInfo`, `PoolActivation`, `Tick`, `Position`, `LimitOrderData`, `Observation` and the reward variants), so those layouts are given in the tables below.
 
 <Warning>
 `Pool`, `TickArray`, `PositionArray`, `LimitOrder` and `Oracle` accounts have a variable-length tail after the fixed header the IDL describes. Anchor's `AccountDeserialize` on the generated types reads the whole account after the discriminator as the header, so it fails or panics on these accounts. Decode them with the SDK helpers (`client.state.fetchPoolWithExtensions`, `decodePositions`, `decodeTicks`, `decodeLimitOrderData`, `decodeObservations`) or the `Dynamic*` parsers of the commons crate. See [TypeScript SDK](/developer-guides/dlmm-pro/typescript-sdk/reference) and [Rust library](/developer-guides/dlmm-pro/rust-integration/library).
@@ -34,7 +34,7 @@ The program ID is `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` on mainnet and d
 | Operator | `"operator"`, whitelisted address | `deriveOperator` |
 | TokenBadge (access registry program) | `"token_badge"`, mint | `deriveTokenBadge` |
 
-The pool authority `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru` signs token transfers out of the reserve and reward vaults. It holds no data.
+The pool authority `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru` signs token transfers out of the reserve and reward vaults. It holds no data until an operator runs `initialize_circuit_breaker`, and it may not exist as an account at all before that. From then on it is a [CircuitBreaker](#circuitbreaker) account owned by the program.
 
 A tick array index is `floor(floor(tick_id / tick_spacing) / 128)`. The SDK helper `tickIndexFromId` computes it.
 
@@ -53,6 +53,7 @@ Each account type starts with its discriminator, the first 8 bytes of `sha256("a
 | LimitOrder | `89b7d45b731d8de3` | `pool` 8, `nft_mint` 40, `referral` 72 |
 | Oracle | `8bc283b38cb3e5f4` | `pool` 8 |
 | Operator | `db1fbc91458bcc75` | `whitelisted_address` 8 |
+| CircuitBreaker | `7b8de2b603cd13fd` | `disabled_actions` 8, `nonce` 16 |
 
 To list the positions or limit orders of a pool, filter `PositionArray` or `LimitOrder` accounts by `pool`. To list those of a wallet, read the wallet's Token 2022 accounts that hold 1 token of a 0-decimal mint, then try `derivePosition(mint)` and `deriveLimitOrder(mint)` for each mint. Position and limit order NFT mints have the pool authority as mint authority and their pool as freeze authority.
 
@@ -369,7 +370,7 @@ A slot is empty when its total liquidity is zero and it has no pending fees or r
 
 ### PositionVesting
 
-Vesting is part of the `PositionArray` header (24 bytes) and applies to all slots. `lock_vesting_position` moves liquidity from `unlocked_liquidity` into `vesting_liquidity`. At the cliff point the program releases `cliff_unlock_bps` of it, then `bps_per_period` for each elapsed `period_frequency`, up to `number_of_period` periods. The time from the lock to the last release is capped at `MAX_VESTING_DURATION` (315,360,000 seconds, 10 years) on Timestamp pools and `MAX_VESTING_DURATION_SLOT` (1,261,440,000 slots) on Slot pools.
+Vesting is part of the `PositionArray` header (24 bytes) and applies to all slots. `lock_vesting_position` moves liquidity from `unlocked_liquidity` into `vesting_liquidity`. At the cliff point the program releases `cliff_unlock_bps` of it, then `bps_per_period` for each elapsed `period_frequency`, up to `number_of_period` periods. The time from the lock to the last release is capped at `MAX_VESTING_DURATION` (315,360,000 seconds, 10 years) on Timestamp pools and `MAX_VESTING_DURATION_SLOT` (1,576,800,000 slots) on Slot pools.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -430,7 +431,38 @@ The average tick over an interval is `(tick_cumulative_end - tick_cumulative_sta
 | `whitelisted_address` | `Pubkey` | Wallet the permissions apply to. |
 | `permission` | `u128` | Bitmask of `OperatorPermission`. |
 
-`OperatorPermission` bits: 0 CreateConfigKey, 1 RemoveConfigKey, 2 SetPoolStatus, 3 InitializeReward, 4 UpdateRewardAuthority, 5 UpdatePartnerFee.
+`OperatorPermission` bits: 0 CreateConfigKey, 1 RemoveConfigKey, 2 SetPoolStatus, 3 InitializeReward, 4 UpdateRewardAuthority, 5 UpdatePartnerFee, 6 CircuitBreaker.
+
+## CircuitBreaker
+
+`CircuitBreaker` is the global switch that turns groups of user instructions off for every pool. It lives in the pool authority PDA (seed `"pool_auth"`, address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`), so each user instruction can check it with the `pool_authority` account it already takes. The size is 64 bytes with no tail, 72 bytes with the discriminator.
+
+An operator with the CircuitBreaker permission creates the account with `initialize_circuit_breaker`, which allocates it with every action enabled. Before that the pool authority holds no circuit breaker and every action is enabled. Creating it also changes the owner of the pool authority from the system program to the DLMM Pro program. It still signs the token transfers out of the reserves, so a transfer hook program receives a program-owned account as the transfer authority. Nothing closes the account again. `set_circuit_breaker` replaces `disabled_actions` and emits `EvtSetCircuitBreaker`. The SDK reads the account with `client.state.fetchCircuitBreaker()`, which returns `null` while it does not exist, and `isActionEnabled` tests a group.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `disabled_actions` | `u64` | Bitmask of disabled `ActionGroup` values. A set bit disables the group, and zero enables everything. |
+| `nonce` | `u64` | Counter that every `set_circuit_breaker` increments. The instruction takes `expected_nonce` and fails with `UnexpectedCircuitBreakerState` unless it equals the current value, so a transaction built before another update cannot apply, even if `disabled_actions` went back to the value it was built from. The counter wraps after 2^64 updates. |
+
+Bit `i` of `disabled_actions` is the `ActionGroup` with value `i`. A disabled group makes its instructions fail with `ActionDisabled`. Admin and operator instructions are never disabled.
+
+| Bit | `ActionGroup` | Instructions |
+| --- | --- | --- |
+| 0 | Swap | `swap`, `swap_partial_fill` |
+| 1 | AddLiquidity | `open_position`, `expand_position`, `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance` |
+| 2 | RemoveLiquidity | `remove_liquidity`, `remove_liquidity_by_bps` |
+| 3 | OpenLimitOrder | `open_limit_order` |
+| 4 | CloseLimitOrder | `cancel_limit_order`, `close_limit_order` |
+| 5 | ClaimFee | `claim_fee`, `claim_protocol_fee2`, `claim_partner_fee` |
+| 6 | ClaimReward | `claim_reward` |
+| 7 | PositionManagement | `close_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `update_position_delegate_permission`, `update_limit_order_delegate_permission` |
+| 8 | RewardManagement | `initialize_reward`, `set_reward_emission`, `withdraw_ineligible_rewards`, `update_reward_authority` |
+| 9 | CreatePool | `initialize_pool_with_static_config`, `initialize_pool_with_dynamic_config`, `initialize_launch_pool` |
+| 10 | Maintenance | `initialize_tick_array`, `initialize_tick_bitmap_extension`, `increase_oracle_length`, `refresh_fees_and_rewards` |
+
+`set_circuit_breaker` rejects a `disabled_actions` value with a bit above bit 10, and a value equal to the current one, with `InvalidParameters`. Unlike `pool_status`, the circuit breaker can also disable removing liquidity (RemoveLiquidity) and closing or canceling limit orders (CloseLimitOrder). Disabling a group does not pause anything that depends on time: base fee schedules keep advancing from the pool activation point, the dynamic fee keeps decaying, rewards keep accruing and vesting keeps unlocking.
+
+`close_position` and `remove_position` only close an empty position, so while RemoveLiquidity, ClaimFee or ClaimReward is disabled a position that still holds liquidity, fees or rewards cannot be closed, even with PositionManagement enabled.
 
 ## TokenBadge
 

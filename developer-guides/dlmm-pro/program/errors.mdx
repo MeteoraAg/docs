@@ -1,8 +1,8 @@
 ---
 title: "DLMM Pro Program Errors"
 sidebarTitle: "Errors"
-description: "All 51 DLMM Pro error codes with names and messages, a reference of what raises each error and how to fix it, and the common causes integrators hit when a transaction fails."
-llmsDescription: "Reference for the DLMM Pro program errors (codes 6000 to 6050, release 0.1.0) taken from the IDL. Lists every error code, name and message, explains how to decode custom program error hex values, the matching PoolErrorCode numbering in the TypeScript SDK, a per-error reference with every distinct cause and fix grouped by area (math and parameters, swap, pool creation and configs, tick arrays and bitmap, positions and liquidity, locks and vesting, limit orders, rewards, tokens and Token 2022, permissions and operators, accounts), the Anchor framework errors this program can return, the errors the TypeScript SDK throws before sending, how to map a hex custom program error to a name, and common causes for NotConsumingFullAmountIn, ExceededSlippage, LiquidityIsZero, InvalidActivationAccess, TickArrayBitmapExtensionAccountIsNotProvided, InvalidLayoutVersion, PositionIsNotEmpty, LimitOrderIsNotEmpty, UnsupportedMint, InvalidTokenBadge, IncorrectATA and InvalidParameters."
+description: "All 56 DLMM Pro error codes with names and messages, a reference of what raises each error and how to fix it, and the common causes integrators hit when a transaction fails."
+llmsDescription: "Reference for the DLMM Pro program errors (codes 6000 to 6055, release 0.2.0) taken from the IDL. Lists every error code, name and message, explains how to decode custom program error hex values, the matching PoolErrorCode numbering in the TypeScript SDK, a per-error reference with every distinct cause and fix grouped by area (math and parameters, swap, pool creation and configs, tick arrays and bitmap, positions and liquidity, locks and vesting, limit orders, rewards, tokens and Token 2022, permissions and operators, accounts), the Anchor framework errors this program can return, the errors the TypeScript SDK throws before sending, how to map a hex custom program error to a name, and common causes for NotConsumingFullAmountIn, ExceededSlippage, LiquidityIsZero, InvalidActivationAccess, TickArrayBitmapExtensionAccountIsNotProvided, InvalidLayoutVersion, NothingFilled, ActionDisabled, PoolAuthorityMustBeReadOnly, UnexpectedCircuitBreakerState, InvalidRentReceiver, PositionIsNotEmpty, LimitOrderIsNotEmpty, UnsupportedMint, InvalidTokenBadge, IncorrectATA and InvalidParameters."
 ---
 
 The program returns Anchor custom errors, numbered from 6000.
@@ -66,14 +66,23 @@ A failed transaction log shows `custom program error: 0x1784`. Convert the hex v
 | 6048 | `DelegatedAmountNonZero` | Delegated amount is not zero |
 | 6049 | `IncorrectATA` | Incorrect ATA |
 | 6050 | `InvalidLayoutVersion` | Position layout version mismatch |
+| 6051 | `NothingFilled` | Swap partial fill without tick id limit filled nothing |
+| 6052 | `InvalidRentReceiver` | Rent receiver must be the admin |
+| 6053 | `ActionDisabled` | Action is disabled by the circuit breaker |
+| 6054 | `PoolAuthorityMustBeReadOnly` | Pool authority must be read-only |
+| 6055 | `UnexpectedCircuitBreakerState` | Circuit breaker changed since the transaction was built |
 
 ## Common Causes
 
 | Error | Cause | Fix |
 | --- | --- | --- |
 | `NotConsumingFullAmountIn` | The swap did not consume all of `input_amount`, because the tick arrays passed ran out of liquidity (the quote has `amountLeft` above zero). | Raise `maxTickArrays` in the quote or lower `inputAmount`, then pass the quote tick arrays. |
-| `ExceededSlippage` | A swap output, withdrawal or claim is below its minimum, a deposit plus transfer fee is above its maximum, an imbalanced deposit moved past its price or liquidity bound, or the current tick moved outside a `relative_tick` order's min and max before it landed. | Re-quote and widen the bound. |
-| `LiquidityIsZero` | A swap found no initialized tick array with liquidity in its direction, or a liquidity amount in an add, remove or lock instruction is zero. | Check pool liquidity in the swap direction and pass non-zero amounts. |
+| `ExceededSlippage` | A swap output, withdrawal or claim is below its minimum, a `swap_partial_fill` `fee_limit` bound is exceeded, a deposit plus transfer fee is above its maximum, an imbalanced deposit moved past its price or liquidity bound, or the current tick moved outside a `relative_tick` order's min and max before it landed. | Re-quote and widen the bound. |
+| `LiquidityIsZero` | A swap, or a `swap_partial_fill` without `tick_id_limit`, found no initialized tick array with liquidity in its direction, or a liquidity amount in an add, remove or lock instruction is zero. | Check pool liquidity in the swap direction and pass non-zero amounts. |
+| `NothingFilled` | A `swap_partial_fill` without `tick_id_limit` took no input, for example because the tick arrays that hold liquidity were not passed. | Pass the tick arrays of a quote from `quotePartialFill`, or set a `tick_id_limit`. |
+| `ActionDisabled` | The circuit breaker has disabled the action group of the instruction. | Wait until an operator enables the group. Read `client.state.fetchCircuitBreaker()` to see which groups are disabled. |
+| `PoolAuthorityMustBeReadOnly` | A user instruction was sent with the `pool_authority` account marked writable. | Pass `pool_authority` read-only. Instructions built with the SDK or the IDL already do. |
+| `UnexpectedCircuitBreakerState` | `set_circuit_breaker` was sent with an `expected_nonce` that is not the current `nonce` of the circuit breaker. | Read the circuit breaker again and rebuild the transaction with its current `nonce`. |
 | `InvalidActivationAccess` | Swaps or adding liquidity are disabled by `pool_status`, or the pool's activation rules do not yet allow the swap, deposit or withdrawal for that wallet (the signer for swaps, the NFT owner for liquidity). | Wait for the activation point, or use the whitelisted wallet. |
 | `TickArrayBitmapExtensionAccountIsNotProvided` | Liquidity or limit orders touch a tick array outside indexes -512 to 511, or a pool is created with its initial tick outside that window, and the bitmap extension account is missing. A swap on a pool that has an extension fails with `BitmapExtensionAccountIsNotProvided` (6044) when its search leaves the inline bitmap and the extension is not passed. | Pass `deriveTickArrayBitmapExtension(pool)`, creating it first if needed. |
 | `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`, which changes on `expand_position` and `remove_position`. | Read the position again and pass the current version, or `null`. |
@@ -84,17 +93,17 @@ A failed transaction log shows `custom program error: 0x1784`. Convert the hex v
 | `UnsupportedMint` | A Token 2022 mint has an extension other than transfer fee, metadata or a transfer hook without program or authority, or a reward mint set up by the pool creator has a freeze authority, and no token badge was passed. | Pass a token badge from the access registry. |
 | `InvalidTokenBadge` | A token badge does not match the mint, or a `CollectFeeMode.OnlyY` pool has a token Y that needs a badge and none was passed. | Pass `deriveTokenBadge(mint)` for the right mint. |
 | `IncorrectATA` | A delegate signed an instruction that pays tokens to an account other than the owner associated token account. | Pay into the owner associated token account, or sign as the owner. |
-| `InvalidParameters` | An argument is out of range, such as a price outside the sqrt price bounds, no ranges or more than 45, `bps` outside 1 to 10000, or an oracle above 500 observations. | Check the argument against the constants in the Accounts page. |
+| `InvalidParameters` | An argument is out of range, such as a price outside the sqrt price bounds, no ranges or more than 45, `bps` outside 1 to 10000, an oracle above 500 observations, a dynamic fee `reduction_factor` of 10000, or a `tick_id_limit` outside the tick bounds. | Check the argument against the constants in the Accounts page. |
 
 ## Error Reference
 
-Every error below is returned by the program as an Anchor custom error. The numbers match the table above. Each entry lists the instructions and conditions that raise it, as of release 0.1.0, and how to fix it. Errors that no instruction returns in this release are marked as such. The Anchor framework errors that account constraints can return are in [Anchor Framework Errors](#anchor-framework-errors).
+Every error below is returned by the program as an Anchor custom error. The numbers match the table above. Each entry lists the instructions and conditions that raise it, as of release 0.2.0, and how to fix it. Errors that no instruction returns in this release are marked as such. The Anchor framework errors that account constraints can return are in [Anchor Framework Errors](#anchor-framework-errors).
 
 ### Math and Parameters
 
 - `MathOverflow` (6000)
   - A checked calculation overflows, underflows or divides by zero. This covers fixed-point price math, liquidity and fee math, and Token 2022 transfer fee math (an amount plus its transfer fee that does not fit in `u64`).
-  - `remove_liquidity` asks for more liquidity from a range slot than the slot holds unlocked. The program has an `InsufficientLiquidity` error, but release 0.1.0 never returns it, and this one fires instead.
+  - `remove_liquidity` asks for more liquidity from a range slot than the slot holds unlocked. The program has an `InsufficientLiquidity` error, but release 0.2.0 never returns it, and this one fires instead.
   - `add_liquidity_by_weight` has a `multiplier` times a weight that does not fit in `u128`.
   - `set_reward_emission` has `end_time` below the open time.
   - Fix: Check amounts against the position state before sending, and use smaller `multiplier` values and liquidity amounts.
@@ -108,7 +117,7 @@ Every error below is returned by the program as an Anchor custom error. The numb
   - Pool creation (`initialize_pool_with_dynamic_config`, `initialize_launch_pool`) and `create_static_config`: `tick_spacing` is 0 or above 256, or `extensions` has a bit other than the two defined. `create_static_config` also rejects the ActivationAccess bit.
   - Pool creation: `initial_sqrt_price` is outside the square root price bounds. With a static config the price must also map to a tick id inside the tick id bounds.
   - Fee settings in pool creation and config creation: a base fee, or the lowest or highest fee of a scheduled base fee, outside 0.01 percent to 99 percent; a time scheduler with a zero `period_frequency`, `reduction_factor` or `number_of_period`; a market cap scheduler with a zero `reduction_factor`, `sqrt_price_step_bps`, `scheduler_expiration_duration` or `number_of_period`; non-zero padding bytes in `data`.
-  - Dynamic fee settings: `max_volatility_accumulator` or `variable_fee_control` above 16777215, `filter_period` of 0 or not below `decay_period`, `decay_period` above 3600, `reduction_factor` of 0 or above 10000, `min_delta_tick_for_significant_swap` of 0, or a highest variable fee above 99 percent.
+  - Dynamic fee settings: `max_volatility_accumulator` or `variable_fee_control` above 16777215, `filter_period` of 0 or not below `decay_period`, `decay_period` above 3600, `reduction_factor` of 0 or 10000 or above (it must be from 1 to 9999), `min_delta_tick_for_significant_swap` of 0, or a highest variable fee above 99 percent.
   - ActivationAccess pools: `pool_activation` missing, the two activation modes, in slot order, not one of Open then Open, Open then BondingCurve, Open then TimeBased, or BondingCurve then TimeBased, or mode data that does not validate (non-zero padding; BondingCurve without a non-default `whitelisted_add_liquidity`, with `is_reach_target` set, with `target_increase_bps` of 10000 or less, or with a target price above the highest usable tick; TimeBased points in the past or more than 30 days ahead, or `activation_point` different from `swap_point`). Without a TimeBased slot, `activation_point` must be the current slot or timestamp. Pools without the extension must omit both `activation_point` and `pool_activation`.
   - `create_dynamic_config`: `permission` above 1, `partner_fee_bps` above `MAX_PARTNER_FEE_BPS`, or `pool_creator_authority` equal to the default key.
   - `close_config`: both or neither of the static and dynamic config accounts are passed.
@@ -121,13 +130,16 @@ Every error below is returned by the program as an Anchor custom error. The numb
   - `remove_position`: `bitmap` selects no slot, a slot beyond the slot count, or every slot of the position.
   - `refresh_fees_and_rewards`: `bitmap` selects no slot or a slot beyond the slot count.
   - `lock_permanent_position` and `lock_vesting_position`: `bps` is 0 or above 10000. `lock_vesting_position` also rejects a `cliff_point` in the past, a schedule with neither a cliff unlock nor periods, a schedule that sets some but not all of `period_frequency`, `bps_per_period` and `number_of_period`, a total release (`cliff_unlock_bps` plus `bps_per_period` times `number_of_period`) other than 10000, and a schedule that ends more than 10 years ahead.
-  - `open_limit_order`: `ticks` is empty or has more than 25 entries, an amount is 0, tick ids are not strictly ascending or not usable, `relative_tick` bounds are not multiples of the tick spacing or the minimum is above the maximum, an ask order's lowest tick is not above the current tick id, a bid order's highest tick is above the current tick id, or the tick already holds pending orders on the other side.
+  - `open_limit_order`: `ticks` is empty or has more than 25 entries, an amount is 0, tick ids are not strictly ascending or not usable, `relative_tick` bounds are not multiples of the tick spacing or the minimum is above the maximum, an ask order's lowest tick is not above the current tick id, a bid order's highest tick is above the current tick id, or the tick already holds pending orders on the other side. An order also fails when the tick's filled amount on the order's side, plus its pending orders and the new order, would exceed the largest `u64` value.
   - `cancel_limit_order`: `tick_ids` is empty or not strictly ascending.
+  - `swap_partial_fill`: `tick_id_limit` is set and outside the tick id bounds `MIN_TICK_ID` to `MAX_TICK_ID`. It does not need to be a multiple of the tick spacing.
+  - `set_circuit_breaker`: `disabled_actions` has a bit above bit 10, or equals the current `disabled_actions`.
   - `set_reward_emission`: `emission_per_second` is 0, `open_time` is in the past or more than 30 days ahead, the window is shorter than 1 day or longer than 1 year, or the total reward rounds to 0. `update_reward_authority`: the new authority equals the current one.
   - Fix: Check each argument against the constants on the [Accounts](/developer-guides/dlmm-pro/program/accounts) page. The TypeScript SDK builders reject most of these arguments before sending and name the argument in the message.
 
 - `AmountIsZero` (6039)
-  - `swap` with an `input_amount` of 0.
+  - `swap` or `swap_partial_fill` with an `input_amount` of 0.
+  - `swap` or `swap_partial_fill` whose input mint's Token 2022 transfer fee takes the whole input, so nothing reaches the pool, for example a 100 percent transfer fee whose `maximum_fee` is at least `input_amount`.
   - `add_liquidity_imbalance` with a `max_amount_x` or `max_amount_y` of 0, or with amounts that add no liquidity because the slot's range has no room for the token side provided at the current price (token X into a range below the price, token Y into a range above it).
   - Fix: Pass non-zero amounts and, for an imbalanced deposit, provide the token the range holds at the current price.
 
@@ -139,6 +151,8 @@ Every error below is returned by the program as an Anchor custom error. The numb
 
 - `ExceededSlippage` (6019)
   - `swap`: the output after the output mint's Token 2022 transfer fee is below `minimum_output_amount`.
+  - `swap_partial_fill`: the output after the output mint's Token 2022 transfer fee is below `minimum_output_amount`. The check also runs when nothing is filled, so a `minimum_output_amount` above 0 fails when the price already reached `tick_id_limit`.
+  - `swap_partial_fill` with a `fee_limit`, once some input is filled: the input or output mint's current Token 2022 transfer fee is above `max_transfer_fee_input_mint_bps` or `max_transfer_fee_output_mint_bps`, or the trading fee numerator is above `max_trading_fee_numerator`. A bound that is `None` is not checked.
   - `remove_liquidity`, `remove_liquidity_by_bps`, `claim_fee`, `claim_reward`, `claim_partner_fee`, `claim_protocol_fee2`, `withdraw_ineligible_rewards` and `cancel_limit_order`: the amount received after transfer fee is below the minimum argument (`min_amount_x`, `min_amount_y`, `min_amount`). A minimum of 0 skips the check.
   - `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance`, `open_limit_order` and `set_reward_emission`: the amount to pay, transfer fee included, is above the maximum argument (`max_amount_x`, `max_amount_y`, `max_amount`).
   - `add_liquidity_imbalance`: the pool price is outside `sqrt_price_slippage`, or the liquidity derived from the maximum amounts is below `min_liquidity`.
@@ -147,10 +161,14 @@ Every error below is returned by the program as an Anchor custom error. The numb
 
 - `NotConsumingFullAmountIn` (6020)
   - `swap` is exact-in, and the tick arrays passed ran out of liquidity before the whole `input_amount` was used. The pool may hold liquidity in further tick arrays that were not passed or were passed out of swap direction order.
-  - Fix: Pass the tick arrays of a quote whose `amountLeft` is zero, in swap direction order, or lower the input amount.
+  - Fix: Pass the tick arrays of a quote whose `amountLeft` is zero, in swap direction order, or lower the input amount. `swap_partial_fill` does not return this error, because it takes only the input it fills.
+
+- `NothingFilled` (6051)
+  - `swap_partial_fill` without a `tick_id_limit` took no input. The pool has liquidity in the swap direction, but nothing was filled, for example because the tick arrays that hold the liquidity were not passed. With no liquidity in the swap direction at all, the call fails with `LiquidityIsZero` instead.
+  - Fix: Pass the tick arrays of a `quotePartialFill` quote, in swap direction order, or set a `tick_id_limit`.
 
 - `InvalidActivationAccess` (6040)
-  - `swap`: swaps are disabled in `pool_status` (bit 0), or the pool has activation rules and the signer is not the whitelisted swap address while an activation slot does not yet allow swaps.
+  - `swap` and `swap_partial_fill`: swaps are disabled in `pool_status` (bit 0), or the pool has activation rules and the signer is not the whitelisted swap address while an activation slot does not yet allow swaps. `swap_partial_fill` runs this check even when the price already reached `tick_id_limit`.
   - `open_position`, `expand_position`, `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance` and `open_limit_order`: adding liquidity is disabled in `pool_status` (bit 1), or the activation rules do not yet allow it. The address checked is the NFT owner, or the `owner` account for the two open instructions.
   - `remove_liquidity`, `remove_liquidity_by_bps`, `remove_position` and `cancel_limit_order`: the activation rules do not yet allow removing liquidity for the NFT owner. `pool_status` cannot block removal.
   - Pool creation with the ActivationAccess extension: an `activation_mode` byte other than 0, 1 or 2.
@@ -195,7 +213,7 @@ Every error below is returned by the program as an Anchor custom error. The numb
   - Fix: Pass `deriveTickArrayBitmapExtension(pool)`, creating it first with `initialize_tick_bitmap_extension` if needed.
 
 - `BitmapExtensionAccountIsNotProvided` (6044)
-  - `swap` on a pool that has a bitmap extension: the search for the next tick array with liquidity leaves the inline bitmap and the extension account is not passed.
+  - `swap` or `swap_partial_fill` on a pool that has a bitmap extension: the search for the next tick array with liquidity leaves the inline bitmap and the extension account is not passed.
   - Fix: Pass `deriveTickArrayBitmapExtension(pool)` on every swap of a pool that has one.
 
 - `ReallocExceedMaxLengthPerInstruction` (6009)
@@ -204,11 +222,11 @@ Every error below is returned by the program as an Anchor custom error. The numb
   - Fix: Open the position with fewer ranges, then add the rest with `expand_position`.
 
 - `UnmatchedTickIndex` (6008)
-  - Defined in the IDL but not returned by any instruction in release 0.1.0.
+  - Defined in the IDL but not returned by any instruction in release 0.2.0.
   - Fix: Nothing to fix.
 
 - `TickIdIsOutOfBound` (6010)
-  - Defined in the IDL but not returned by any instruction in release 0.1.0.
+  - Defined in the IDL but not returned by any instruction in release 0.2.0.
   - Fix: Nothing to fix. Tick ids outside the bounds are rejected with `InvalidParameters`.
 
 - `CannotModifyAccount` (6045)
@@ -219,6 +237,7 @@ Every error below is returned by the program as an Anchor custom error. The numb
 
 - `LiquidityIsZero` (6023)
   - `swap`: no tick array with liquidity exists in the swap direction from the current tick.
+  - `swap_partial_fill` without a `tick_id_limit`: the same. With a `tick_id_limit` and no liquidity in the swap direction, the call succeeds and only moves the price to `tick_id_limit`.
   - `add_liquidity`, `add_liquidity_by_weight`, `remove_liquidity`: an entry of `liquidities` is 0 (including a weight of 0). `add_liquidity_imbalance`: the liquidity derived from the amounts is 0.
   - `lock_permanent_position`, `lock_vesting_position`: no range slot has unlocked liquidity to lock.
   - Fix: Check pool liquidity in the swap direction, and pass non-zero liquidity amounts on positions that hold unlocked liquidity.
@@ -229,7 +248,7 @@ Every error below is returned by the program as an Anchor custom error. The numb
   - Fix: Add less liquidity per range.
 
 - `InsufficientLiquidity` (6043)
-  - Defined in the IDL but not returned by any instruction in release 0.1.0.
+  - Defined in the IDL but not returned by any instruction in release 0.2.0.
   - Fix: Nothing to fix. Removing more than a slot holds fails with `MathOverflow`.
 
 - `PositionIsNotEmpty` (6033)
@@ -294,7 +313,7 @@ All reward instructions work on pools with the LiquidityMining extension and a r
   - Fix: Use a pool created with the LiquidityMining extension.
 
 - `IdenticalFunder` (6032)
-  - Defined in the IDL but not returned by any instruction in release 0.1.0.
+  - Defined in the IDL but not returned by any instruction in release 0.2.0.
   - Fix: Nothing to fix.
 
 ### Tokens and Token 2022
@@ -327,7 +346,7 @@ All reward instructions work on pools with the LiquidityMining extension and a r
   - Fix: Pass every account the slices declare, followed by the tick arrays.
 
 - `InvalidRemainingAccountSlice` (6012)
-  - A slice has an `accounts_type` that the instruction does not accept. `swap` and `cancel_limit_order` accept `TransferHookX`, `TransferHookY` and `TransferHookReferral`. `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance`, `remove_liquidity`, `remove_liquidity_by_bps`, `claim_fee`, `claim_partner_fee` and `claim_protocol_fee2` accept `TransferHookX` and `TransferHookY`. `claim_reward`, `set_reward_emission` and `withdraw_ineligible_rewards` accept `TransferHookReward`. `open_limit_order` accepts `TransferHookX` for an ask order and `TransferHookY` for a bid order.
+  - A slice has an `accounts_type` that the instruction does not accept. `swap`, `swap_partial_fill` and `cancel_limit_order` accept `TransferHookX`, `TransferHookY` and `TransferHookReferral`. `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance`, `remove_liquidity`, `remove_liquidity_by_bps`, `claim_fee`, `claim_partner_fee` and `claim_protocol_fee2` accept `TransferHookX` and `TransferHookY`. `claim_reward`, `set_reward_emission` and `withdraw_ineligible_rewards` accept `TransferHookReward`. `open_limit_order` accepts `TransferHookX` for an ask order and `TransferHookY` for a bid order.
   - Fix: Use only the slice types the instruction accepts.
 
 - `DuplicatedRemainingAccountTypes` (6013)
@@ -341,12 +360,13 @@ All reward instructions work on pools with the LiquidityMining extension and a r
 ### Permissions and Operators
 
 - `InvalidAdmin` (6002)
-  - `create_operator_account` or `close_operator_account` signed by an address that is not the program admin.
-  - Fix: These instructions are for the program admin only.
+  - `create_operator_account` signed by an address that is not the program admin. The admin is the Squads multisig `3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r`.
+  - Fix: This instruction is for the program admin only.
 
 - `InvalidPermission` (6003)
-  - `create_static_config`, `create_dynamic_config`, `close_config`, `set_pool_status`, `update_partner_fee`: the operator account is not for the signer, or its permissions do not include the one the instruction needs.
-  - `create_operator_account`: `permission` is 0 or has a bit beyond the six defined operator permissions.
+  - `create_static_config`, `create_dynamic_config`, `close_config`, `set_pool_status`, `update_partner_fee`, `initialize_circuit_breaker`, `set_circuit_breaker`: the operator account is not for the signer, or its permissions do not include the one the instruction needs.
+  - `create_operator_account`: `permission` is 0 or has a bit beyond the seven defined operator permissions.
+  - `close_operator_account`: the signer is neither the admin nor the whitelisted address of the operator account being closed.
   - `update_position_delegate_permission` or `update_limit_order_delegate_permission`: `permission` has a bit beyond those defined (bits 0 to 4 for positions, bit 0 for limit orders).
   - A delegate calls an instruction for which the NFT's permission bitmask does not grant the permission (AddLiquidity, RemoveLiquidity, ClaimFee, ClaimReward, UpdatePositionRange or CancelLimitOrder).
   - `remove_position` signed by a delegate whose `rent_receiver` is not the NFT owner.
@@ -360,6 +380,18 @@ All reward instructions work on pools with the LiquidityMining extension and a r
   - `claim_partner_fee` signed by an address that is not the pool's partner.
   - Fix: Sign as the NFT owner, an approved delegate, or the pool partner.
 
+- `InvalidRentReceiver` (6052)
+  - `close_operator_account` with a `rent_receiver` that is not the admin. The admin or the operator's whitelisted address can sign, but the rent always goes to the admin.
+  - Fix: Pass the admin address as `rent_receiver`.
+
+- `ActionDisabled` (6053)
+  - A user instruction whose `ActionGroup` bit is set in the `disabled_actions` of the circuit breaker. The groups and their instructions are listed under [CircuitBreaker](/developer-guides/dlmm-pro/program/accounts#circuitbreaker). Admin and operator instructions are never disabled. Until an operator runs `initialize_circuit_breaker`, every action is enabled.
+  - Fix: Wait until an operator enables the group again. The SDK `isActionEnabled` tests a group against `client.state.fetchCircuitBreaker()`.
+
+- `UnexpectedCircuitBreakerState` (6055)
+  - `set_circuit_breaker` with an `expected_nonce` that differs from the `nonce` of the circuit breaker, which every `set_circuit_breaker` increments. A transaction built before another update fails even if `disabled_actions` went back to the value it was built from.
+  - Fix: Read the circuit breaker again and build the transaction with its current `nonce`.
+
 - `MissingOperatorAccount` (6028)
   - `update_reward_authority` signed by an address that is not the pool creator of slot 0, with no `operator` account passed.
   - Fix: Pass the operator account of the signer.
@@ -369,6 +401,10 @@ All reward instructions work on pools with the LiquidityMining extension and a r
   - Fix: Approve the delegate with an amount of 0 (Token 2022 `approve`).
 
 ### Accounts
+
+- `PoolAuthorityMustBeReadOnly` (6054)
+  - Any user instruction that takes the `pool_authority` account, which is every instruction listed in the [CircuitBreaker](/developer-guides/dlmm-pro/program/accounts#circuitbreaker) table, when `pool_authority` is passed writable. A writable pool authority would write lock the account that every user transaction takes, so the program rejects it.
+  - Fix: Pass `pool_authority` read-only. Instructions built from the IDL or with the SDK already do.
 
 - `InvalidAccount` (6038)
   - `claim_protocol_fee2` with a receiver token account whose mint is neither of the pool's mints, or which is not owned by the token program of that mint. The TypeScript SDK also throws it from `quoteExactIn` for a bitmap extension of another pool.
@@ -416,8 +452,9 @@ The builders, the quote and the helpers throw `PoolError` for input they can che
 | Error | Thrown when |
 | --- | --- |
 | `InvalidParameters` | An argument is out of range or malformed, such as a tick spacing, basis point value, tick id, slot count, bitmap or padding. This is the most common one, and its message names the argument. |
-| `AmountIsZero` | `swap` or `quoteExactIn` gets an input of 0, `addLiquidityImbalance` gets a maximum amount of 0, or `compoundFees` is called without maximum amounts on a position with no fees to claim. |
-| `LiquidityIsZero`, `LiquidityIsTooHigh` | A liquidity amount is 0 or above the largest signed 128-bit integer, in the liquidity helpers and the shape strategies. `quoteExactIn` also throws `LiquidityIsZero` when no tick array with liquidity exists in the swap direction. |
+| `AmountIsZero` | `swap`, `swapPartialFill`, `quoteExactIn` or `quotePartialFill` gets an input of 0, a quote finds that the input mint's transfer fee takes the whole input, `addLiquidityImbalance` gets a maximum amount of 0, or `compoundFees` is called without maximum amounts on a position with no fees to claim. |
+| `LiquidityIsZero`, `LiquidityIsTooHigh` | A liquidity amount is 0 or above the largest signed 128-bit integer, in the liquidity helpers and the shape strategies. `quoteExactIn` also throws `LiquidityIsZero` when no tick array with liquidity exists in the swap direction, and so does `quotePartialFill` without a `tickIdLimit`. |
+| `NothingFilled` | `quotePartialFill` without a `tickIdLimit` fills no input. |
 | `InvalidActivationAccess` | `quoteExactIn` finds swaps disabled in the pool status or blocked by the activation rules for the swapper. |
 | `BitmapExtensionAccountIsNotProvided` | The quote traversal leaves the inline bitmap and no `bitmapExtension` was passed. `tickArraysForSwap` also throws it when the pool has a bitmap extension and `extensionState` is not passed. |
 | `InvalidTickArray` | The quote gets a tick array of another pool, or the traversal reaches an extension bitmap index outside the range the extension covers. |
@@ -434,14 +471,14 @@ Some failures are plain `Error`s, not `PoolError`s: a missing account, an accoun
 
 ### Mapping a Failed Transaction to a Name
 
-A failed transaction shows the program error in two forms. The log reads `custom program error: 0x1784`, and the transaction error reads `InstructionError: [0, { Custom: 6020 }]`. They are the same number, once in hex and once in decimal. Program errors run from 6000 (`0x1770`) to 6050 (`0x17a2`), so subtract 6000 to get the position in the [Error Codes](#error-codes) table, or look the decimal value up in `PoolErrorCode`. A code below 6000 is not a program error: 2000 to 2999 (`0x7d0` to `0xbb7`) are Anchor constraint errors and 3000 to 3999 (`0xbb8` to `0xf9f`) are Anchor account errors, listed in [Anchor Framework Errors](#anchor-framework-errors).
+A failed transaction shows the program error in two forms. The log reads `custom program error: 0x1784`, and the transaction error reads `InstructionError: [0, { Custom: 6020 }]`. They are the same number, once in hex and once in decimal. Program errors run from 6000 (`0x1770`) to 6055 (`0x17a7`), so subtract 6000 to get the position in the [Error Codes](#error-codes) table, or look the decimal value up in `PoolErrorCode`. A code below 6000 is not a program error: 2000 to 2999 (`0x7d0` to `0xbb7`) are Anchor constraint errors and 3000 to 3999 (`0xbb8` to `0xf9f`) are Anchor account errors, listed in [Anchor Framework Errors](#anchor-framework-errors).
 
 ```typescript
 import { PoolErrorCode } from "@meteora-ag/dlmm-pro-sdk";
 
 // "custom program error: 0x1784"
 const code = parseInt("0x1784", 16); // 6020
-if (code >= 6000 && code <= 6050) {
+if (code >= 6000 && code <= 6055) {
   console.log(PoolErrorCode[code]); // "NotConsumingFullAmountIn"
 }
 ```

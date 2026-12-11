@@ -2,10 +2,10 @@
 title: "DLMM Pro Program Events"
 sidebarTitle: "Events"
 description: "Events emitted by the DLMM Pro program, with fields and types for pool, swap, position, limit order and reward flows, and how to decode them from a transaction."
-llmsDescription: "Reference for the 31 events in the DLMM Pro IDL (release 0.1.0). Explains Anchor event CPI delivery through inner instructions, the two events emitted as program logs (EvtClaimProtocolFee and EvtInitializeBitmapExtension), the event authority account, per-family field tables for pool and config, EvtSwap, tick array and oracle, position, limit order and reward events, nested parameter types, the 8-byte event discriminator of every event, a Meaning for every field of every event and nested type, the instruction or instructions that emit each event, an Indexing Notes section (price and liquidity reconstruction, state changes that emit no event, swap attribution, fee fields, limit order fills, log truncation), and a TypeScript example that decodes events with Anchor's BorshCoder events decoder and EventParser using DlmmProIDL and DlmmProTypes from @meteora-ag/dlmm-pro-sdk."
+llmsDescription: "Reference for the 33 events in the DLMM Pro IDL (release 0.2.0). Explains Anchor event CPI delivery through inner instructions, the two events emitted as program logs (EvtClaimProtocolFee and EvtInitializeBitmapExtension), the event authority account, per-family field tables for pool and config (including EvtSetCircuitBreaker), EvtSwap and EvtPoolUpdate, tick array and oracle, position, limit order and reward events, nested parameter types, the 8-byte event discriminator of every event, a Meaning for every field of every event and nested type, the instruction or instructions that emit each event, an Indexing Notes section (price and liquidity reconstruction, state changes that emit no event, swap attribution, fee fields, limit order fills, log truncation), and a TypeScript example that decodes events with Anchor's BorshCoder events decoder and EventParser using DlmmProIDL and DlmmProTypes from @meteora-ag/dlmm-pro-sdk."
 ---
 
-The program emits 31 events, defined in the IDL (`DlmmProIDL`). Use this page to build indexers, analytics and monitoring from transaction data.
+The program emits 33 events, defined in the IDL (`DlmmProIDL`). Use this page to build indexers, analytics and monitoring from transaction data.
 
 ## Delivery
 
@@ -38,11 +38,13 @@ Anchor's `EventParser` reads only log lines, so it does not see event CPI events
 | `EvtLockVesting` | `lock_vesting_position` | Inner instruction | `789e36d8cd3202cf` |
 | `EvtOpenLimitOrder` | `open_limit_order` | Inner instruction | `a6fc5a669c6cfcb4` |
 | `EvtOpenPosition` | `open_position` | Inner instruction | `e76de9c61a99419d` |
+| `EvtPoolUpdate` | `swap_partial_fill` (only when it transfers no token) | Inner instruction | `13798400352b0835` |
 | `EvtRemoveLiquidity` | `remove_liquidity`, `remove_liquidity_by_bps` | Inner instruction | `572e5862af60225b` |
 | `EvtRemovePosition` | `remove_position` | Inner instruction | `c65905f60cb0b57b` |
+| `EvtSetCircuitBreaker` | `set_circuit_breaker` | Inner instruction | `06aa36afe1befa07` |
 | `EvtSetPoolStatus` | `set_pool_status` | Inner instruction | `64d54a035f5be492` |
 | `EvtSetRewardEmission` | `set_reward_emission` | Inner instruction | `543554603d7c20cc` |
-| `EvtSwap` | `swap` | Inner instruction | `1b3c15d58aaabb93` |
+| `EvtSwap` | `swap`, `swap_partial_fill` (only when it transfers tokens) | Inner instruction | `1b3c15d58aaabb93` |
 | `EvtUpdateLimitOrderDelegatePermission` | `update_limit_order_delegate_permission` | Inner instruction | `fe26bb5caea9618d` |
 | `EvtUpdatePartnerFee` | `update_partner_fee` | Inner instruction | `f8ba75affd0d3ebb` |
 | `EvtUpdatePositionDelegatePermission` | `update_position_delegate_permission` | Inner instruction | `0e46b62fa76764ab` |
@@ -175,6 +177,17 @@ Emitted by `set_pool_status` when an operator changes the pool status. Indexers 
 | `signer` | `Pubkey` | Signer of the instruction, an operator with the permission the instruction needs. It needs the SetPoolStatus permission. |
 | `status` | `u16` | The new status bitmask, which replaces the old one. A set bit disables an action: bit 0 disables swaps and bit 1 disables adding liquidity. Removing liquidity cannot be disabled. |
 
+### EvtSetCircuitBreaker
+
+Emitted by `set_circuit_breaker` when an operator replaces the `disabled_actions` bitmask of the circuit breaker. Indexers use it to know when groups of user instructions are switched off or on. The instruction fails if the new bitmask equals the current one, so every event is a change. `initialize_circuit_breaker` emits no event, and the circuit breaker holds no disabled action until the first `set_circuit_breaker`. The groups behind each bit are listed under [CircuitBreaker](/developer-guides/dlmm-pro/program/accounts#circuitbreaker).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `signer` | `Pubkey` | Signer of the instruction, an operator with the CircuitBreaker permission. |
+| `old_disabled_actions` | `u64` | The `disabled_actions` bitmask before the change. |
+| `disabled_actions` | `u64` | The new `disabled_actions` bitmask, which replaces the old one. A set bit disables the `ActionGroup` with that value. |
+| `nonce` | `u64` | The `nonce` of the circuit breaker after the update. The next `set_circuit_breaker` must pass this value as `expected_nonce`. |
+
 ### EvtUpdatePartnerFee
 
 Emitted by `update_partner_fee` on a pool that has a partner, which means a pool created from a dynamic config. Indexers use it to track the partner share of the protocol fee that later swaps apply.
@@ -212,7 +225,7 @@ Emitted by `claim_protocol_fee2` when the claimed amount is non-zero. It is a pr
 
 ### EvtSwap
 
-Emitted by every successful `swap`, after the token transfers. Indexers use it for trades, volume, price, fees and the current tick. The fee fields are all in the fee token, the token named by `fees_on_input` and `fees_on_token_x`. Together `mm_fee`, `limit_order_fee`, `protocol_fee`, `host_fee` and `partner_fee` add up to the whole trading fee the swap charged.
+Emitted by every successful `swap` and by a `swap_partial_fill` that transfers tokens, after the token transfers. A `swap_partial_fill` that transfers no token emits [EvtPoolUpdate](#evtpoolupdate) instead. Indexers use it for trades, volume, price, fees and the current tick. The fee fields are all in the fee token, the token named by `fees_on_input` and `fees_on_token_x`. Together `mm_fee`, `limit_order_fee`, `protocol_fee`, `host_fee` and `partner_fee` add up to the whole trading fee the swap charged.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -222,9 +235,9 @@ Emitted by every successful `swap`, after the token transfers. Indexers use it f
 | `pre_sqrt_price` | `u128` | Square root price before the swap, Q64.64, in atoms of token Y per atom of token X. |
 | `post_sqrt_price` | `u128` | Square root price after the swap, Q64.64. |
 | `swap_for_y` | `bool` | `true` when the user sells token X and receives token Y, which is when `user_token_out` holds the Y mint. `false` for the other direction. |
-| `amount_in` | `u64` | The whole `input_amount` the user pays, in atoms of the input token. It includes the input mint's Token 2022 transfer fee and, when the fee is on input, the trading fee. |
-| `amount_left` | `u64` | Input not consumed. Always 0, because a swap consumes its whole input or fails. |
-| `amount_out` | `u64` | Atoms of the output token the user receives, after the trading fee (when the fee is on output) and after the output mint's Token 2022 transfer fee. |
+| `amount_in` | `u64` | The whole `input_amount` the user pays, in atoms of the input token. It includes the input mint's Token 2022 transfer fee and, when the fee is on input, the trading fee. For `swap_partial_fill` it is only the input that was filled, plus its transfer fee, and equals `input_amount` minus `amount_left`. |
+| `amount_left` | `u64` | Input not consumed. Always 0 for `swap`, because a swap consumes its whole input or fails. For `swap_partial_fill` it is the part of `input_amount` that was not filled. It is never transferred from the user. |
+| `amount_out` | `u64` | Atoms of the output token the user receives, after the trading fee (when the fee is on output) and after the output mint's Token 2022 transfer fee. For `swap_partial_fill` it is what the filled part of the input buys. |
 | `transfer_fee_in` | `u64` | Token 2022 transfer fee withheld from `amount_in`. The input reserve receives `amount_in` minus this value. 0 for a mint without a transfer fee. |
 | `transfer_fee_out` | `u64` | Token 2022 transfer fee withheld on the output transfer. The output reserve sends `amount_out` plus this value. 0 for a mint without a transfer fee. |
 | `mm_fee` | `u64` | Fee kept by liquidity providers (market making liquidity) after the protocol share, in atoms of the fee token. It is added to the pool's fee growth per unit of liquidity while market making liquidity is active. |
@@ -235,7 +248,19 @@ Emitted by every successful `swap`, after the token transfers. Indexers use it f
 | `fees_on_input` | `bool` | `true` when the fee token is the input token, `false` when it is the output token. |
 | `fees_on_token_x` | `bool` | `true` when the fee token is token X, `false` when it is token Y. |
 
-`amount_in` is the whole `input_amount`, including the input mint's transfer fee and the trading fee. `amount_out` is what the user receives, after the output mint's transfer fee. `amount_left` is always 0, because a swap consumes its whole input or fails. The event does not name the trader; read the `user` account of the `swap` instruction.
+`amount_in` is the whole `input_amount`, including the input mint's transfer fee and the trading fee. `amount_out` is what the user receives, after the output mint's transfer fee. `amount_left` is always 0 for `swap`, because a swap consumes its whole input or fails. For `swap_partial_fill`, `amount_in` and `amount_out` cover only the filled part and `amount_left` is the input that stayed with the user. The event does not name the trader; read the `user` account of the `swap` or `swap_partial_fill` instruction.
+
+### EvtPoolUpdate
+
+Emitted by a `swap_partial_fill` that transfers no token, instead of `EvtSwap`. That happens when the call moves the price through a range without liquidity up to `tick_id_limit` without filling any input, and when a best-effort fill stops short without filling anything, for example because a tick array with liquidity before `tick_id_limit` was not passed. In the second case `pre_tick_id` equals `post_tick_id` and `pre_sqrt_price` equals `post_sqrt_price`. A `swap_partial_fill` whose price already reached `tick_id_limit` leaves the pool untouched and emits no event. Indexers use `EvtSwap` to detect trades and compare the pre and post fields of this event to detect a price move.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Address of the pool account the event is about. |
+| `pre_tick_id` | `i32` | Current tick id of the pool before the instruction. |
+| `post_tick_id` | `i32` | Current tick id of the pool after the instruction. Use it as the pool's tick id, not the tick id computed from `post_sqrt_price`, because the two can differ right after a tick is crossed. |
+| `pre_sqrt_price` | `u128` | Square root price before the instruction, Q64.64, in atoms of token Y per atom of token X. |
+| `post_sqrt_price` | `u128` | Square root price after the instruction, Q64.64. |
 
 ## Tick Array and Oracle Events
 
@@ -566,7 +591,7 @@ Dynamic fee settings inside `PoolFeeParameters`. The dynamic fee grows with rece
 | `variable_fee_control` | `u32` | Scale factor of the variable fee. At most 16777215. |
 | `filter_period` | `u16` | Seconds after the last reference update or significant swap during which the volatility reference holds. Above 0 and below `decay_period`. |
 | `decay_period` | `u16` | Seconds after which the volatility reference resets to 0. At most 3600. |
-| `reduction_factor` | `u16` | Share of the volatility accumulator kept as the reference between the filter and decay periods, in basis points, from 1 to 10000. |
+| `reduction_factor` | `u16` | Share of the volatility accumulator kept as the reference between the filter and decay periods, in basis points, from 1 to 9999. |
 | `min_delta_tick_for_significant_swap` | `u16` | Smallest tick movement of a swap that counts as significant. Above 0. |
 
 ### PoolActivationParameters
@@ -628,8 +653,8 @@ The tables above give the fields. These notes cover what an indexer needs beyond
 ### Reconstructing Pool Price and Liquidity
 
 - Start from `EvtInitializePool`. The pool begins at `initial_sqrt_price` (Q64.64, atoms of token Y per atom of token X). Its current tick id is the highest tick id whose price is at or below that price, which the SDK helper `tickIdFromSqrtPrice` computes.
-- After that, take the price and tick from the latest `EvtSwap`: `post_sqrt_price` and `post_tick_id`. Use `post_tick_id` as the tick id instead of recomputing it from the price, because right after a swap crosses a tick the pool records the tick below it. The UI price is the square of `post_sqrt_price` divided by 2 to the power 128, times 10 to the power of the difference between the X and Y decimals.
-- `EvtAddLiquidity`, `EvtRemoveLiquidity` and `EvtClaimFee` carry `current_sqrt_price`, the price when the instruction ran, so they give extra price samples between swaps. No other event moves the price.
+- After that, take the price and tick from the latest `EvtSwap` or `EvtPoolUpdate`: `post_sqrt_price` and `post_tick_id`. Use `post_tick_id` as the tick id instead of recomputing it from the price, because right after a swap crosses a tick the pool records the tick below it. The UI price is the square of `post_sqrt_price` divided by 2 to the power 128, times 10 to the power of the difference between the X and Y decimals.
+- `EvtAddLiquidity`, `EvtRemoveLiquidity` and `EvtClaimFee` carry `current_sqrt_price`, the price when the instruction ran, so they give extra price samples between swaps. No other event moves the price. A `swap_partial_fill` whose price already reached `tick_id_limit` moves nothing and emits nothing.
 - Pool liquidity is the sum of the liquidity of every position slot whose range holds the current tick id, meaning `tick_lower_id` is at or below it and `tick_upper_id` is above it. Limit orders do not count toward it.
 - Keep the liquidity of every slot per position. Slots come from `EvtOpenPosition` (slot `i` is element `i` of `tick_ranges`), grow with `EvtExpandPosition` (new ranges are appended) and shrink with `EvtRemovePosition` (the bits of `bitmap` name the removed slots, and the others shift down in order). Add each `liquidities` entry of `EvtAddLiquidity` to the slot named by the matching bit of `bitmap`, and subtract each entry of `EvtRemoveLiquidity` the same way.
 - `EvtLockPermanent` and `EvtLockVesting` move liquidity between the unlocked, locked and vesting buckets of a slot. They do not change the slot's total, so they do not change pool liquidity. Releases from a vesting schedule emit nothing and also do not change the total.
@@ -639,16 +664,17 @@ The tables above give the fields. These notes cover what an indexer needs beyond
 
 - Tick arrays created inside `open_position`, `expand_position` or `open_limit_order`. `EvtInitializeTickArray` comes only from `initialize_tick_array` when it creates the account. To find the tick arrays of a pool, read the accounts or derive them from the slot ranges and limit order ticks: the array index of a tick id is the id divided by the tick spacing and then by 128, each rounded down.
 - Ticks and tick array space released by `close_position`, `remove_position` and `close_limit_order`. They shrink tick arrays and return rent, and emit only their own events.
-- The oracle update inside every `swap`. The first swap starts the oracle, and later swaps add the previous tick weighted by the seconds elapsed, opening a new observation once 15 seconds have passed since the latest one was created. Read the `Oracle` account for observations. `EvtIncreaseOracleLength` covers only the length.
+- The oracle update inside every `swap` and `swap_partial_fill`. The first swap starts the oracle, and later swaps add the previous tick weighted by the seconds elapsed, opening a new observation once 15 seconds have passed since the latest one was created. Read the `Oracle` account for observations. `EvtIncreaseOracleLength` covers only the length.
 - Fee and reward accrual. A swap adds the liquidity provider fee to the pool's fee growth and updates reward growth. A position's pending fees and rewards are brought up to date, with no event, by the add and remove liquidity instructions and by `refresh_fees_and_rewards`. `claim_fee` and `claim_reward` pay what is already pending. Only the claim events show amounts that left the pool.
 - Activation state. A BondingCurve activation slot flips to reached after the swap that reaches its target price, and TimeBased slots open as time passes. Neither emits an event.
 - Delegate approvals and NFT transfers. They are Token 2022 operations. `EvtUpdatePositionDelegatePermission` and `EvtUpdateLimitOrderDelegatePermission` record permission bits only. The `owner` in each event is the owner of the NFT token account when the event was emitted, so read the token account to follow ownership.
 - The bitmap bits that mark tick arrays with liquidity. They flip inside swaps, liquidity changes and limit order calls.
-- `create_operator_account`, `close_operator_account` and `refresh_fees_and_rewards` emit no event. Read the operator and position accounts to track them.
+- `create_operator_account`, `close_operator_account`, `initialize_circuit_breaker` and `refresh_fees_and_rewards` emit no event. `create_operator_account` and `close_operator_account` take no event accounts and write the operator address and its permissions to the transaction log as plain text. Read the operator, circuit breaker and position accounts to track them.
+- A `swap_partial_fill` whose price already reached `tick_id_limit`. It fills nothing, moves nothing and emits neither `EvtSwap` nor `EvtPoolUpdate`.
 
 ### Attributing a Swap to a Trader
 
-`EvtSwap` has no user field. The event is an inner instruction of the `swap` that emitted it, and it is emitted last, after the token transfers. Find that `swap` instruction (at the top level, or an inner instruction when a router calls it) and read its `user` account, the signer and the 12th account in IDL order (index 11). `user` authorizes the transfer of the input tokens. The output goes to `user_token_out`, which can be any token account of the output mint, so the receiver can differ from `user`. A transaction with several swaps on one pool has one event per swap, in the order the swaps ran.
+`EvtSwap` has no user field. The event is an inner instruction of the `swap` or `swap_partial_fill` that emitted it, and it is emitted last, after the token transfers. Find that `swap` or `swap_partial_fill` instruction (at the top level, or an inner instruction when a router calls it) and read its `user` account, the signer and the 12th account in IDL order (index 11). `user` authorizes the transfer of the input tokens. The output goes to `user_token_out`, which can be any token account of the output mint, so the receiver can differ from `user`. A transaction with several swaps on one pool has one event per swap, in the order the swaps ran.
 
 ### Fees in Swap Events
 

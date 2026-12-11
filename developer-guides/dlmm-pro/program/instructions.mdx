@@ -2,10 +2,10 @@
 title: "DLMM Pro Program Instructions"
 sidebarTitle: "Instructions"
 description: "All DLMM Pro instructions grouped by area, with signers, purpose and the matching TypeScript SDK builder."
-llmsDescription: "Reference for the 39 callable instructions of the DLMM Pro program (release 0.1.0). Groups instructions into pool creation, swap, tick arrays and oracle, positions, liquidity, fees and locks, limit orders, rewards, partner and protocol fees, and operator and admin. Lists signers derived from the IDL and access control, the SDK builder for each user instruction, exact-in swaps and NotConsumingFullAmountIn, position range slot bitmaps and layout versions, remaining accounts for Token 2022 transfer hooks and tick arrays, and NFT delegate permissions. Includes an Instruction Reference with one section per instruction listing every argument and struct field, the accounts in IDL order with writable, signer and optional flags, fixed addresses and PDA seeds, remaining accounts, checks and effects, events, program errors and the SDK builder."
+llmsDescription: "Reference for the 42 callable instructions of the DLMM Pro program (release 0.2.0). Groups instructions into pool creation, swap, tick arrays and oracle, positions, liquidity, fees and locks, limit orders, rewards, partner and protocol fees, and operator and admin, including the circuit breaker instructions. Lists signers derived from the IDL and access control, the SDK builder for each user instruction, exact-in swaps and NotConsumingFullAmountIn, partial-fill swaps with a tick id limit and a fee limit, the circuit breaker and the action group of every user instruction, position range slot bitmaps and layout versions, remaining accounts for Token 2022 transfer hooks and tick arrays, and NFT delegate permissions. Includes an Instruction Reference with one section per instruction listing every argument and struct field, the accounts in IDL order with writable, signer and optional flags, fixed addresses and PDA seeds, remaining accounts, checks and effects, events, program errors and the SDK builder."
 ---
 
-The DLMM Pro IDL (`DlmmProIDL` in `@meteora-ag/dlmm-pro-sdk`) defines 39 callable instructions. It also lists `for_idl_type_generation_do_not_call`, which exists only for IDL type generation and is not in the deployed program. Build user transactions with the [TypeScript SDK](/developer-guides/dlmm-pro/typescript-sdk/getting-started), or call the program by CPI using the account lists in the IDL. The SDK builder for each user instruction is named in the Use column.
+The DLMM Pro IDL (`DlmmProIDL` in `@meteora-ag/dlmm-pro-sdk`) defines 42 callable instructions in release 0.2.0. It also lists `for_idl_type_generation_do_not_call`, which exists only for IDL type generation and is not in the deployed program. Build user transactions with the [TypeScript SDK](/developer-guides/dlmm-pro/typescript-sdk/getting-started), or call the program by CPI using the account lists in the IDL. The SDK builder for each user instruction is named in the Use column.
 
 Instructions that emit events through event CPI include the `event_authority` and `program` accounts. See [Events](/developer-guides/dlmm-pro/program/events).
 
@@ -26,12 +26,15 @@ A mint that needs a token badge is checked against the access registry during cr
 | Instruction | Signer(s) | Use |
 | --- | --- | --- |
 | `swap` | User | Exact-in swap. The direction comes from the mint of `user_token_out`. `client.pool.swap`, with `client.pool.quoteExactIn` to pick the tick arrays. |
+| `swap_partial_fill` | User | Partial-fill swap. Fills as much of `input_amount` as it can without moving the price past `tick_id_limit` and takes only the input it fills. The direction comes from the mint of `user_token_out`. `client.pool.swapPartialFill`, with `client.pool.quotePartialFill` to pick the tick arrays. |
 
 <Warning>
 `swap` is exact-in only. The program reverts with `NotConsumingFullAmountIn` unless the swap consumes all of `input_amount`. This happens when the tick arrays you pass run out of liquidity. Pass the tick arrays of a quote whose `amountLeft` is zero, in swap direction order (descending index for `swap_for_y`, ascending otherwise).
 </Warning>
 
 `input_amount` is the exact input before the input mint transfer fee. `minimum_output_amount` is the least you accept after the output mint transfer fee. The optional `referral` token account receives the host fee and must hold the fee token.
+
+`swap_partial_fill` does not need the whole input to be filled. It fills as much of `input_amount` as the tick arrays you pass and `tick_id_limit` allow, and it never fails with `NotConsumingFullAmountIn`. Only the input it fills is taken from `user_token_in`. The rest stays with the user and is reported as `amount_left` in the event. `tick_id_limit` is a tick id that the price does not move past. A fill that reaches it leaves the price on the price of that tick, so a limit order can be opened at `tick_id_limit` right after: an ask order after swapping token X for token Y, a bid order after swapping token Y for token X. `None` sets no limit. `fee_limit` holds optional upper bounds, checked only when some input is filled. `max_transfer_fee_input_mint_bps` and `max_transfer_fee_output_mint_bps` bound the Token 2022 transfer fee of the input and output mints in basis points, and `max_trading_fee_numerator` bounds the trading fee numerator over 1000000000. A bound that is exceeded fails with `ExceededSlippage`. `input_amount`, `minimum_output_amount` and `referral` work as in `swap`.
 
 ## Tick Arrays and Oracle
 
@@ -115,27 +118,29 @@ The SDK does not wrap these. Build them with `client.program.methods`, where Anc
 | Instruction | Signer(s) | Use |
 | --- | --- | --- |
 | `create_operator_account` | Admin, payer | Creates an `Operator` account with a permission bitmask for an address. |
-| `close_operator_account` | Admin | Closes an `Operator` account. |
+| `close_operator_account` | Admin, or the whitelisted address of the operator | Closes an `Operator` account. `rent_receiver` must be the admin. |
 | `create_static_config` | Operator with CreateConfigKey, payer | Creates a `StaticConfig`. |
 | `create_dynamic_config` | Operator with CreateConfigKey, payer | Creates a `DynamicConfig`. |
 | `close_config` | Operator with RemoveConfigKey | Closes a static or dynamic config. |
 | `set_pool_status` | Operator with SetPoolStatus | Disables or enables swaps and adding liquidity on a pool. Disabling adding liquidity also blocks opening positions, expanding positions and opening limit orders. |
 | `update_partner_fee` | Operator with UpdatePartnerFee | Sets `partner_fee_bps` on a pool. Only pools with a partner (dynamic-config pools). |
+| `initialize_circuit_breaker` | Operator with CircuitBreaker, payer | Turns the pool authority into the `CircuitBreaker` account with every action enabled. Runs once. |
+| `set_circuit_breaker` | Operator with CircuitBreaker | Replaces the bitmask of disabled action groups. Takes the `nonce` the caller read and fails if the circuit breaker changed since. |
 
 ## Remaining Accounts
 
 Instructions that transfer tokens take a `RemainingAccountsInfo` argument. Its `slices` list `{ accounts_type, length }` entries, and the program consumes that many remaining accounts for each slice in order from the start. `accounts_type` is one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. Each type can appear once, and it must be valid for the instruction. Pass the extra accounts a Token 2022 transfer hook program needs for that leg. Use an empty list for mints without a hook.
 
-Tick arrays follow the transfer hook accounts. They must be writable in every instruction except `refresh_fees_and_rewards`, and in `swap` every remaining account after the hook slices must be a tick array account:
+Tick arrays follow the transfer hook accounts. They must be writable in every instruction except `refresh_fees_and_rewards`, and in `swap` and `swap_partial_fill` every remaining account after the hook slices must be a tick array account:
 
 | Instruction | Tick array order |
 | --- | --- |
-| `swap` | Swap direction: descending index for `swap_for_y`, ascending otherwise. |
+| `swap`, `swap_partial_fill` | Swap direction: descending index for `swap_for_y`, ascending otherwise. |
 | `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance`, `remove_liquidity`, `remove_liquidity_by_bps`, `refresh_fees_and_rewards`, `cancel_limit_order` | Any order. |
 | `open_position`, `expand_position`, `remove_position`, `close_position`, `close_limit_order` | Ascending index. |
 | `open_limit_order` | Ascending index. With `relative_tick`, any order, including the tick arrays of the slippage range. |
 
-The SDK builders resolve transfer hook accounts, and `quoteExactIn` returns swap tick arrays in traversal order. See the [TypeScript SDK reference](/developer-guides/dlmm-pro/typescript-sdk/reference) for each builder and [Rust library](/developer-guides/dlmm-pro/rust-integration/library) for account helpers.
+The SDK builders resolve transfer hook accounts, and `quoteExactIn` and `quotePartialFill` return swap tick arrays in traversal order. See the [TypeScript SDK reference](/developer-guides/dlmm-pro/typescript-sdk/reference) for each builder and [Rust library](/developer-guides/dlmm-pro/rust-integration/library) for account helpers.
 
 ## Delegates
 
@@ -145,6 +150,43 @@ The owner of a position or limit order NFT can approve a delegate on the NFT tok
 | --- | --- |
 | Position | 0 AddLiquidity, 1 RemoveLiquidity, 2 ClaimFee, 3 ClaimReward, 4 UpdatePositionRange |
 | Limit order | 0 CancelLimitOrder |
+
+## Circuit Breaker
+
+The circuit breaker lets an operator disable groups of user instructions on every pool at once. It is the `CircuitBreaker` account, with `disabled_actions` (`u64`), `nonce` (`u64`) and six `u64` of padding. See [CircuitBreaker](/developer-guides/dlmm-pro/program/accounts#circuitbreaker).
+
+It is stored in the pool authority, the PDA with seed `"pool_auth"` at address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`, which also signs the token transfers out of reserves and vaults. Until an operator with the CircuitBreaker permission runs `initialize_circuit_breaker`, the pool authority holds no data and every action is enabled. Initializing creates the account with `disabled_actions` and `nonce` at 0, and nothing closes it again. `set_circuit_breaker` then replaces the bitmask. Bit `n` of `disabled_actions` disables the `ActionGroup` with value `n`, and a disabled group disables every instruction listed for it below.
+
+Every user instruction checks the circuit breaker through its `pool_authority` account, before the instruction logic runs, and fails with `ActionDisabled` when its group is disabled. `pool_authority` must be passed read-only in every user instruction, whether or not the circuit breaker is initialized. A writable `pool_authority` fails with `PoolAuthorityMustBeReadOnly`, so that no user transaction write locks an account that every user transaction takes. Clients built from the IDL already pass it read-only.
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `ActionGroup` of the instruction is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable to a user instruction. |
+
+Admin and operator instructions never check the circuit breaker, so they keep working while every group is disabled, `set_circuit_breaker` included. A pool status cannot disable removing liquidity or canceling limit orders, but the circuit breaker can, with `RemoveLiquidity` and `CloseLimitOrder`.
+
+| Bit | `ActionGroup` | Instructions |
+| --- | --- | --- |
+| 0 | `Swap` | `swap`, `swap_partial_fill` |
+| 1 | `AddLiquidity` | `open_position`, `expand_position`, `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance` |
+| 2 | `RemoveLiquidity` | `remove_liquidity`, `remove_liquidity_by_bps` |
+| 3 | `OpenLimitOrder` | `open_limit_order` |
+| 4 | `CloseLimitOrder` | `cancel_limit_order`, `close_limit_order` |
+| 5 | `ClaimFee` | `claim_fee`, `claim_protocol_fee2`, `claim_partner_fee` |
+| 6 | `ClaimReward` | `claim_reward` |
+| 7 | `PositionManagement` | `close_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `update_position_delegate_permission`, `update_limit_order_delegate_permission` |
+| 8 | `RewardManagement` | `initialize_reward`, `set_reward_emission`, `withdraw_ineligible_rewards`, `update_reward_authority` |
+| 9 | `CreatePool` | `initialize_pool_with_static_config`, `initialize_pool_with_dynamic_config`, `initialize_launch_pool` |
+| 10 | `Maintenance` | `initialize_tick_array`, `initialize_tick_bitmap_extension`, `increase_oracle_length`, `refresh_fees_and_rewards` |
+
+Things to know when a group is disabled:
+
+- Nothing that runs on time is paused. While `Swap` is disabled, the base fee schedule of a pool keeps advancing from its activation point, the dynamic fee keeps decaying, rewards keep accruing and vesting keeps unlocking. A fee schedule period that passes in that time is not made up afterwards.
+- `close_position` and `remove_position` only work on slots with no liquidity, no pending fee and no pending reward. A position that still holds any of these cannot be closed while the group that empties it (`RemoveLiquidity`, `ClaimFee` or `ClaimReward`) is disabled, even with `PositionManagement` enabled.
+- Once the pool authority holds the circuit breaker, the DLMM Pro program owns it instead of the system program. It still signs every transfer out of the reserves, so a transfer hook program receives a program-owned account as the transfer authority.
+
+The SDK reads the account with `client.state.fetchCircuitBreaker()`, which returns `null` until it is initialized, and `isActionEnabled` tests a group. See [`initialize_circuit_breaker`](#initialize_circuit_breaker) and [`set_circuit_breaker`](#set_circuit_breaker).
 
 ## Instruction Reference
 
@@ -201,7 +243,7 @@ Creates a pool from a `StaticConfig`: the pool account, its two reserve vaults, 
 | `config` | No | No | `StaticConfig` the pool is created from. Its `pool_creator_authority` must equal the `pool_creator_authority` account. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Pass it to create the bitmap extension together with the pool. It is required when the tick array index of the initial tick is outside -512 to 511, and optional otherwise. When omitted, pass the program ID as placeholder. PDA with seeds `"bitmap"`, `pool`. |
 | `oracle` | Yes | No | New oracle account with one observation, paid by `payer`. PDA with seeds `"oracle"`, `pool`. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `reserve_x` | Yes | No | New token account for token X, owned by the pool authority, created in `token_x_program` and paid by `payer`. PDA with seeds `"reserve"`, `token_x_mint`, `pool`. |
 | `reserve_y` | Yes | No | New token account for token Y, owned by the pool authority, created in `token_y_program` and paid by `payer`. PDA with seeds `"reserve"`, `token_y_mint`, `pool`. |
 | `token_badge_x` (optional) | No | No | Access registry `TokenBadge` account for the token X mint. Needed when the mint is not supported without a badge (see Checks and Effects). When omitted, pass the program ID as placeholder. |
@@ -217,6 +259,7 @@ Creates a pool from a `StaticConfig`: the pool account, its two reserve vaults, 
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `CreatePool` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Each mint is validated. The Token 2022 native mint always fails. If a token badge is passed for the mint, its `token_mint` must equal the mint and nothing else is checked. Without a badge, wrapped SOL and USDC pass, a mint owned by the Token program passes (a freeze authority is allowed), and a Token 2022 mint passes only when its extensions are limited to transfer fee, metadata pointer, token metadata and a transfer hook that has neither a program nor an authority set.
 - The config must name the same `pool_creator_authority` as the account. If it is not the default key, that account must sign, or the call fails.
 - The collect fee mode comes from the config. If it is `OnlyY` and token Y is not wrapped SOL or USDC, `token_badge_y` must be passed and its `token_mint` must equal the token Y mint.
@@ -233,6 +276,8 @@ Creates a pool from a `StaticConfig`: the pool account, its two reserve vaults, 
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `CreatePool` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPoolCreatorAuthority` | The config `pool_creator_authority` differs from the account passed, or it is not the default key and the account did not sign. |
 | `InvalidParameters` | The initial price is outside the square root price bounds, or its tick id is outside the tick bounds. |
 | `UnsupportNativeMintToken2022` | A mint is the Token 2022 native mint. |
@@ -262,7 +307,7 @@ Creates a pool from a `DynamicConfig` with fees, tick spacing, price, activation
 | `parameters.pool_fees.dynamic_fee_parameter.variable_fee_control` | `u32` | Scale of the variable fee. At most 16777215. The variable fee numerator is the ceiling of `variable_fee_control * volatility_accumulator^2 / 100000000000`, in units of 1 over 1000000000. At the cap it must not exceed 990000000. |
 | `parameters.pool_fees.dynamic_fee_parameter.filter_period` | `u16` | Seconds. Must be above 0 and below `decay_period`. Swaps closer than this to the last reference update or significant swap keep the volatility reference unchanged. |
 | `parameters.pool_fees.dynamic_fee_parameter.decay_period` | `u16` | Seconds. Must be above `filter_period` and at most 3600. After this long the volatility reference resets to 0. The reference also resets once it is more than 3600 seconds old, even when significant swaps keep arriving. |
-| `parameters.pool_fees.dynamic_fee_parameter.reduction_factor` | `u16` | Basis points, 1 to 10000. Between the filter and decay periods the volatility reference becomes the accumulator times this value over 10000. |
+| `parameters.pool_fees.dynamic_fee_parameter.reduction_factor` | `u16` | Basis points, 1 to 9999. Between the filter and decay periods the volatility reference becomes the accumulator times this value over 10000. |
 | `parameters.pool_fees.dynamic_fee_parameter.min_delta_tick_for_significant_swap` | `u16` | Must be above 0. A swap counts as significant when its price movement, measured in ticks, is at least this value. |
 | `parameters.tick_spacing` | `u16` | Distance between usable tick ids. 1 to 256 inclusive. |
 | `parameters.collect_fee_mode` | `u8` | 0 OutputToken, the swap fee comes out of the token the trader receives. 1 OnlyY, the swap fee is always in token Y. Any other value fails to convert. |
@@ -288,7 +333,7 @@ Creates a pool from a `DynamicConfig` with fees, tick spacing, price, activation
 | `config` | No | No | `DynamicConfig` the pool is created from. Its `pool_creator_authority` must equal the `pool_creator_authority` account. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Pass it to create the bitmap extension together with the pool. It is required when the tick array index of the initial tick is outside -512 to 511, and optional otherwise. When omitted, pass the program ID as placeholder. PDA with seeds `"bitmap"`, `pool`. |
 | `oracle` | Yes | No | New oracle account with one observation, paid by `payer`. PDA with seeds `"oracle"`, `pool`. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `reserve_x` | Yes | No | New token account for token X, owned by the pool authority, created in `token_x_program` and paid by `payer`. PDA with seeds `"reserve"`, `token_x_mint`, `pool`. |
 | `reserve_y` | Yes | No | New token account for token Y, owned by the pool authority, created in `token_y_program` and paid by `payer`. PDA with seeds `"reserve"`, `token_y_mint`, `pool`. |
 | `token_badge_x` (optional) | No | No | Access registry `TokenBadge` account for the token X mint. Needed when the mint is not supported without a badge (see Checks and Effects). When omitted, pass the program ID as placeholder. |
@@ -304,10 +349,11 @@ Creates a pool from a `DynamicConfig` with fees, tick spacing, price, activation
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `CreatePool` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Pool fees are validated. The base fee mode must be 0 to 4 and its `data` must pass the checks in the base fee data table. If the dynamic fee is set, its fields must pass the ranges in the argument table, including the check that the variable fee at the cap is at most 990000000.
 - `tick_spacing` is 1 to 256, `collect_fee_mode` is 0 or 1, and the initial square root price is within the price bounds.
 - `extensions` is at most 3. Without the ActivationAccess bit, `activation_point` and `pool_activation` must be `None`. With it, `pool_activation` must be `Some`, `activation_point` of `None` means the current point, and each slot is validated by its mode as in the activation data table. The slot modes must form an allowed pair. Unless a slot is TimeBased, `activation_point` must be the current point, so pass `None`.
-- TimeBased slots must not set any of the three points before the current slot or timestamp, nor more than 2592000 seconds (10368000 slots) after it, and the swap point must equal the activation point. BondingCurve slots need `whitelisted_add_liquidity` to be set, a target above 10000 bps, and a target price at or below the price of the largest spacing-aligned tick id.
+- TimeBased slots must not set any of the three points before the current slot or timestamp, nor more than 2592000 seconds (12960000 slots) after it, and the swap point must equal the activation point. BondingCurve slots need `whitelisted_add_liquidity` to be set, a target above 10000 bps, and a target price at or below the price of the largest spacing-aligned tick id.
 - When the collect fee mode is `OnlyY` and token Y is not wrapped SOL or USDC, `token_badge_y` must be passed and its `token_mint` must equal the token Y mint.
 - Each mint is validated. The Token 2022 native mint always fails. If a token badge is passed for the mint, its `token_mint` must equal the mint and nothing else is checked. Without a badge, wrapped SOL and USDC pass, a mint owned by the Token program passes (a freeze authority is allowed), and a Token 2022 mint passes only when its extensions are limited to transfer fee, metadata pointer, token metadata and a transfer hook that has neither a program nor an authority set. When the config permission bitmask has bit 0 (CreatePoolWithoutMintValidation), only the native mint rejection remains and badges are not checked for these mints.
 - Creates the pool, the two reserves and the oracle (one empty observation, which the first swap fills). The pool starts with liquidity 0, current tick from the initial price, token flags 0 for Token and 1 for Token 2022 recorded per mint, and the activation point set as described below. If `tick_array_bitmap_extension` is passed it is created, marked as initialized on the pool and an `EvtInitializeBitmapExtension` log is written.
@@ -322,8 +368,10 @@ Creates a pool from a `DynamicConfig` with fees, tick spacing, price, activation
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `CreatePool` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPoolCreatorAuthority` | The config `pool_creator_authority` differs from the account passed. |
-| `InvalidParameters` | A parameter is out of range, for example the tick spacing, the initial price, a fee parameter, `extensions` above 3, `activation_point` or `pool_activation` set without the ActivationAccess bit, or a missing `pool_activation` with it. |
+| `InvalidParameters` | A parameter is out of range, for example the tick spacing, the initial price, a fee parameter (including a dynamic fee `reduction_factor` of 0 or 10000 or more), `extensions` above 3, `activation_point` or `pool_activation` set without the ActivationAccess bit, or a missing `pool_activation` with it. |
 | `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more. |
 | `InvalidBaseFeeMode` | `base_fee_mode` is not 0 to 4. |
 | `TypeCastFailed` | `collect_fee_mode` is not 0 or 1. |
@@ -356,7 +404,7 @@ Creates a launch pool, keyed by its mint pair alone with no config. Anyone can c
 | `parameters.pool_fees.dynamic_fee_parameter.variable_fee_control` | `u32` | Scale of the variable fee. At most 16777215. The variable fee numerator is the ceiling of `variable_fee_control * volatility_accumulator^2 / 100000000000`, in units of 1 over 1000000000. At the cap it must not exceed 990000000. |
 | `parameters.pool_fees.dynamic_fee_parameter.filter_period` | `u16` | Seconds. Must be above 0 and below `decay_period`. Swaps closer than this to the last reference update or significant swap keep the volatility reference unchanged. |
 | `parameters.pool_fees.dynamic_fee_parameter.decay_period` | `u16` | Seconds. Must be above `filter_period` and at most 3600. After this long the volatility reference resets to 0. The reference also resets once it is more than 3600 seconds old, even when significant swaps keep arriving. |
-| `parameters.pool_fees.dynamic_fee_parameter.reduction_factor` | `u16` | Basis points, 1 to 10000. Between the filter and decay periods the volatility reference becomes the accumulator times this value over 10000. |
+| `parameters.pool_fees.dynamic_fee_parameter.reduction_factor` | `u16` | Basis points, 1 to 9999. Between the filter and decay periods the volatility reference becomes the accumulator times this value over 10000. |
 | `parameters.pool_fees.dynamic_fee_parameter.min_delta_tick_for_significant_swap` | `u16` | Must be above 0. A swap counts as significant when its price movement, measured in ticks, is at least this value. |
 | `parameters.tick_spacing` | `u16` | Distance between usable tick ids. 1 to 256 inclusive. |
 | `parameters.collect_fee_mode` | `u8` | 0 OutputToken, the swap fee comes out of the token the trader receives. 1 OnlyY, the swap fee is always in token Y. Any other value fails to convert. |
@@ -381,7 +429,7 @@ Creates a launch pool, keyed by its mint pair alone with no config. Anyone can c
 | `token_y_mint` | No | No | Token Y mint, owned by `token_y_program`. Same rules as the token X mint. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Pass it to create the bitmap extension together with the pool. It is required when the tick array index of the initial tick is outside -512 to 511, and optional otherwise. When omitted, pass the program ID as placeholder. PDA with seeds `"bitmap"`, `pool`. |
 | `oracle` | Yes | No | New oracle account with one observation, paid by `payer`. PDA with seeds `"oracle"`, `pool`. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `reserve_x` | Yes | No | New token account for token X, owned by the pool authority, created in `token_x_program` and paid by `payer`. PDA with seeds `"reserve"`, `token_x_mint`, `pool`. |
 | `reserve_y` | Yes | No | New token account for token Y, owned by the pool authority, created in `token_y_program` and paid by `payer`. PDA with seeds `"reserve"`, `token_y_mint`, `pool`. |
 | `token_badge_x` (optional) | No | No | Access registry `TokenBadge` account for the token X mint. Needed when the mint is not supported without a badge (see Checks and Effects). When omitted, pass the program ID as placeholder. |
@@ -398,11 +446,12 @@ Creates a launch pool, keyed by its mint pair alone with no config. Anyone can c
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `CreatePool` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Both `user_token_x` and `user_token_y` must have a balance above 0.
 - Pool fees are validated. The base fee mode must be 0 to 4 and its `data` must pass the checks in the base fee data table. If the dynamic fee is set, its fields must pass the ranges in the argument table, including the check that the variable fee at the cap is at most 990000000.
 - `tick_spacing` is 1 to 256, `collect_fee_mode` is 0 or 1, and the initial square root price is within the price bounds.
 - `extensions` is at most 3. Without the ActivationAccess bit, `activation_point` and `pool_activation` must be `None`. With it, `pool_activation` must be `Some`, `activation_point` of `None` means the current point, and each slot is validated by its mode as in the activation data table. The slot modes must form an allowed pair. Unless a slot is TimeBased, `activation_point` must be the current point, so pass `None`.
-- TimeBased slots must not set any of the three points before the current slot or timestamp, nor more than 2592000 seconds (10368000 slots) after it, and the swap point must equal the activation point. BondingCurve slots need `whitelisted_add_liquidity` to be set, a target above 10000 bps, and a target price at or below the price of the largest spacing-aligned tick id.
+- TimeBased slots must not set any of the three points before the current slot or timestamp, nor more than 2592000 seconds (12960000 slots) after it, and the swap point must equal the activation point. BondingCurve slots need `whitelisted_add_liquidity` to be set, a target above 10000 bps, and a target price at or below the price of the largest spacing-aligned tick id.
 - When the collect fee mode is `OnlyY` and token Y is not wrapped SOL or USDC, `token_badge_y` must be passed and its `token_mint` must equal the token Y mint.
 - Each mint is validated. The Token 2022 native mint always fails. If a token badge is passed for the mint, its `token_mint` must equal the mint and nothing else is checked. Without a badge, wrapped SOL and USDC pass, a mint owned by the Token program passes (a freeze authority is allowed), and a Token 2022 mint passes only when its extensions are limited to transfer fee, metadata pointer, token metadata and a transfer hook that has neither a program nor an authority set. No wallet or config can skip this validation.
 - Creates the pool, the two reserves and the oracle (one empty observation, which the first swap fills). The pool starts with liquidity 0, current tick from the initial price, token flags 0 for Token and 1 for Token 2022 recorded per mint, and the activation point set as described below. If `tick_array_bitmap_extension` is passed it is created, marked as initialized on the pool and an `EvtInitializeBitmapExtension` log is written.
@@ -417,8 +466,10 @@ Creates a launch pool, keyed by its mint pair alone with no config. Anyone can c
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `CreatePool` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidTokenOwnerProof` | `user_token_x` or `user_token_y` has a balance of 0. |
-| `InvalidParameters` | A parameter is out of range, for example the tick spacing, the initial price, a fee parameter, `extensions` above 3, `activation_point` or `pool_activation` set without the ActivationAccess bit, or a missing `pool_activation` with it. |
+| `InvalidParameters` | A parameter is out of range, for example the tick spacing, the initial price, a fee parameter (including a dynamic fee `reduction_factor` of 0 or 10000 or more), `extensions` above 3, `activation_point` or `pool_activation` set without the ActivationAccess bit, or a missing `pool_activation` with it. |
 | `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more. |
 | `InvalidBaseFeeMode` | `base_fee_mode` is not 0 to 4. |
 | `TypeCastFailed` | `collect_fee_mode` is not 0 or 1. |
@@ -441,7 +492,7 @@ Exact-in swap. The caller pays exactly `input_amount` of one token and receives 
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `parameters` | `SwapParameters` | Swap amounts. The fields follow. |
+| `parameters` | `SwapExactInParameters` | Swap amounts. The fields follow. |
 | `parameters.input_amount` | `u64` | Exact amount taken from `user_token_in`, in atoms, before any Token 2022 transfer fee of the input mint. Must be above 0. The pool receives this amount minus the input transfer fee, and the trading fee comes out of that when the fee is on the input. |
 | `parameters.minimum_output_amount` | `u64` | Least amount the user must receive, in atoms, after the Token 2022 transfer fee of the output mint. 0 turns the check off. |
 | `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. |
@@ -454,11 +505,11 @@ Exact-in swap. The caller pays exactly `input_amount` of one token and receives 
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Its price, current tick, liquidity, fee growth, protocol fee, partner fee and dynamic fee state change. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when the walk crosses tick arrays outside indexes -512 to 511, or when the current tick array is outside them. When omitted, pass the program ID as placeholder. |
 | `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
 | `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
-| `user_token_in` | Yes | No | Token account of the user for the input token. The signer must be its authority or delegate. The direction of the swap is not read from it. |
+| `user_token_in` | Yes | No | Token account of the user for the input token. The signer must be its authority or delegate. Its mint must be the pool mint that is not the mint of `user_token_out`, or the call fails with `InvalidAccount`. |
 | `user_token_out` | Yes | No | Token account of the user for the output token. Its mint decides the direction: token Y gives `swap_for_y` (token X in), token X gives the opposite. |
 | `referral` (optional) | Yes | No | Token account that receives the host fee. It can be any token account, including the user own. It must hold the fee token (token Y for `OnlyY`, otherwise the output token of the swap). When omitted, pass the program ID as placeholder and no host fee is paid. |
 | `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
@@ -479,8 +530,11 @@ Then the tick arrays, all writable, in swap direction: descending tick array ind
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `Swap` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - `input_amount` must be above 0.
 - The pool must have swaps enabled in `pool_status`, and when the pool has ActivationAccess every activation slot must allow swaps at the current slot or timestamp, unless the signer is `whitelisted_swap`. Open allows always, BondingCurve allows always, TimeBased allows from its swap point.
+- The mints of `user_token_in` and `user_token_out` must be the two pool mints, one each. Their order sets the direction of the swap.
+- The input transfer fee must not take the whole `input_amount`: at least 1 atom must reach the pool.
 - The input transfer fee is taken off `input_amount` first. If the fee is on the input (collect fee mode `OnlyY` and token Y in, see below), the trading fee is charged step by step and rounded up in each step: a step that ends at a tick with input left grosses the fee up from the amount it consumed, and the last step takes the fee from the input that remains. The walk consumes the input tick by tick. At each tick it fills the market maker liquidity of the range first and then, with the input left, the limit orders of that tick at the tick price, processed orders before open orders. Amounts out are rounded down, and amounts in are rounded up.
 - The fee token follows the collect fee mode. With `OutputToken`, the fee is taken from the output side, so token Y when swapping X for Y and token X otherwise. With `OnlyY`, token Y is the fee token: it is taken from the output when swapping X for Y and from the input when swapping Y for X. When the fee is on the output it is rounded up and taken from the output of each step before the output transfer fee.
 - The trading fee numerator is the base fee at the current slot or timestamp and price, plus the variable fee of the dynamic fee state, capped at 990000000, over 1000000000. The dynamic fee volatility state is updated before the walk and again after it.
@@ -498,8 +552,11 @@ Then the tick arrays, all writable, in swap direction: descending tick array ind
 
 | Error | Cause |
 | --- | --- |
-| `AmountIsZero` | `input_amount` is 0. |
+| `ActionDisabled` | The `Swap` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `AmountIsZero` | `input_amount` is 0, or the input transfer fee takes the whole input. |
 | `InvalidActivationAccess` | Swaps are disabled in `pool_status`, or the activation rules do not allow swaps yet for this signer. |
+| `InvalidAccount` | The mints of `user_token_in` and `user_token_out` are not the token X and token Y mints of the pool, one each. |
 | `LiquidityIsZero` | The pool has no tick array with liquidity in the swap direction. |
 | `NotConsumingFullAmountIn` | The tick arrays passed ran out of liquidity before `input_amount` was consumed, or the arrays passed are not in direction order. |
 | `ExceededSlippage` | The output after the output transfer fee is below `minimum_output_amount`. |
@@ -517,6 +574,110 @@ Then the tick arrays, all writable, in swap direction: descending tick array ind
 
 `client.pool.swap`, with `client.pool.quoteExactIn` to choose the tick arrays.
 
+### swap_partial_fill
+
+Partial-fill swap. The caller offers up to `input_amount` of one token and receives the other, walking the tick arrays passed in swap direction. It fills as much of the input as it can without moving the price past `tick_id_limit`, and takes only the input it fills. Anyone can call it, unless the pool activation rules limit swaps to a whitelisted wallet.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `SwapPartialFillParameters` | Swap amounts and bounds. The fields follow. |
+| `parameters.input_amount` | `u64` | Most to take from `user_token_in`, in atoms, before any Token 2022 transfer fee of the input mint. Must be above 0. Only the part that is filled is taken, so the amount taken can be lower. |
+| `parameters.minimum_output_amount` | `u64` | Least the user must receive, in atoms, after the Token 2022 transfer fee of the output mint. 0 turns the check off. It is checked even when nothing is filled, so a swap that fills nothing needs 0. |
+| `parameters.tick_id_limit` | `Option<i32>` | Tick id that the price does not move past. `Some` must be between -443636 and 443636 inclusive. It does not need to be a multiple of the tick spacing. `None` sets no limit. See Checks and Effects. |
+| `parameters.fee_limit` | `FeeLimit` | Optional upper bounds on the fees the swap charges. Each bound is checked only when some input is filled. The fields follow. |
+| `parameters.fee_limit.max_transfer_fee_input_mint_bps` | `Option<u16>` | Highest Token 2022 transfer fee of the input mint that the user accepts, in basis points, 10000 being 100%. It is compared with the transfer fee rate of the current epoch, and a mint without a transfer fee always passes. `None` sets no bound. |
+| `parameters.fee_limit.max_transfer_fee_output_mint_bps` | `Option<u16>` | Highest Token 2022 transfer fee of the output mint that the user accepts, in basis points. Compared as for the input mint. `None` sets no bound. |
+| `parameters.fee_limit.max_trading_fee_numerator` | `Option<u64>` | Highest trading fee that the user accepts, as a numerator over 1000000000, so 1000000 is 0.1%. It is compared with the total trading fee numerator of the swap, the base fee plus the variable fee of the dynamic fee, capped at 990000000. `None` sets no bound. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_accounts_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_accounts_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its price, current tick, liquidity, fee growth, protocol fee, partner fee and dynamic fee state change when the swap fills or moves the price. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when the walk crosses tick arrays outside indexes -512 to 511, or when the current tick array is outside them. When omitted, pass the program ID as placeholder. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `user_token_in` | Yes | No | Token account of the user for the input token. The signer must be its authority or delegate. Its mint must be the pool mint that is not the mint of `user_token_out`, or the call fails with `InvalidAccount`. |
+| `user_token_out` | Yes | No | Token account of the user for the output token. Its mint decides the direction: token Y gives `swap_for_y` (token X in), token X gives the opposite. |
+| `referral` (optional) | Yes | No | Token account that receives the host fee. It can be any token account, including the user own. It must hold the fee token (token Y for `OnlyY`, otherwise the output token of the swap). When omitted, pass the program ID as placeholder and no host fee is paid. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `oracle` | Yes | No | Oracle of the pool. A new observation is written or the latest is updated, also when the swap only moves the price. |
+| `user` | No | Yes | Signs the swap and is the authority of `user_token_in`. It is also the wallet checked against `whitelisted_swap`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+First the transfer hook slices from `remaining_accounts_info`: `TransferHookX`, `TransferHookY` and `TransferHookReferral` are accepted. The hook of the input mint is used for the transfer into the reserve, the hook of the output mint for the payment to the user, and the referral slice for the host fee payment.
+
+Then the tick arrays, all writable, in swap direction: descending tick array index when swapping token X for token Y (`swap_for_y`), ascending otherwise. Every remaining account after the hook slices must be a tick array account. The program starts at the tick array that holds the current tick or the next one with liquidity and skips passed accounts that are not the next array with liquidity in direction.
+
+The fill is limited to the tick arrays passed, and a missing array does not fail the call. With a `tick_id_limit`, pass every tick array with liquidity between the current tick and the limit, and the tick array that holds `tick_id_limit` whenever it has liquidity, even if all of that liquidity lies past the limit. If one of them is missing, the swap fills what the arrays passed hold, stops short of `tick_id_limit` and takes only the input it filled. When the pool has an initialized bitmap extension, pass it too: with a `tick_id_limit` the program looks for the next tick array with liquidity after the last one passed, so it can need the extension even when the arrays passed already reach the limit. Pass the tick arrays of a `quotePartialFill` quote.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `Swap` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
+- `input_amount` must be above 0.
+- `tick_id_limit`, when set, must be between -443636 and 443636 inclusive.
+- The mints of `user_token_in` and `user_token_out` must be the two pool mints, one each. Their order sets the direction of the swap.
+- The pool must have swaps enabled in `pool_status`, and when the pool has ActivationAccess every activation slot must allow swaps at the current slot or timestamp, unless the signer is `whitelisted_swap`. Open allows always, BondingCurve allows always, TimeBased allows from its swap point.
+- When `tick_id_limit` is set and the price has already reached it, the call does nothing. That is the case when the current tick id is below `tick_id_limit` for `swap_for_y`, and at or above it otherwise. No token moves, the pool and the oracle do not change and no event is emitted. The call still succeeds only when `minimum_output_amount` is 0, because the output is 0.
+- The input transfer fee must not take the whole `input_amount`: at least 1 atom must reach the pool.
+- The walk and the fees are those of `swap`. The input transfer fee is taken off `input_amount` first, the trading fee numerator is the base fee plus the variable fee of the dynamic fee state, the fee is split between the market maker side and the limit order side, and the protocol, host and partner shares are taken as described for `swap`. The walk fills the market maker liquidity of each range and then the limit orders of each tick, but it stops when the input is used up, when the arrays passed have no more liquidity, or when the price reaches `tick_id_limit`.
+- With a `tick_id_limit`, a tick at or before the limit in swap direction is crossed and a tick past it is not. A fill that reaches the limit leaves the price on the square root price of `tick_id_limit`, even when no initialized tick sits there. For `swap_for_y` the current tick id is then `tick_id_limit - 1`, so an ask order can be opened at `tick_id_limit`. Otherwise the current tick id is `tick_id_limit`, so a bid order can be opened there.
+- The fill is best-effort over the tick arrays passed. If a tick array with liquidity before `tick_id_limit` is not passed, the swap stops short of the limit, fills less and leaves the rest of the input with the user, so read `tick_current_id` after the swap before opening an order at `tick_id_limit`. A long fill can be split over several transactions.
+- The price moves for free through a range without liquidity. When the liquidity runs out before `tick_id_limit`, or the pool has no liquidity at all, and input is left, the price still moves to the price of `tick_id_limit` without filling more, and the rest of the input is not taken. No trading fee is charged for that move, including when the price already sits on the price of `tick_id_limit` and the swap only crosses that tick, which flips the active side of the tick. This is also how a pool without liquidity is moved to a new price.
+- A move through a range without liquidity is a real price change for the pool state, without a trade. It is recorded in the oracle, counts as volatility for the dynamic fee, changes the base fee of a pool with a market cap scheduler base fee mode (3 or 4), which depends on the price, and can reach the target of a BondingCurve activation slot.
+- With `tick_id_limit` of `None` there is no limit. The swap fills as much as the liquidity and the arrays passed allow and takes only that input, like an exact-in swap that does not take the input it cannot fill. Like an exact-in swap, it moves the price through a range without liquidity on its way to the next initialized tick. When the liquidity or the arrays passed run out before the input is used, it stops on the last initialized tick it crossed and does not move the price further. It must take at least 1 unit of input. If no tick array has liquidity in the swap direction it fails with LiquidityIsZero, and if there is liquidity but nothing is taken, for example because the arrays with liquidity are not passed, it fails with NothingFilled. The pool changes only when the swap takes at least 1 unit of input, even when that unit is all trading fee and the output is 0.
+- When the input runs out while filling a limit order, the input left that cannot buy one more unit of output is charged, not given back. It is less than the price of one unit of output, happens at most once per swap and stays in the reserve.
+- The output transfer fee is taken off the output, and `minimum_output_amount` is checked against the amount after that fee, also when nothing is filled.
+- When some input is filled, `fee_limit` is checked: the transfer fee rate of the input mint and of the output mint against their bounds, and the trading fee numerator against `max_trading_fee_numerator`. Nothing is checked when nothing is filled, so a successful swap that fills nothing does not mean the bounds were met.
+- Only the filled input is transferred from `user_token_in` to the reserve, grossed up by the input transfer fee. The pool pays the output to the user, and the host fee to `referral` before it. When nothing is filled no token moves.
+- The price, current tick id and liquidity of the pool are updated, ticks crossed update their outside fee growth and reward growth, tick arrays that become empty or non-empty flip their bits in the pool bitmap (or extension), rewards are accrued up to now on LiquidityMining pools, and BondingCurve activation slots mark their target as reached once the price has risen to the target.
+- The oracle is updated with the tick before the swap, as in `swap`.
+
+#### Events
+
+[`EvtSwap`](/developer-guides/dlmm-pro/program/events#evtswap) is emitted when the swap transfers tokens. `amount_in` is the input taken, including the input transfer fee, `amount_left` is the part of `input_amount` that was not taken, and `amount_out` is after the output transfer fee. [`EvtPoolUpdate`](/developer-guides/dlmm-pro/program/events#evtpoolupdate) is emitted instead when no token moves, which is when the swap only moves the price, or when it fills nothing and stops short, in which case its pre and post prices are equal. No event is emitted when the price had already reached `tick_id_limit`. Use `EvtSwap` to detect trades and compare the pre and post values to detect a price move.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `Swap` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `AmountIsZero` | `input_amount` is 0, or the input transfer fee takes the whole input. |
+| `InvalidParameters` | `tick_id_limit` is outside -443636 to 443636. |
+| `InvalidActivationAccess` | Swaps are disabled in `pool_status`, or the activation rules do not allow swaps yet for this signer. |
+| `InvalidAccount` | The mints of `user_token_in` and `user_token_out` are not the token X and token Y mints of the pool, one each. |
+| `LiquidityIsZero` | `tick_id_limit` is `None` and the pool has no tick array with liquidity in the swap direction. |
+| `NothingFilled` | `tick_id_limit` is `None`, the pool has liquidity in the swap direction and the swap took no input, for example because the tick arrays with liquidity were not passed. |
+| `ExceededSlippage` | The output after the output transfer fee is below `minimum_output_amount`, which includes a call that fills nothing or finds the limit already reached with a `minimum_output_amount` above 0. Also when some input is filled and a `fee_limit` bound is exceeded: the transfer fee rate of the input or output mint is above its bound, or the trading fee numerator is above `max_trading_fee_numerator`. |
+| `BitmapExtensionAccountIsNotProvided` | The pool has an initialized bitmap extension, the search leaves the inline bitmap and the extension was not passed. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 changes between empty and non-empty and the extension was not passed. |
+| `InvalidTickArray` | The tick array account that the walk expects next belongs to another pool. |
+| `MathOverflow` | An amount overflows during the calculation, for example a very large input at an extreme price. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.pool.swapPartialFill`, with `client.pool.quotePartialFill` to choose the tick arrays and read the amounts that the swap takes and pays. The pure `quotePartialFill` runs the same quote over accounts you already hold.
+
 ### initialize_tick_array
 
 Creates the tick array account of one tick array index with no ticks. Anyone can call it. It does nothing when the account already exists.
@@ -532,6 +693,7 @@ Creates the tick array account of one tick array index with no ticks. Anyone can
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool the tick array belongs to. Only read, it supplies the tick spacing and the extensions. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `tick_array` | Yes | No | Tick array account to create. PDA with seeds `"tick_array"`, `pool`, `index` (i32 little-endian). |
 | `funder` | Yes | Yes | Pays the rent of the new tick array. |
 | `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
@@ -540,6 +702,7 @@ Creates the tick array account of one tick array index with no ticks. Anyone can
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `Maintenance` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - At least one usable tick id of the array lies within the tick bounds.
 - If the account does not exist, creates it with the fixed header only (pool and index, 64 bytes including the discriminator) and charges the minimum rent to `funder`. The size of a tick, which is larger on a LiquidityMining pool, only matters when ticks are added later. If it exists, nothing changes and no event is emitted.
 - Ticks are added later by `open_position`, `expand_position` and `open_limit_order`, which also create the tick array when it is missing, so this instruction is optional.
@@ -552,6 +715,8 @@ Creates the tick array account of one tick array index with no ticks. Anyone can
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `Maintenance` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidParameters` | The array has no usable tick id within the tick bounds. |
 | `MathOverflow` | `index` is so large that its tick ids do not fit in an `i32`. |
 
@@ -572,12 +737,14 @@ This instruction takes no arguments.
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Its extension flag is set. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `tick_array_bitmap_extension` | Yes | No | Bitmap extension account to create. PDA with seeds `"bitmap"`, `pool`. |
 | `funder` | Yes | Yes | Pays the rent of the bitmap extension. |
 | `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `Maintenance` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - If the pool has no extension yet, creates the account, marks the pool as having one and writes an `EvtInitializeBitmapExtension` log. Otherwise nothing changes.
 - Instructions that touch tick arrays outside -512 to 511 need this account. Pool creation can create it at the same time when the initial tick is outside the inline range.
 
@@ -587,7 +754,12 @@ This instruction takes no arguments.
 
 #### Errors
 
-This instruction checks no arguments, so it returns no program error from the IDL. Anchor account validation errors can still occur, for example when `tick_array_bitmap_extension` is not the address derived for the pool.
+This instruction checks no arguments. Anchor account validation errors can still occur, for example when `tick_array_bitmap_extension` is not the address derived for the pool. The program errors are:
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `Maintenance` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 
 #### SDK
 
@@ -607,6 +779,7 @@ Grows the oracle ring buffer of a pool by `length_to_add` observations. Anyone c
 
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `oracle` | Yes | No | Oracle to grow. It is reallocated and topped up to the new rent-exempt minimum. |
 | `payer` | Yes | Yes | Pays the extra rent. |
 | `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
@@ -615,6 +788,7 @@ Grows the oracle ring buffer of a pool by `length_to_add` observations. Anyone c
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `Maintenance` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - `length_to_add` is above 0 and the new length is at most 500.
 - When the ring buffer has wrapped, the observations are rotated so that the oldest is first and the newest last, and the index moves to the newest, so history keeps its order. New empty observations are appended after it.
 - The account grows by 16 bytes per observation and `payer` transfers the difference to reach the rent-exempt minimum of the new size.
@@ -627,6 +801,8 @@ Grows the oracle ring buffer of a pool by `length_to_add` observations. Anyone c
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `Maintenance` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidParameters` | `length_to_add` is 0, or the new total length is above 500. |
 
 #### SDK
@@ -651,7 +827,7 @@ Mints a position NFT to `owner` and creates the position array with one empty ra
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read. It must allow adding liquidity for `owner`. |
-| `pool_authority` | No | No | Mint authority and close authority of the NFT mint. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Mint authority and close authority of the NFT mint. It also holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `nft_mint` | Yes | Yes | New Token 2022 mint of the position NFT, a fresh keypair that signs. Created with 0 decimals, the pool authority as mint authority, the pool as freeze authority, and its token metadata stored in the mint. |
 | `nft_account` | Yes | No | Token account of `owner` for the NFT, created by this instruction and paid by `payer`. Associated token account of `owner` for `nft_mint` under Token 2022. |
 | `position` | Yes | No | New position array account paid by `payer`. It holds one slot per range, in the reward variant when the pool has LiquidityMining. PDA with seeds `"position"`, `nft_mint`. |
@@ -669,6 +845,7 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless `owner` is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
 - Each range needs lower below upper, both multiples of the pool tick spacing and within -443636 to 443636. There are 1 to 45 ranges. Overlapping and repeated ranges are allowed.
 - Creates the position array with slots in the order given, each with zero liquidity, `layout_version` 0 and `delegate_permission` 0. Mints exactly 1 of the NFT to `owner`.
@@ -683,6 +860,8 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidParameters` | No range or more than 45, a lower tick id not below the upper, a tick id that is not a multiple of the tick spacing or is outside -443636 to 443636. |
 | `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the owner. |
 | `InvalidTickArray` | A tick array is missing from the remaining accounts, is not at its derived address, or belongs to another pool or index. |
@@ -710,6 +889,7 @@ Appends empty range slots to a position. The NFT owner can call it, or a delegat
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read. It must allow adding liquidity for the NFT owner. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to grow. It is reallocated to the new slot count. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the NFT mint stored in `position`. |
 | `signer` | No | Yes | Owner of the NFT token account, or its delegate with UpdatePositionRange. |
@@ -724,6 +904,7 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must be the NFT owner, or the delegate of the NFT token account with a zero delegated amount and the UpdatePositionRange permission bit.
 - The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
 - The new ranges follow the same rules as in `open_position`, and the slot count after the call must not exceed 45.
@@ -738,6 +919,8 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -767,6 +950,7 @@ Removes empty range slots selected by a bitmap and refunds their rent. The NFT o
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to shrink. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the NFT mint stored in `position`. |
 | `signer` | No | Yes | Owner of the NFT token account, or its delegate with UpdatePositionRange. |
@@ -780,6 +964,7 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must be the NFT owner, or the delegate with a zero delegated amount and the UpdatePositionRange permission. A delegate must set `rent_receiver` to the owner of the NFT token account.
 - Removing liquidity cannot be disabled in `pool_status`. With ActivationAccess every activation slot must allow removing at the current point unless the NFT owner is `whitelisted_remove_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its remove liquidity point.
 - `expected_layout_version`, when set, must match. The bitmap must be valid as described in the argument table.
@@ -795,6 +980,8 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position permission bits do not include UpdatePositionRange, or the signer is a delegate and `rent_receiver` is not the owner of the NFT token account. |
@@ -824,7 +1011,7 @@ This instruction takes no arguments.
 | `nft_account` | Yes | No | Token account of the owner that holds the NFT. It is burned from and closed. |
 | `pool` | No | No | The pool. Only read. |
 | `position` | Yes | No | Position array to close. It is closed and its lamports go to `rent_receiver`. |
-| `pool_authority` | No | No | Pool authority, the close authority of the NFT mint. It signs the closing of the mint and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority, the close authority of the NFT mint. It signs the closing of the mint and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `rent_receiver` | Yes | No | Receives the rent of the position array, the NFT token account, the NFT mint and the tick references. |
 | `owner` | No | Yes | Signs. Must be the authority of `nft_account`. |
 | `token_program` | No | No | Token 2022 program. Fixed address `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`. |
@@ -837,6 +1024,7 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Every slot must be empty: no liquidity of any kind, no pending fees and no pending rewards. Claim and remove first.
 - Pause and activation rules do not apply: an owner can always close.
 - Burns the 1 NFT, closes the NFT token account and the NFT mint (the pool authority signs for the mint), and closes the position array. The rent of all three goes to `rent_receiver`.
@@ -850,6 +1038,8 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `PositionIsNotEmpty` | A slot still has liquidity, pending fees or pending rewards. |
 | `InvalidTickArray` | A tick array is missing, has the wrong index or belongs to another pool. |
 
@@ -871,6 +1061,7 @@ Sets the permission bitmask that the NFT delegate has on a position. Only the NF
 
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array that stores the bitmask. |
 | `nft_account` | No | No | Token account that holds the NFT. Its authority must be `owner`. |
 | `owner` | No | Yes | Signs. Must be the authority of `nft_account`. |
@@ -879,6 +1070,7 @@ Sets the permission bitmask that the NFT delegate has on a position. Only the NF
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - `permission` is at most 31.
 - Stores the bitmask on the position array. It does not approve a delegate: the owner does that with a Token 2022 `approve` of amount 0 on the NFT token account. A delegate with a non-zero delegated amount fails every delegated call.
 - The bitmask stays on the position when the NFT moves, so a new owner and the delegate they approve inherit it until it is changed.
@@ -891,6 +1083,8 @@ Sets the permission bitmask that the NFT delegate has on a position. Only the NF
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPermission` | `permission` is above 31. |
 
 #### SDK
@@ -921,6 +1115,7 @@ Deposits chosen liquidity amounts into selected range slots of a position, payin
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
@@ -942,6 +1137,7 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The position must exist for the NFT: `nft_account` holds 1 of the position NFT. The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the AddLiquidity permission.
 - The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
 - `expected_layout_version`, when set, must match the position layout version.
@@ -958,6 +1154,8 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -1006,6 +1204,7 @@ Like `add_liquidity`, but each slot liquidity is given as a weight times a share
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
@@ -1027,6 +1226,7 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Each liquidity is `multiplier * weight`, then the call behaves exactly as `add_liquidity` with those liquidities.
 - The position must exist for the NFT: `nft_account` holds 1 of the position NFT. The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the AddLiquidity permission.
 - The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
@@ -1044,6 +1244,8 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -1096,6 +1298,7 @@ Deposits into one range slot of a position, using up to the given maximum of eac
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
@@ -1117,6 +1320,7 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Parameters are validated: at least one maximum is set and above 0, `index` is a valid slot, the layout version matches, and when `sqrt_price_slippage` is set its bounds are inside the price limits, ordered, and contain the current price.
 - For each side with a maximum, the amount used is the smaller of the maximum and the token account balance. The Token 2022 transfer fee is removed from it, and the liquidity that this amount buys in the slot range is computed. A side that the range cannot take at the current price gives no liquidity and is ignored. When both sides give a value, the smaller liquidity is minted, so one side may be only partly used.
 - The maximum passed on to the deposit is the given maximum for a side, and 0 for a side that is `None`. The call then runs as `add_liquidity` for that single slot with that liquidity, so the amounts actually paid are rounded up from the liquidity and checked against the maximums.
@@ -1137,6 +1341,8 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -1184,7 +1390,7 @@ Withdraws chosen liquidity amounts from selected range slots of a position and p
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
@@ -1207,6 +1413,7 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `RemoveLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the RemoveLiquidity permission.
 - Removing liquidity cannot be disabled in `pool_status`. With ActivationAccess every activation slot must allow removing at the current point unless the NFT owner is `whitelisted_remove_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its remove liquidity point.
 - `expected_layout_version`, when set, must match the position layout version.
@@ -1225,6 +1432,8 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `RemoveLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -1274,7 +1483,7 @@ Withdraws a share of the unlocked liquidity of selected range slots, after relea
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
@@ -1297,6 +1506,7 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `RemoveLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Released vesting liquidity of the position is unlocked first, so the share applies to the liquidity that is unlocked now.
 - For each selected slot the liquidity removed is `unlocked liquidity * bps / 10000`, rounded down. Slots that give 0 are left out. If every slot gives 0 the call fails.
 - The rest follows `remove_liquidity` with those liquidities and bitmap.
@@ -1318,6 +1528,8 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `RemoveLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -1354,6 +1566,7 @@ Accrues fees and rewards into the selected range slots of a position without mov
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Pool-wide rewards are accrued up to now. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array to update. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `signer` | No | Yes | Owner of the NFT token account, or its delegate. No permission bit is needed. |
@@ -1366,6 +1579,7 @@ Tick arrays that hold the lower and upper tick id of every selected slot that ha
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `Maintenance` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must be the NFT owner or the delegate of the token account with a zero delegated amount.
 - The bitmap must select at least one existing slot.
 - For each selected slot with liquidity, the fees earned since its checkpoint are added to its pending fees, and on LiquidityMining pools the rewards earned are added to its pending rewards. Released vesting liquidity becomes unlocked. Slots with no liquidity are skipped. Accrual uses the fee growth and reward growth inside the range, which need both ticks of the range.
@@ -1380,6 +1594,8 @@ No event is emitted.
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `Maintenance` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidParameters` | The bitmap is empty or selects a slot beyond the slot count. |
 | `InvalidAuthority` | The signer is not the NFT owner and not the delegate of the NFT token account. |
 | `DelegatedAmountNonZero` | The signer is the delegate but the delegated amount is not 0. |
@@ -1410,7 +1626,7 @@ Pays out the pending fees of every slot of a position and resets them. The NFT o
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array whose pending fees are reset. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `signer` | No | Yes | Owner of the NFT token account, or its delegate with ClaimFee. |
@@ -1432,6 +1648,7 @@ Transfer hook slices from the `remaining_account_info` argument. `TransferHookX`
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `ClaimFee` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the ClaimFee permission.
 - Sums the pending fees of every slot and sets them to 0. Only fees already accrued to the slots are included, so refresh first (or have added or removed liquidity) to include recent swaps.
 - The reserve pays the full pending amount. The receiver gets it minus the Token 2022 transfer fee. `min_amount_x` and `min_amount_y` are checked against the amounts after that fee, and 0 skips the check. Nothing is transferred for a token whose pending amount is 0.
@@ -1445,6 +1662,8 @@ Transfer hook slices from the `remaining_account_info` argument. `TransferHookX`
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `ClaimFee` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -1477,6 +1696,7 @@ Locks a share of the unlocked liquidity of every slot of a position for good. On
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read, for the extensions and the activation type. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array whose slots are updated. |
 | `nft_account` | No | No | Token account that holds the position NFT. Its owner must be `signer`. |
 | `signer` | No | Yes | Signs. Must be the owner of `nft_account`. Delegates cannot lock. |
@@ -1485,6 +1705,7 @@ Locks a share of the unlocked liquidity of every slot of a position for good. On
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must own the NFT token account. `expected_layout_version`, when set, must match, and `bps` must be 1 to 10000.
 - Released vesting liquidity is unlocked first, so it is included in the amount that is locked.
 - Every slot moves `unlocked liquidity * bps / 10000`, rounded down, from unlocked to permanently locked liquidity. All slots are affected, there is no bitmap. At least one slot must move a non-zero amount.
@@ -1499,6 +1720,8 @@ Locks a share of the unlocked liquidity of every slot of a position for good. On
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
 | `InvalidParameters` | `bps` is 0 or above 10000. |
 | `LiquidityIsZero` | No slot has liquidity to lock after rounding. |
@@ -1529,6 +1752,7 @@ Moves a share of the unlocked liquidity of every slot into one vesting schedule,
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read, for the activation type and the extensions. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array that stores the schedule and whose slots are updated. |
 | `nft_account` | No | No | Token account that holds the position NFT. Its owner must be `signer`. |
 | `signer` | No | Yes | Signs. Must be the owner of `nft_account`. Delegates cannot lock. |
@@ -1537,8 +1761,9 @@ Moves a share of the unlocked liquidity of every slot into one vesting schedule,
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must own the NFT token account. `expected_layout_version`, when set, must match.
-- Schedule rules: `cliff_unlock_bps` is above 0, or all of `period_frequency`, `bps_per_period` and `number_of_period` are above 0. If any of those three is above 0, all three must be. `cliff_unlock_bps + bps_per_period * number_of_period` must equal exactly 10000. The cliff point is not in the past. The wait until the cliff plus `period_frequency * number_of_period` is at most 10 years, which is 315360000 seconds or 1261440000 slots.
+- Schedule rules: `cliff_unlock_bps` is above 0, or all of `period_frequency`, `bps_per_period` and `number_of_period` are above 0. If any of those three is above 0, all three must be. `cliff_unlock_bps + bps_per_period * number_of_period` must equal exactly 10000. The cliff point is not in the past. The wait until the cliff plus `period_frequency * number_of_period` is at most 10 years, which is 315360000 seconds or 1576800000 slots.
 - The position must not already have a schedule, even a fully released one.
 - Every slot moves `unlocked liquidity * bps / 10000`, rounded down, from unlocked to vesting liquidity. All slots are affected, there is no bitmap. At least one slot must move a non-zero amount.
 - Release: nothing before the cliff point. From the cliff the released share is `cliff_unlock_bps` plus `bps_per_period` for each full period elapsed since the cliff, of the vested total, and everything after `number_of_period` periods. Released liquidity becomes unlocked the next time the position is refreshed or its liquidity is changed. Vesting liquidity cannot be removed until released.
@@ -1552,6 +1777,8 @@ Moves a share of the unlocked liquidity of every slot into one vesting schedule,
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
 | `InvalidParameters` | The schedule breaks one of the rules above, or `bps` is 0 or above 10000. |
 | `PositionAlreadyHadVesting` | The position already has a vesting schedule. |
@@ -1589,7 +1816,7 @@ Mints a limit order NFT to `owner` and deposits one token into up to 25 ticks as
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Only the tick bitmap changes, through the tick arrays. It must allow adding liquidity for `owner`. |
-| `pool_authority` | No | No | Mint authority and close authority of the NFT mint. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Mint authority and close authority of the NFT mint. It also holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `nft_mint` | Yes | Yes | New Token 2022 mint of the limit order NFT, a fresh keypair that signs. Created with 0 decimals, the pool authority as mint authority, the pool as freeze authority, and its token metadata stored in the mint. |
 | `nft_account` | Yes | No | Token account of `owner` for the NFT, created by this instruction and paid by `payer`. Associated token account of `owner` for `nft_mint` under Token 2022. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 becomes non-empty. When omitted, pass the program ID as placeholder. |
@@ -1613,9 +1840,11 @@ Transfer hook slice for the deposited token (`TransferHookX` for an ask order, `
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `OpenLimitOrder` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless `owner` is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
 - The `reserve` and `token_mint` accounts must be the ones of the deposited side. With `relative_tick`, the aligned current tick id must be inside its bounds.
 - Ticks: 1 to 25, strictly ascending ids, amounts above 0, valid tick ids after conversion, and on the correct side of the current tick. A tick that already holds unfilled orders accepts new orders only on the same side as the existing ones.
+- On each tick, the amount already filled on the side of the order, plus the pending orders of the tick and the new amount, must not exceed the largest `u64`.
 - Each tick adds the amount to its open order amount and records the order age of the tick. The order stores amount, age, side and tick id per entry. A tick with pending orders counts as having liquidity for the pool bitmap, so tick arrays can flip to non-empty in the bitmap or extension.
 - `payer` pays the rent of one tick entry per order tick. Missing tick arrays are created and tick arrays grow to hold new ticks. Each tick keeps a reference count that goes up by one per use. The same rent returns to the `rent_receiver` of `close_limit_order`.
 - The deposit moves from `user_token` to the reserve: the sum of the tick amounts plus the Token 2022 transfer fee, so that the reserve receives the sum exactly. That total must not exceed `max_amount`.
@@ -1629,7 +1858,9 @@ Transfer hook slice for the deposited token (`TransferHookX` for an ask order, `
 
 | Error | Cause |
 | --- | --- |
-| `InvalidParameters` | No ticks or more than 25, an amount of 0, ids not strictly ascending, a relative bound that is not a multiple of the tick spacing or reversed, a tick id that is not usable, an ask tick not above the current tick or a bid tick above it, or a tick that holds orders of the other side. |
+| `ActionDisabled` | The `OpenLimitOrder` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidParameters` | No ticks or more than 25, an amount of 0, ids not strictly ascending, a relative bound that is not a multiple of the tick spacing or reversed, a tick id that is not usable, an ask tick not above the current tick or a bid tick above it, a tick that holds orders of the other side, or a tick whose filled amount on the side of the order, pending orders and new amount together exceed the largest `u64`. |
 | `ExceededSlippage` | The aligned current tick is outside the relative bounds, or the amount including the transfer fee is above `max_amount`. |
 | `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the owner. |
 | `InvalidTickArray` | A tick array is missing, is not at its derived address, or belongs to another pool or index. |
@@ -1667,7 +1898,7 @@ Cancels the order at the listed ticks and pays out the unfilled amount, the proc
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Only the tick bitmap changes, through the tick arrays. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 becomes empty. When omitted, pass the program ID as placeholder. |
 | `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
 | `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
@@ -1691,6 +1922,7 @@ Transfer hook slices from the `remaining_account_info` argument (`TransferHookX`
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `CloseLimitOrder` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must be the NFT owner, or a delegate with a zero delegated amount and the CancelLimitOrder permission.
 - Cancelling cannot be disabled in `pool_status`. With ActivationAccess every activation slot must allow removing liquidity at the current point, unless the NFT owner is `whitelisted_remove_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its remove liquidity point.
 - For each tick id, the order entry must exist and not be canceled. What it gets depends on how far the tick was filled. Unfilled: the whole amount comes back in the deposited token. Partly filled: the amount is split in proportion between the unfilled part (rounded up, so earlier cancellers get slightly more of the unfilled side) and the filled part. Fully filled: the whole amount has been exchanged.
@@ -1709,6 +1941,8 @@ Transfer hook slices from the `remaining_account_info` argument (`TransferHookX`
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `CloseLimitOrder` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -1744,7 +1978,7 @@ This instruction takes no arguments.
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `limit_order` | Yes | No | Limit order to close. It is closed and its lamports go to `rent_receiver`. |
 | `nft_mint` | Yes | No | Mint of the limit order NFT. Must equal `limit_order.nft_mint`. It is closed. |
 | `nft_account` | Yes | No | Token account of the owner that holds the NFT. It is burned from and closed. |
@@ -1760,6 +1994,7 @@ Tick arrays, all writable, one per distinct tick array index of the ticks of the
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `CloseLimitOrder` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Every tick entry of the order must be canceled. Cancel first and claim the payout.
 - Pause and activation rules do not apply: an owner can always close.
 - Burns the 1 NFT, closes the NFT token account and the NFT mint (the pool authority signs for the mint), and closes the limit order. The rent of all three goes to `rent_receiver`.
@@ -1773,6 +2008,8 @@ Tick arrays, all writable, one per distinct tick array index of the ticks of the
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `CloseLimitOrder` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `LimitOrderIsNotEmpty` | A tick of the order is not canceled yet. |
 | `InvalidTickArray` | A tick array is missing, has the wrong index or belongs to another pool. |
 | `CannotFindTickFromId` | A tick of the order is not in the tick array passed. |
@@ -1795,6 +2032,7 @@ Sets the permission bitmask that the NFT delegate has on a limit order. Only the
 
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `limit_order` | Yes | No | Limit order that stores the bitmask. |
 | `nft_account` | No | No | Token account that holds the NFT. Its authority must be `owner`. |
 | `owner` | No | Yes | Signs. Must be the authority of `nft_account`. |
@@ -1803,6 +2041,7 @@ Sets the permission bitmask that the NFT delegate has on a limit order. Only the
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - `permission` is at most 1.
 - Stores the bitmask on the limit order. It does not approve a delegate: the owner does that with a Token 2022 `approve` of amount 0 on the NFT token account. A delegate with a non-zero delegated amount fails every delegated call.
 - The bitmask stays on the order when the NFT moves, so a new owner and the delegate they approve inherit it until it is changed.
@@ -1815,6 +2054,8 @@ Sets the permission bitmask that the NFT delegate has on a limit order. Only the
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPermission` | `permission` is above 1. |
 
 #### SDK
@@ -1836,7 +2077,7 @@ Creates the reward vault of a reward slot and sets its mint and authority. Needs
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. The reward slot is set up in its tail. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `reward_vault` | Yes | No | New token account for the reward, owned by the pool authority, created in `token_program` and paid by `payer`. PDA with seeds `"reward"`, `pool`, `index` (u8). |
 | `reward_mint` | No | No | Mint of the reward token. |
 | `token_badge` (optional) | No | No | Access registry `TokenBadge` account for the reward mint. Needed when the mint is not supported without a badge. When omitted, pass the program ID as placeholder. |
@@ -1851,6 +2092,7 @@ Creates the reward vault of a reward slot and sets its mint and authority. Needs
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The pool must have the LiquidityMining extension, `index` must be 0 or 1, and the slot must not be initialized.
 - With `operator` passed, its `whitelisted_address` must equal the signer and its permission bitmask must include InitializeReward. The mint is then checked like a pool mint: native Token 2022 mint fails, a passed badge must match the mint, and without a badge the mint must be supported without one (a freeze authority is allowed).
 - Without `operator`, the signer must be the pool creator and `index` must be 0. The mint is checked the same way, but a freeze authority is not allowed without a badge, unless the mint is wrapped SOL or USDC.
@@ -1864,6 +2106,8 @@ Creates the reward vault of a reward slot and sets its mint and authority. Needs
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
 | `InvalidRewardIndex` | `index` is not 0 or 1. |
 | `InvalidPermission` | The signer is not the whitelisted wallet of `operator` or lacks InitializeReward, or no operator was passed and the signer is not the pool creator, or `index` is not 0. |
@@ -1890,6 +2134,7 @@ Changes the authority of a reward slot. The pool creator can do it for slot 0, a
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. The authority is changed in its tail. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `signer` | No | Yes | The pool creator for slot 0, or an operator wallet. |
 | `new_authority` | No | No | New authority of the slot. Must differ from the current one. |
 | `operator` (optional) | No | No | `Operator` account of the signer. Needed unless the signer is the pool creator and `index` is 0. When omitted, pass the program ID as placeholder. |
@@ -1898,6 +2143,7 @@ Changes the authority of a reward slot. The pool creator can do it for slot 0, a
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The pool must have the LiquidityMining extension, `index` must be 0 or 1, and the slot must be initialized.
 - `new_authority` must differ from the current authority.
 - If the signer is the pool creator and `index` is 0, no operator is needed. Otherwise `operator` must be passed, its `whitelisted_address` must equal the signer and its permission bitmask must include UpdateRewardAuthority.
@@ -1911,6 +2157,8 @@ Changes the authority of a reward slot. The pool creator can do it for slot 0, a
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
 | `InvalidRewardIndex` | `index` is not 0 or 1. |
 | `RewardUninitialized` | The slot is not initialized. |
@@ -1946,6 +2194,7 @@ Funds the reward vault for a new emission window and sets its rate. The reward a
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. The emission is set in its tail. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `reward_vault` | Yes | No | Reward vault of the slot. Must equal the vault recorded in the slot. |
 | `reward_mint` | No | No | Reward mint of the slot. Must equal the mint recorded in the slot. |
 | `funder_token_account` | Yes | No | Token account that pays the reward, for the reward mint. `funder` must be its authority. |
@@ -1961,6 +2210,7 @@ Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferH
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The pool must have the LiquidityMining extension, `index` must be 0 or 1, the slot must be initialized, and the mint and vault must be the ones of the slot. `authority` must be the authority of the slot.
 - `emission_per_second` is above 0.
 - Pool reward state is brought up to now first. The previous window must have ended, and no ineligible reward from it may be waiting (see `withdraw_ineligible_rewards`). A slot with no emission yet counts as ended.
@@ -1976,6 +2226,8 @@ Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferH
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
 | `InvalidRewardIndex` | `index` is not 0 or 1. |
 | `RewardUninitialized` | The slot is not initialized. |
@@ -2016,7 +2268,7 @@ Pays out the pending amount of one reward slot, summed over every range slot of 
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | No | No | The pool. Only read. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `position` | Yes | No | Position array whose pending rewards for the slot are reset. |
 | `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
 | `signer` | No | Yes | Owner of the NFT token account, or its delegate with ClaimReward. |
@@ -2034,6 +2286,7 @@ Transfer hook slice from the `remaining_account_info` argument. Only `TransferHo
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `ClaimReward` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The signer must be the NFT owner, or a delegate with a zero delegated amount and the ClaimReward permission. A delegate can only pay into the associated token account of the NFT owner for the reward mint.
 - The pool must have the LiquidityMining extension, `reward_index` must be 0 or 1, the slot must be initialized, and the mint and vault must be those of the slot.
 - Sums the pending reward of the slot over every range slot of the position and sets it to 0. Only rewards already accrued to the range slots are included, so refresh first (or have added or removed liquidity).
@@ -2047,6 +2300,8 @@ Transfer hook slice from the `remaining_account_info` argument. Only `TransferHo
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `ClaimReward` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
 | `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
 | `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
@@ -2087,7 +2342,7 @@ Withdraws the rewards that were emitted while the pool `liquidity` was 0, meanin
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `pool` | Yes | No | The pool. Reward state is accrued and the ineligible counter is reset. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `reward_vault` | Yes | No | Reward vault of the slot. Must equal the vault recorded in the slot. |
 | `reward_mint` | No | No | Reward mint of the slot. Must equal the mint recorded in the slot. |
 | `receiver_token_account` | Yes | No | Token account that receives the reward. The authority chooses it, and it does not need to belong to the wallet that funded the reward. |
@@ -2103,6 +2358,7 @@ Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferH
 
 #### Checks and Effects
 
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The pool must have the LiquidityMining extension, `index` must be 0 or 1, the slot must be initialized, the mint and vault must be those of the slot, and `authority` must be the authority of the slot.
 - The pool reward state is brought up to now. The emission must have been set and must have ended, meaning the last update time equals the end time and is above 0.
 - The amount is the seconds counted with zero pool liquidity times `emission_per_second`, divided by 2^64, rounded down. The counter is reset to 0 and the amount is checked against `min_amount` after the transfer fee.
@@ -2117,6 +2373,8 @@ Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferH
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
 | `InvalidRewardIndex` | `index` is not 0 or 1. |
 | `RewardUninitialized` | The slot is not initialized. |
@@ -2165,7 +2423,7 @@ Pays out the accrued partner fee of a pool to receiver accounts chosen by the pa
 | `receiver_token_x` | Yes | No | Token account that receives token X. Only used when the claim in token X is above 0, but it must still be passed. Any account of the X mint. |
 | `receiver_token_y` | Yes | No | Token account that receives token Y. Only used when the claim in token Y is above 0, but it must still be passed. Any account of the Y mint. |
 | `signer` | No | Yes | Signs. Must be the pool partner, which for a dynamic-config pool is the pool creator authority of the config. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
 | `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
 | `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
@@ -2179,6 +2437,7 @@ Transfer hook slices from the `remaining_accounts_info` argument. `TransferHookX
 #### Checks and Effects
 
 - The signer must equal the partner stored in the pool. Pools without a partner (static-config and launch pools) have no one who can claim.
+- The circuit breaker must leave the `ClaimFee` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Claims the smaller of the pending fee and the cap, per token, and reduces the pending fee by that amount.
 - `min_amount_x` and `min_amount_y` are checked against the claimed amounts after the Token 2022 transfer fee. This runs even when the amount is 0, so a minimum above 0 fails then.
 - If both claimed amounts are 0 the call returns without an event. Otherwise the reserve pays the full claimed amount, the receiver gets it minus the transfer fee, and a memo is written first if the receiver requires incoming transfer memos.
@@ -2192,6 +2451,8 @@ Transfer hook slices from the `remaining_accounts_info` argument. `TransferHookX
 | Error | Cause |
 | --- | --- |
 | `InvalidAuthority` | The signer is not the pool partner. |
+| `ActionDisabled` | The `ClaimFee` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `ExceededSlippage` | The amount of token X or Y after the transfer fee is below `min_amount_x` or `min_amount_y`. |
 | `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
 | `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
@@ -2231,7 +2492,7 @@ Pays out the accrued protocol fee of one token of a pool to the protocol. Only t
 | `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
 | `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
 | `signer` | No | Yes | Signs. Must be the fixed protocol fee authority. Fixed address `FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF`. |
-| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds no data. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 
 #### Remaining Accounts
 
@@ -2240,6 +2501,7 @@ Transfer hook slices from the `remaining_accounts_info` argument. `TransferHookX
 #### Checks and Effects
 
 - The signer must be the fixed address of the protocol fee authority.
+- The circuit breaker must leave the `ClaimFee` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - The mint of `receiver_token_account` must be the token X or token Y mint of the pool, and the account must be owned by the token program passed for that token.
 - Claims the smaller of the pending protocol fee of that token and `max_amount`, reduces the pending fee, and checks the amount after the transfer fee against `min_amount`.
 - If the amount is 0 the call returns without moving tokens and without an event. Otherwise the reserve pays the full amount and the receiver gets it minus the Token 2022 transfer fee. No memo is written.
@@ -2252,6 +2514,8 @@ Transfer hook slices from the `remaining_accounts_info` argument. `TransferHookX
 
 | Error | Cause |
 | --- | --- |
+| `ActionDisabled` | The `ClaimFee` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidAccount` | The mint of `receiver_token_account` is not a pool mint, or the account is not owned by the token program passed for it. |
 | `ExceededSlippage` | The amount after the transfer fee is below `min_amount`. |
 | `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
@@ -2272,7 +2536,7 @@ Creates an `Operator` account that gives an address a set of operator permission
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `permission` | `u128` | Permission bitmask, 1 to 63. Bit 0 CreateConfigKey, 1 RemoveConfigKey, 2 SetPoolStatus, 3 InitializeReward, 4 UpdateRewardAuthority, 5 UpdatePartnerFee. |
+| `permission` | `u128` | Permission bitmask, 1 to 127. Bit 0 CreateConfigKey, 1 RemoveConfigKey, 2 SetPoolStatus, 3 InitializeReward, 4 UpdateRewardAuthority, 5 UpdatePartnerFee, 6 CircuitBreaker. |
 
 #### Accounts
 
@@ -2283,25 +2547,23 @@ Creates an `Operator` account that gives an address a set of operator permission
 | `signer` | No | Yes | Signs. Must be the admin key of the program. |
 | `payer` | Yes | Yes | Pays the rent of the operator account. |
 | `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
-| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
-| `program` | No | No | The DLMM Pro program, required by event CPI. |
 
 #### Checks and Effects
 
-- The signer must be the admin key, which is fixed in the program and not part of the IDL.
-- `permission` is above 0 and uses only bits 0 to 5.
+- The signer must be the admin key, the Squads multisig `3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r`. The IDL lists its address as the fixed address of `rent_receiver` in `close_operator_account`.
+- `permission` is above 0 and uses only bits 0 to 6.
 - Creates the account with the whitelisted address and the bitmask. The operator account is 48 bytes after the discriminator.
 
 #### Events
 
-No event is emitted, although the instruction lists the event accounts.
+No event is emitted. The program log records the whitelisted address and the permissions of the new operator.
 
 #### Errors
 
 | Error | Cause |
 | --- | --- |
 | `InvalidAdmin` | The signer is not the admin key. |
-| `InvalidPermission` | `permission` is 0 or has a bit above bit 5. |
+| `InvalidPermission` | `permission` is 0 or has a bit above bit 6. |
 
 #### SDK
 
@@ -2309,7 +2571,7 @@ Not wrapped by the SDK. Build it with `client.program.methods.createOperatorAcco
 
 ### close_operator_account
 
-Closes an `Operator` account and removes its permissions. Only the admin can call it.
+Closes an `Operator` account and removes its permissions. The admin can call it, and so can the whitelisted address of the operator account. The rent always goes to the admin.
 
 #### Arguments
 
@@ -2320,25 +2582,25 @@ This instruction takes no arguments.
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
 | `operator` | Yes | No | Operator account to close. |
-| `signer` | No | Yes | Signs. Must be the admin key of the program. |
-| `rent_receiver` | Yes | No | Receives the lamports of the closed account. |
-| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
-| `program` | No | No | The DLMM Pro program, required by event CPI. |
+| `signer` | No | Yes | Signs. Must be the admin key of the program, or the `whitelisted_address` of `operator`. |
+| `rent_receiver` | Yes | No | Receives the lamports of the closed account. Must be the admin, the Squads multisig. Fixed address `3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r`. |
 
 #### Checks and Effects
 
-- The signer must be the admin key.
+- The signer must be the admin key, or the `whitelisted_address` stored in `operator`.
+- `rent_receiver` must be the admin address, whoever signs.
 - Closes the account and sends its lamports to `rent_receiver`. Pools and configs are not affected.
 
 #### Events
 
-No event is emitted, although the instruction lists the event accounts.
+No event is emitted. The program log records the whitelisted address of the closed operator, the signer and the revoked permissions.
 
 #### Errors
 
 | Error | Cause |
 | --- | --- |
-| `InvalidAdmin` | The signer is not the admin key. |
+| `InvalidRentReceiver` | `rent_receiver` is not the admin address. |
+| `InvalidPermission` | The signer is neither the admin nor the whitelisted address of `operator`. |
 
 #### SDK
 
@@ -2363,7 +2625,7 @@ Creates a `StaticConfig` that fixes the fees, tick spacing, collect fee mode, ac
 | `config_parameters.pool_fees.dynamic_fee_parameter.variable_fee_control` | `u32` | Scale of the variable fee. At most 16777215. The variable fee numerator is the ceiling of `variable_fee_control * volatility_accumulator^2 / 100000000000`, in units of 1 over 1000000000. At the cap it must not exceed 990000000. |
 | `config_parameters.pool_fees.dynamic_fee_parameter.filter_period` | `u16` | Seconds. Must be above 0 and below `decay_period`. Swaps closer than this to the last reference update or significant swap keep the volatility reference unchanged. |
 | `config_parameters.pool_fees.dynamic_fee_parameter.decay_period` | `u16` | Seconds. Must be above `filter_period` and at most 3600. After this long the volatility reference resets to 0. The reference also resets once it is more than 3600 seconds old, even when significant swaps keep arriving. |
-| `config_parameters.pool_fees.dynamic_fee_parameter.reduction_factor` | `u16` | Basis points, 1 to 10000. Between the filter and decay periods the volatility reference becomes the accumulator times this value over 10000. |
+| `config_parameters.pool_fees.dynamic_fee_parameter.reduction_factor` | `u16` | Basis points, 1 to 9999. Between the filter and decay periods the volatility reference becomes the accumulator times this value over 10000. |
 | `config_parameters.pool_fees.dynamic_fee_parameter.min_delta_tick_for_significant_swap` | `u16` | Must be above 0. A swap counts as significant when its price movement, measured in ticks, is at least this value. |
 | `config_parameters.tick_spacing` | `u16` | Distance between usable tick ids. 1 to 256 inclusive. |
 | `config_parameters.collect_fee_mode` | `u8` | 0 OutputToken, 1 OnlyY. Any other value fails to convert. |
@@ -2399,7 +2661,7 @@ Creates a `StaticConfig` that fixes the fees, tick spacing, collect fee mode, ac
 | Error | Cause |
 | --- | --- |
 | `InvalidPermission` | The operator is not the signer or lacks CreateConfigKey. |
-| `InvalidParameters` | A fee value, the tick spacing or `extensions` is out of range, including the ActivationAccess bit. |
+| `InvalidParameters` | A fee value, the tick spacing or `extensions` is out of range, including the ActivationAccess bit and a dynamic fee `reduction_factor` of 0 or 10000 or more. |
 | `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more. |
 | `InvalidBaseFeeMode` | `base_fee_mode` is not 0 to 4. |
 | `TypeCastFailed` | `collect_fee_mode` or `activation_type` is not 0 or 1. |
@@ -2578,3 +2840,88 @@ Sets the partner fee share of a pool that has a partner. Needs an operator with 
 #### SDK
 
 Not wrapped by the SDK. Build it with `client.program.methods.updatePartnerFee`.
+
+### initialize_circuit_breaker
+
+Turns the pool authority into the `CircuitBreaker` account, with every action enabled. Needs an operator with the CircuitBreaker permission. It runs once, because nothing closes the account again.
+
+#### Arguments
+
+This instruction takes no arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | Yes | No | The pool authority, which becomes the `CircuitBreaker` account, paid by `payer`. PDA with seeds `"pool_auth"`, at address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. The account is 64 bytes after the discriminator. |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include CircuitBreaker. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `payer` | Yes | Yes | Pays the rent of the circuit breaker account. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+
+#### Checks and Effects
+
+- The operator must be the signer with CircuitBreaker.
+- Creates the account with `disabled_actions` and `nonce` at 0, so every action stays enabled. The owner of the pool authority changes from the system program to the DLMM Pro program. It still signs the token transfers out of reserves and vaults, so a transfer hook program receives a program-owned account as the transfer authority.
+- A second call fails when it tries to create the account again.
+- This instruction does not apply the circuit breaker to itself, so `pool_authority` is writable here.
+
+#### Events
+
+No event is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks CircuitBreaker. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `client.program.methods.initializeCircuitBreaker`. `client.state.fetchCircuitBreaker` returns `null` until this instruction has run.
+
+### set_circuit_breaker
+
+Replaces the bitmask of disabled action groups. Needs an operator with the CircuitBreaker permission, and the circuit breaker must be initialized.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `disabled_actions` | `u64` | New bitmask of disabled groups. Bit `n` disables the `ActionGroup` with value `n`, from 0 to 10, and 0 enables everything. It replaces the whole bitmask, so one call sets every group. Only bits 0 to 10 may be set, and it must differ from the current bitmask. |
+| `expected_nonce` | `u64` | The `nonce` of the circuit breaker that the caller read when it built the transaction. The call fails with `UnexpectedCircuitBreakerState` unless it is still the current nonce. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | Yes | No | Pool authority, which holds the `CircuitBreaker` account. It must be initialized. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include CircuitBreaker. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The operator must be the signer with CircuitBreaker.
+- The pool authority must already hold the circuit breaker, so run `initialize_circuit_breaker` first. Until then Anchor rejects the account.
+- `disabled_actions` uses only bits 0 to 10.
+- `expected_nonce` must equal the current `nonce`. Every successful call adds 1 to the `nonce`, so a transaction built before any other update fails with `UnexpectedCircuitBreakerState`, even when the bitmask has gone back to the value it was built from. Read the `nonce` with `client.state.fetchCircuitBreaker()` right before building the transaction.
+- `disabled_actions` must differ from the current bitmask.
+- Stores the new bitmask and the `nonce` plus 1. User instructions in a disabled group fail with `ActionDisabled` from then on. This instruction does not apply the circuit breaker to itself, so it works while every group is disabled.
+
+#### Events
+
+[`EvtSetCircuitBreaker`](/developer-guides/dlmm-pro/program/events#evtsetcircuitbreaker) is emitted with the signer, the old and the new bitmask, and the `nonce` after the update, which the next call must pass as `expected_nonce`.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks CircuitBreaker. |
+| `InvalidParameters` | `disabled_actions` has a bit above bit 10 set, or equals the current bitmask. |
+| `UnexpectedCircuitBreakerState` | `expected_nonce` is not the current `nonce`: another `set_circuit_breaker` ran after the caller read it. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `client.program.methods.setCircuitBreaker`. `client.state.fetchCircuitBreaker` returns the current `disabledActions` and `nonce`, and `isActionEnabled` tests one `ActionGroup` against them.
