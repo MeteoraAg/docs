@@ -2,7 +2,7 @@
 title: "DAMM v2 Instructions"
 sidebarTitle: "Instructions"
 description: "Explore DAMM v2 cp-amm instructions for pool creation, positions, liquidity, locks, swaps, fees, rewards, operators, and admins."
-llmsDescription: "Explains the DAMM v2 program instruction surface for the public Meteora cp-amm program. Covers pool creation, CreatePoolWithoutMintValidation, token-badge remaining accounts, config permission on create_config and create_dynamic_config, position creation, NFT delegate permissions, add and remove liquidity, lock and vesting flows, swap and swap2 modes, fee claiming, claim_protocol_fee2 dead-liquidity settlement, reward setup and claiming, operator and admin operations, TypeScript SDK method mappings, account planning, token vault and mint constraints, existing rate-limiter remaining accounts, and Token 2022 handling."
+llmsDescription: "Explains the DAMM v2 program instruction surface for the public Meteora cp-amm program. Covers pool creation, CreatePoolWithoutMintValidation, token-badge remaining accounts including the access-registry token badge, config permission on create_config and create_dynamic_config, position creation, NFT delegate permissions, add and remove liquidity, lock and vesting flows, swap and swap2 modes, fee claiming, claim_protocol_fee2 dead-liquidity settlement, reward setup and claiming, operator and admin operations, TypeScript SDK method mappings, account planning, token vault and mint constraints, swaps without the instructions sysvar from release 0.2.6, and Token 2022 handling."
 ---
 
 The `cp-amm` IDL exposes many instructions. Integrators can choose to either use the TypeScript SDK for transaction construction or build through CPI.
@@ -18,7 +18,9 @@ The `cp-amm` IDL exposes many instructions. Integrators can choose to either use
 Pool creation initializes the pool, vaults, first position, and Token-2022 position NFT. Pool PDAs sort mints in the seed list, but transaction builders should use the canonical `token_a_mint` and `token_b_mint` fields from pool state after creation.
 
 <Note>
-When mint validation is not skipped, pass token badge remaining accounts at index `0` (token A) and index `1` (token B) for mints that are not permissionless-supported. `initialize_pool` and `initialize_pool_with_dynamic_config` skip those checks when the private config has `CreatePoolWithoutMintValidation`. `initialize_customizable_pool` always validates mints. Token-2022 wrapped SOL is still rejected.
+When mint validation is not skipped, pass token badge remaining accounts at index `0` (token A) and index `1` (token B) for mints that are not permissionless-supported. From release 0.2.6, each badge can be the access-registry `TokenBadge` (PDA `["token_badge", token_mint]` under `regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr`). The legacy cp-amm badge is still accepted during the transition. `initialize_pool` and `initialize_pool_with_dynamic_config` skip those checks when the private config has `CreatePoolWithoutMintValidation`. `initialize_customizable_pool` always validates mints. Token-2022 wrapped SOL is still rejected.
+
+For `initialize_reward`, the reward mint's token badge is remaining account `0`, and remaining account `1` is the signer's operator account when the signer is not the pool creator editing reward index `0`. From release 0.2.6, the badge can also be the access-registry `TokenBadge`.
 </Note>
 
 ## Positions
@@ -57,7 +59,7 @@ If an unrestricted bit and its `ToOwner` bit are both set, the unrestricted bit 
 | `remove_all_liquidity` | `removeAllLiquidity`, `removeAllLiquidityAndClosePosition`, `mergePosition` | Withdraw all currently unlocked liquidity. |
 | `lock_position` | `lockPosition` | Lock liquidity with an external vesting account. |
 | `lock_inner_position` | `lockPosition({ innerPosition: true })` | Lock liquidity using embedded `Position.inner_vesting`. |
-| `refresh_vesting` | `refreshVesting` | Release available vested liquidity into unlocked liquidity. |
+| `refresh_vesting` | `refreshVesting` | Release available vested liquidity into unlocked liquidity. From release 0.2.6, `owner` must be writable, because the instruction transfers rent to `owner` when it closes a fully released vesting account. |
 | `permanent_lock_position` | `permanentLockPosition` | Move unlocked liquidity into permanent lock. |
 
 Add and remove liquidity update pool rewards, position rewards, fees, reserves, and liquidity before transferring tokens.
@@ -78,6 +80,8 @@ Add and remove liquidity update pool rewards, position rewards, fees, reserves, 
 | `ExactIn` | `amount_0` is input amount; `amount_1` is minimum output |
 | `PartialFill` | `amount_0` is input amount; `amount_1` is minimum output; execution may stop at pool bounds |
 | `ExactOut` | `amount_0` is desired output; `amount_1` is maximum input |
+
+From release 0.2.6, `swap` and `swap2` no longer need the instructions sysvar account for rate-limiter pools, and several swaps to the same pool fit in one transaction. Swaps on existing rate-limiter pools charge `cliff_fee_numerator` as a flat base fee.
 
 New integrations should prefer `swap2` and SDK `getQuote2` because they share exact-in, partial-fill, and exact-out semantics.
 
@@ -104,8 +108,9 @@ Reward index `0` and `1` are the only supported reward slots.
 | --- | --- |
 | `create_config` | Operator creates a static config. `permission` is the trailing `u128` on `StaticConfigParameters`. Non-zero permission is allowed only on private configs (non-default `pool_creator_authority`). Rejects `RateLimiter`. |
 | `create_dynamic_config` | Operator creates a dynamic config. `permission` is the trailing `u128` on `DynamicConfigParameters`. Same private-config permission rule. |
-| `create_token_badge` | Operator creates a token badge PDA for a mint that is not permissionless-supported. |
-| `close_token_badge` | Operator closes a token badge and returns rent. Existing pools that already use the mint keep working. |
+| `create_token_badge` | Operator creates a token badge PDA for a mint that is not permissionless-supported. Deprecated from release 0.2.6, where it fails with `DeprecatedEndpoint`. Token badges are then created in the access-registry program. |
+| `close_token_badge` | Operator closes a legacy cp-amm token badge and returns rent. Existing pools that already use the mint keep working. |
+| `zero_pool_rate_limiter` | Operator with the `FixPool` permission sets `reference_amount`, `max_limiter_duration`, `max_fee_bps` and `fee_increment_bps` to zero on a pool with `BaseFeeMode::RateLimiter` and leaves `cliff_fee_numerator` unchanged. Fails with `InvalidBaseFeeMode` on other pools, and emits no event when the fields are already zero. Added in release 0.2.6. |
 | `claim_protocol_fee2` | Protocol fee authority claims one pool token per call. On a compounding pool it first settles the `DEAD_LIQUIDITY` share of claimable token B fees into `protocol_b_fee`. The compounded share stays in the reserve. `PoolMetrics.total_protocol_b_fee` is not increased by that settlement. Replaces the removed `claim_protocol_fee` and `zap_protocol_fee` instructions. |
 
 `permission` is set at config creation and is immutable. There is no instruction to update `Config.permission`. Public configs (default `pool_creator_authority`) must use `permission = 0`. The only defined bit today is `CreatePoolWithoutMintValidation` (`1 << 0`). `InvalidConfigPermission` (`6072`) is returned when a public config is given a non-zero permission, or when permission bits are outside the defined `ConfigPermission` range.
