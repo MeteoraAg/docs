@@ -2,7 +2,7 @@
 title: "Zap Compatibilities"
 sidebarTitle: "Compatibilities"
 description: "Review the instructions, routes, tokens, accounts, permissions, and constraints supported by Zap."
-llmsDescription: "Compatibility reference for Meteora Zap. Lists the instruction surface, supported Zap In products, Zap Out whitelisted routes, ledger PDA ownership, signer requirements, DAMM v2 and DLMM constraints, transfer-fee-aware token handling, unsupported behavior, and integration responsibilities."
+llmsDescription: "Compatibility reference for Meteora Zap. Lists the instruction surface, supported Zap In products, crossed limit orders on DLMM Pro, Zap Out whitelisted routes, ledger PDA ownership, signer requirements, DAMM v2, DLMM, and DLMM Pro constraints, transfer-fee-aware token handling, unsupported behavior, and integration responsibilities."
 ---
 
 Zap has a fixed compatibility surface in the on-chain program. Use this page to check whether a user flow maps to one of Zap's supported instructions.
@@ -15,9 +15,12 @@ Zap has a fixed compatibility surface in the on-chain program. Use this page to 
 | `set_ledger_balance` | Write token A/B or token X/Y amount into the ledger. | Ledger owner signs. |
 | `update_ledger_balance_after_swap` | Record a post-swap balance delta, capped by `max_transfer_amount`. | Ledger owner signs. |
 | `close_ledger_account` | Close the ledger and send rent to `rent_receiver`. | Ledger owner and rent receiver sign. |
-| `zap_in_damm_v2` | Add DAMM v2 liquidity, optionally swap surplus through DAMM v2, then add again. | Existing DAMM v2 position; owner signs. |
+| `zap_in_damm2` | Add DAMM v2 liquidity, optionally swap surplus through DAMM v2, then add again. | Existing DAMM v2 position; owner signs. |
+| `zap_in_damm_v2` | Deprecated. Same flow as `zap_in_damm2` with one price bound and no minimum liquidity. | Existing DAMM v2 position; owner signs. |
 | `zap_in_dlmm_for_uninitialized_position` | Initialize a new DLMM position and add liquidity through `rebalance_liquidity`. | Position account must be empty and sign. |
 | `zap_in_dlmm_for_initialized_position` | Add liquidity to an existing DLMM position through `rebalance_liquidity`. | Ledger owner signs. |
+| `zap_in_dlmm_pro` | Open a new DLMM Pro position for weighted tick ranges and deposit the ledger balances into it. | New positions only; the position NFT mint signs. |
+| `dlmm_pro_crossed_limit_order` | Swap through a DLMM Pro pool up to the price of a tick, then place what is left as a limit order at that tick. | `tick_id` must be a multiple of the pool tick spacing; the limit order NFT mint signs. |
 | `zap_out` | Swap a percentage of a detected token balance increase. | Route must be whitelisted by program and discriminator; swap authority comes from the supplied route accounts. |
 
 ## Compatibility Matrix
@@ -28,7 +31,10 @@ Zap has a fixed compatibility surface in the on-chain program. Use this page to 
 | DAMM v2 Zap In | Yes | Swaps only through DAMM v2 `swap2` inside the Zap In flow. |
 | DLMM Zap In | Yes | Adds through DLMM `rebalance_liquidity`; Zap does not withdraw or claim in this instruction. |
 | DLMM strategies | `Spot`, `Curve`, `BidAsk` | `min_delta_id <= max_delta_id`. |
-| Zap Out routes | DAMM v2 swap, DLMM `swap2`, Jupiter v6 route, Jupiter v6 shared-account route | Route is checked by program ID plus 8-byte instruction discriminator. |
+| DLMM Pro Zap In | Yes | Opens a new position through DLMM Pro `open_position` and `add_liquidity`; Zap does not swap inside this instruction. |
+| DLMM Pro position ranges | Up to `45` | Shape ranges, plus one with leftover ranges. Each range has a weight from `1` to `255`. |
+| DLMM Pro crossed limit orders | Yes | Swaps through DLMM Pro `swap_partial_fill` and places the order through `open_limit_order`. |
+| Zap Out routes | DAMM v2 swap, DLMM `swap2`, DLMM Pro swap, Jupiter v6 route, Jupiter v6 shared-account route, Jupiter v6 route v2, Jupiter v6 shared-account route v2 | Route is checked by program ID plus 8-byte instruction discriminator. |
 | Zap Out percentage | `1` to `100` | Values outside this range fail. |
 | Ledger | User-owned PDA | Seeds are `["user_ledger", owner]`; ledger instructions require owner signature. |
 | Token transfer fees | Partially supported | Zap In math uses transfer-fee-excluded amounts where it calculates liquidity or strategy amounts. |
@@ -41,8 +47,11 @@ Zap Out only invokes a swap if the supplied `amm_program` and the first 8 bytes 
 | --- | --- |
 | DAMM v2 swap | DAMM v2 program plus DAMM v2 swap discriminator. |
 | DLMM swap | DLMM program plus `swap2` discriminator. |
-| Jupiter v6 route | Jupiter v6 program plus route discriminator. |
-| Jupiter v6 shared-account route | Jupiter v6 program plus shared-account route discriminator. |
+| DLMM Pro swap | DLMM Pro program plus `swap` discriminator. |
+| Jupiter v6 route v2 | Jupiter v6 program plus `route_v2` discriminator. |
+| Jupiter v6 shared-account route v2 | Jupiter v6 program plus `shared_accounts_route_v2` discriminator. |
+| Jupiter v6 route | Jupiter v6 program plus route discriminator. Deprecated by Jupiter. |
+| Jupiter v6 shared-account route | Jupiter v6 program plus shared-account route discriminator. Deprecated by Jupiter. |
 
 Unsupported Jupiter instruction variants, custom routers, or arbitrary AMM instructions are rejected with `AmmIsNotSupported`.
 
@@ -56,35 +65,42 @@ Unsupported Jupiter instruction variants, custom routers, or arbitrary AMM instr
 | Close ledger | Ledger `owner` signer and `rent_receiver` signer. |
 | DAMM v2 Zap In | Ledger `owner` signer, also used as DAMM v2 position owner. |
 | DLMM Zap In | Ledger `owner` signer, plus `rent_payer` signer. |
+| DLMM Pro Zap In | Ledger `owner` signer, `rent_payer` signer, and the new position NFT mint signer. |
+| DLMM Pro crossed limit order | `owner` signer, `rent_payer` signer, and the new limit order NFT mint signer. |
 | Zap Out | No owner signer is enforced by Zap itself; the invoked swap route must receive whatever signers/accounts it requires. |
 
-The ledger account has `has_one = owner` checks on mutable instructions. For uninitialized DLMM positions, the `position` account must be a signer, must be empty, and must not equal the owner or rent payer. Zap Out does not verify the token account owner; integrators should build the surrounding transaction so the route authority and token accounts are the intended user accounts.
+The ledger account has `has_one = owner` checks on mutable instructions. For uninitialized DLMM positions, the `position` account must be a signer, must be empty, and must not equal the owner or rent payer. For DLMM Pro, the NFT mint must be a signer and must not equal the owner or rent payer. Zap Out does not verify the token account owner; integrators should build the surrounding transaction so the route authority and token accounts are the intended user accounts.
 
 ## Flow Constraints
 
 | Flow | Constraint |
 | --- | --- |
-| DAMM v2 Zap In | Zap calls DAMM v2 `add_liquidity` with `token_a_amount_threshold` and `token_b_amount_threshold` set to `u64::MAX`; price protection comes from `max_sqrt_price_change_bps` around the optional balancing swap. |
+| DAMM v2 Zap In | Zap calls DAMM v2 `add_liquidity` with `token_a_amount_threshold` and `token_b_amount_threshold` set to `u64::MAX`; price protection comes from `max_sqrt_price_change_bps` at the first add liquidity, `max_sqrt_price_post_swap_change_bps` after the optional balancing swap, and `min_liquidity` on the liquidity added. |
 | DAMM v2 Zap In | If the surplus-side swap calculation fails or returns zero input/output, Zap returns successfully after the first add-liquidity attempt and leaves remaining amounts in the ledger. |
 | DLMM Zap In | Strategy parameters are generated from the pair's on-chain active bin at execution. The caller-supplied `active_id` is forwarded to DLMM with `max_active_bin_slippage`. |
 | DLMM Zap In | Zap sets `should_claim_fee = false`, `should_claim_reward = false`, `min_withdraw_x_amount = 0`, `min_withdraw_y_amount = 0`, and `removes = []`. |
-| Zap Out | `payload_data` must start with an 8-byte supported instruction discriminator, and `offset_amount_in` must point to the amount-in field to rewrite. |
+| DLMM Pro Zap In | Ranges and the leftover outer bounds are absolute tick IDs built against `current_tick_id`. The pool tick at execution must be within `max_tick_slippage` of it, and the multiplier must be at least `min_multiplier` when set. |
+| DLMM Pro Zap In | Whatever does not fit the shape stays in the ledger and in the user's token account, or goes into a leftover range. |
+| DLMM Pro crossed limit order | The swap takes no minimum output. `tick_id` bounds its price, and `fee_limit` bounds the fees. |
+| DLMM Pro crossed limit order | When the swap stops short of `tick_id`, no order can be placed. The instruction fails with `TickIdNotReached` unless `allow_partial_fill` is set and the swap filled some input. |
+| Zap Out | `payload_data` must start with an 8-byte supported instruction discriminator. Zap derives the offset of the amount-in field to rewrite from the route, and ignores `offset_amount_in`. |
 
 ## Token Compatibility
 
 Zap In calculates transfer-fee-excluded amounts for token mints when it needs to reason about net deposit amounts. For Token 2022 mints without a transfer fee extension, the calculation is treated like a normal token amount.
 
 <Warning>
-  Do not assume every Token 2022 extension is compatible with every underlying DAMM v2, DLMM, or Jupiter route. Zap can coordinate supported instructions, but the downstream program still defines whether a token behavior is valid.
+  Do not assume every Token 2022 extension is compatible with every underlying DAMM v2, DLMM, DLMM Pro, or Jupiter route. Zap can coordinate supported instructions, but the downstream program still defines whether a token behavior is valid.
 </Warning>
 
 ## Not a Fit
 
 Use a direct integration instead of Zap when:
 
-- The target AMM is not DAMM v2 or DLMM.
-- The Zap Out route is not one of the four whitelisted instruction types.
+- The target AMM is not DAMM v2, DLMM, or DLMM Pro.
+- The Zap Out route is not one of the whitelisted instruction types.
 - The flow needs Zap In swaps through Jupiter or another external router inside the Zap instruction.
 - The DLMM flow needs Zap itself to withdraw liquidity, claim fees, or claim rewards.
+- The DLMM Pro flow needs to add liquidity to an existing position.
 - The token behavior is unsupported by the underlying product or route.
 - The product copy needs to promise best execution, guaranteed output, or automatic route selection.
