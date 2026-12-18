@@ -40,6 +40,7 @@ Pool and reserve PDAs sort the two mint public keys lexicographically.
 | `BIN_ARRAY_BITMAP_SIZE` | 512 | Default bitmap covers bin array indexes −512…511 |
 | `DEFAULT_OBSERVATION_LENGTH` | 100 | Default oracle sample capacity |
 | `NUM_REWARDS` | 2 | Reward slots per pool and position |
+| `MINIMUM_LIQUIDITY` | `2^64` | Minimum liquidity share a position keeps in each bin where it has liquidity, from release 0.13.1. |
 
 Bin array index for a bin ID: `floor(bin_id / 70)`, with extra adjustment for negative remainders. Each bin array covers 70 consecutive bin IDs.
 
@@ -65,7 +66,7 @@ Bin array index for a bin ID: `floor(bin_id / 70)`, with extra adjustment for ne
 | `variable_fee_control`, `max_volatility_accumulator` | Variable fee scaling and cap |
 | `min_bin_id`, `max_bin_id` | Supported bin ID range for this pool |
 | `protocol_share` | Protocol portion of swap fees (basis points) |
-| `function_type` | `0` undetermined, `1` liquidity mining, `2` limit order |
+| `function_type` | `0` undetermined, `1` liquidity mining, `2` limit order. New pools cannot use `1` from release 0.13.1. |
 | `collect_fee_mode` | `0` input only, `1` only token Y |
 
 `VariableParameters` tracks `volatility_accumulator`, `volatility_reference`, `index_reference`, and `last_update_timestamp` for dynamic fees.
@@ -103,7 +104,7 @@ Bin array index for a bin ID: `floor(bin_id / 70)`, with extra adjustment for ne
 | `oracle` | Oracle account pubkey |
 | `bin_array_bitmap` | Packed bitmap for initialized bin arrays in the default range (−512…511) |
 
-Each `RewardInfo` is initialized when `mint != default`. The funder must match `funder` or be protocol admin.
+Each `RewardInfo` is initialized when `mint != default`. The funder must match `funder` or be protocol admin. From release 0.13.1, `initialize_reward`, `fund_reward` and `update_reward_duration` fail with `Deprecated`, so no new reward can be initialized or funded. Rewards that were already funded keep emitting until `reward_duration_end`.
 
 ### Token program flags
 
@@ -136,7 +137,7 @@ Each `Bin` holds liquidity, pricing, swap-fee growth, and limit-order state for 
 | `amount_x`, `amount_y` | Market-making token amounts (protocol fees already excluded) |
 | `price` | Bin price, calculated from bin ID and `bin_step` |
 | `liquidity_supply` | Total LP liquidity shares in the bin |
-| `fee_amount_x_per_token_stored`, `fee_amount_y_per_token_stored` | Cumulative swap fee per liquidity unit (for LP fee claims) |
+| `fee_amount_x_per_token_stored`, `fee_amount_y_per_token_stored` | Cumulative swap fee per liquidity unit (for LP fee claims). Wraps around at `u128::MAX` from release 0.13.1. |
 | `fulfilled_order_amount_x`, `fulfilled_order_amount_y` | Limit-order fulfillment accounting |
 | `limit_order_fee_ask_side`, `limit_order_fee_bid_side` | Fees collected from ask/bid limit orders |
 | `open_order_amount` | Pending open limit order amount |
@@ -146,6 +147,8 @@ Each `Bin` holds liquidity, pricing, swap-fee growth, and limit-order state for 
 | `limit_order_ask_side` | Whether ask-side limit orders are active |
 
 For liquidity-mining pools, reward growth checkpoints are packed into select bin fields at runtime; read pool `function_type` and reward state together when decoding bins for LM pools.
+
+From release 0.13.1, the fee and reward per token accumulators wrap around at `u128::MAX`, and positions compute pending fees and rewards from the difference to their checkpoints with wrapping subtraction. Use wrapping subtraction when you compute pending amounts off-chain. See [Pending Fees and Rewards](/core-products/dlmm/formulas#pending-fees-and-rewards).
 
 ## BinArrayBitmapExtension
 
@@ -172,7 +175,7 @@ PDA: `["bitmap", lb_pair]`.
 | `lb_pair` | Pool this position belongs to |
 | `owner` | Position owner (used to index user positions) |
 | `lower_bin_id`, `upper_bin_id` | Inclusive bin range |
-| `liquidity_shares` | 70 inline shares (one per bin in the default width) |
+| `liquidity_shares` | 70 inline shares (one per bin in the default width). From release 0.13.1, each share is `0` or at least `MINIMUM_LIQUIDITY`. |
 | `reward_infos` | 70 inline `UserRewardInfo` checkpoints |
 | `fee_infos` | 70 inline `FeeInfo` checkpoints |
 | `last_updated_at` | Last fee/reward sync timestamp |
@@ -286,7 +289,7 @@ PDA: `["preset_parameter", bin_step.to_le_bytes()]`. Prefer `PresetParameter2` f
 | `filter_period`, `decay_period`, `reduction_factor` | Dynamic fee config |
 | `variable_fee_control`, `max_volatility_accumulator` | Variable fee scaling |
 | `protocol_share` | Protocol fee share |
-| `concrete_function_type` | `0` limit order, `1` liquidity mining |
+| `concrete_function_type` | `0` limit order, `1` liquidity mining. From release 0.13.1, new presets cannot use `1`, and pool creation from a preset with `1` fails with `Deprecated`. |
 | `collect_fee_mode` | Fee collection mode for new pools |
 
 `min_bin_id` / `max_bin_id` are derived from `bin_step` at pool creation. PDA: `["preset_parameter2", index.to_le_bytes()]`.

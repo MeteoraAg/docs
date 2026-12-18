@@ -91,6 +91,8 @@ The inverse formulas are used when the program needs to know the required input 
 
 The program rounds output amounts down and rounds required input amounts according to the swap path. This protects the pool from giving out more token than the bin can support.
 
+From release 0.13.1, when the input needed to fill a whole bin is larger than `u64::MAX`, which can happen in very low-price bins, an exact-in swap fills that bin partially with the input it has left.
+
 ## Total Trading Fee
 
 DLMM trading fees have a base fee and an optional variable fee:
@@ -216,6 +218,8 @@ Both modes use the same `protocol share` for MM liquidity and the same referral 
 
 <Note>These rates apply to how the **trading fee** is shared among recipients. They are separate from the pool's base fee, variable fee, and total fee cap.</Note>
 
+From release 0.13.1, in a bin where the trading fee takes the whole input, so no input is left to swap, the protocol takes the whole trading fee. The LP fee, the limit order participant fee and the host fee are `0` for that bin.
+
 ### MM protocol and LP shares
 
 For any fill that comes from MM positions, the MM slice of the trading fee is split by the pool's `protocol share`:
@@ -265,7 +269,7 @@ On limit-order pools with mixed fills, host fee can also include a capped share 
 
 ### Liquidity mining pools
 
-Liquidity mining pools do not support limit orders. Every swap fill is MM liquidity, so the entire trading fee uses the MM formulas above with no liquidity-source split.
+Liquidity mining pools do not support limit orders. Every swap fill is MM liquidity, so the entire trading fee uses the MM formulas above with no liquidity-source split. Liquidity mining is deprecated from release 0.13.1, so this applies to existing liquidity mining pools only.
 
 ```math
 \text{trading fee}
@@ -386,6 +390,20 @@ When a swap fills only MM liquidity, `total limit order fee = 0` and the limit-o
 \text{host fee}
 ```
 
+From release 0.13.1, in a bin where the swap fills no limit order, the protocol takes the whole limit-order slice, and no host fee is charged on it. The MM slice is split as above.
+
+```math
+\text{limit order participant fee} = 0
+```
+
+```math
+\text{limit order protocol fee} = \text{total limit order fee}
+```
+
+```math
+\text{host fee on limit order} = 0
+```
+
 ## Liquidity Shares
 
 When a user deposits into a bin, the program first computes the liquidity value of the deposit:
@@ -422,6 +440,18 @@ Where:
 
 Those shares determine the position's proportional claim on bin liquidity, fees, and eligible rewards.
 
+### Minimum Liquidity per Position
+
+From release 0.13.1, a position's liquidity share in each bin must be either `0` or at least `MINIMUM_LIQUIDITY`:
+
+```math
+\text{MINIMUM\_LIQUIDITY} = 2^{64}
+```
+
+A deposit or partial withdrawal that would leave the position's share of a bin above `0` but below `2^64` fails with `InvalidMinimumLiquidity`. A position can always withdraw its whole share of a bin. The minimum applies to each position's share, not to the bin's total share supply.
+
+In the program's fixed-point units, a deposit of one smallest unit of token Y into an empty bin gives `2^64` shares, so the minimum is worth about one smallest unit of token Y.
+
 ## Withdrawal Amounts
 
 When liquidity is removed from a bin, token amounts are returned pro rata:
@@ -449,6 +479,36 @@ When liquidity is removed from a bin, token amounts are returned pro rata:
 }
 \right\rfloor
 ```
+
+## Pending Fees and Rewards
+
+Each bin keeps a fee per token accumulator for token X and for token Y, and one reward per token accumulator for each reward. When a swap pays an LP fee into a bin, the bin's accumulator for that token grows by:
+
+```math
+\Delta \text{fee per token}
+=
+\left\lfloor
+\frac{\text{LP fee} \times 2^{64}}{\left\lfloor \text{bin liquidity supply} / 2^{64} \right\rfloor}
+\right\rfloor
+```
+
+A position stores each bin's accumulator value at its last update as a checkpoint. Its pending fee in a bin is:
+
+```math
+\text{pending fee}
+=
+\left\lfloor
+\frac{
+\left\lfloor \text{position share} / 2^{64} \right\rfloor
+\times
+\left( (\text{accumulator} - \text{checkpoint}) \bmod 2^{128} \right)
+}{2^{64}}
+\right\rfloor
+```
+
+Pending rewards use the same formula with the reward per token accumulator.
+
+From release 0.13.1, the fee and reward per token accumulators wrap around at `u128::MAX`, and the program subtracts the checkpoint with wrapping subtraction, which is the `mod 2^128` above. Off-chain code that computes pending fees or rewards from bin and position accounts should use wrapping subtraction too.
 
 ## Composition Fee
 
