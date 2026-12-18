@@ -1,11 +1,11 @@
 ---
 title: "DLMM Pro Rust Library"
 sidebarTitle: "Commons Library"
-description: "Use the dlmm-pro-commons Rust crate to parse DLMM Pro accounts, select tick arrays and quote exact-in swaps with the program's own math."
-llmsDescription: "Guide to dlmm-pro-commons, the Rust crate for DLMM Pro integrators and aggregators. Covers installing from git, declare_program!(dlmm_pro) types and the client accounts and args modules, why AccountDeserialize panics on accounts with a dynamic tail, DynamicPool, DynamicTickArray, DynamicPositionArray, DynamicLimitOrder and DynamicOracle parsers, deserialize_anchor_pod_account, tick_arrays_for_swap and quote_exact_in with QuoteExactInParams and QuoteExactInResult, snapshot semantics of the quote, swap remaining accounts order with transfer hook slices and tick arrays, remaining_accounts_from_hooks, Token 2022 transfer fee and transfer hook helpers, claimable_fees, claimable_rewards, get_amounts_from_liquidity, and PDA helpers. Also covers the Rust and Anchor requirements and how to pin the git revision, complete examples that fetch and parse every account type, build a swap instruction from a quote with and without transfer hooks, read a position's amounts, claimable fees and claimable rewards, list tick arrays for opening a position or a limit order, and read the oracle for a time-weighted average tick, and a function reference with signatures, parameters, return fields and errors for every item the crate exports, including the PDA seeds, constants, base fee and activation helpers, fee and curve math, and PoolError."
+description: "Use the dlmm-pro-commons Rust crate to parse DLMM Pro accounts, select tick arrays and quote exact-in swaps and partial fills with the program's own math."
+llmsDescription: "Guide to dlmm-pro-commons, the Rust crate for DLMM Pro integrators and aggregators. Covers installing from git, declare_program!(dlmm_pro) types and the client accounts and args modules, why AccountDeserialize panics on accounts with a dynamic tail, DynamicPool, DynamicTickArray, DynamicPositionArray, DynamicLimitOrder and DynamicOracle parsers, deserialize_anchor_pod_account, tick_arrays_for_swap with its tick_id_limit argument, quote_exact_in with QuoteExactInParams and QuoteExactInResult, quote_partial_fill with QuotePartialFillResult, snapshot semantics of the quote, ActionGroup and CircuitBreaker::is_action_enabled and how to read the circuit breaker from the pool authority account, swap remaining accounts order with transfer hook slices and tick arrays, remaining_accounts_from_hooks, Token 2022 transfer fee and transfer hook helpers, claimable_fees, claimable_rewards, get_amounts_from_liquidity, and PDA helpers. Also covers the Rust and Anchor requirements, the solana-v3 and solana-v4 features and how to pin the git revision, complete examples that fetch and parse every account type, quote a partial fill, check the circuit breaker, build a swap instruction from a quote with and without transfer hooks, read a position's amounts, claimable fees and claimable rewards, list tick arrays for opening a position or a limit order, and read the oracle for a time-weighted average tick, and a function reference with signatures, parameters, return fields and errors for every item the crate exports, including the PDA seeds, constants, base fee and activation helpers, fee and curve math, and PoolError."
 ---
 
-`dlmm-pro-commons` is a Rust crate for off-chain DLMM Pro integrations, aimed at aggregators and quoting services. It parses DLMM Pro accounts and quotes exact-in swaps with a port of the program's swap loop, including the dynamic fee, limit order fills and Token 2022 transfer fees.
+`dlmm-pro-commons` is a Rust crate for off-chain DLMM Pro integrations, aimed at aggregators and quoting services. It parses DLMM Pro accounts and quotes exact-in swaps and partial fills with a port of the program's swap loop, including the dynamic fee, limit order fills and Token 2022 transfer fees.
 
 It has no RPC client and no instruction builders. You fetch accounts however you like and build instructions from the generated `dlmm_pro::client` types.
 
@@ -15,22 +15,29 @@ The crate is not published to crates.io. Depend on it from git, pinned to a comm
 
 ```toml
 [dependencies]
-dlmm-pro-commons = { git = "https://github.com/MeteoraAg/dlmm-pro-sdk", rev = "6c8ab97c3451f6801bce623a887e9add80b78d4e" }
+dlmm-pro-commons = { git = "https://github.com/MeteoraAg/dlmm-pro-sdk", rev = "30c6f2259b80fc837ea6dda6149625ca48638bbb" }
 ```
 
-That commit is `dlmm-pro-commons` 0.1.1, built for DLMM Pro program 0.1.0. The repository has no release tags, so pin a commit. The [changelog](/developer-guides/dlmm-pro/changelog) gives the commit of each commons release. The crate uses Anchor 1.x and the repository pins Rust 1.94.0. It re-exports `anchor_lang`, so use `dlmm_pro_commons::anchor_lang` to keep your Anchor version in step with the crate's.
+That commit is `dlmm-pro-commons` 0.2.0, built for DLMM Pro program 0.2.0. The repository has no release tags, so pin a commit. The [changelog](/developer-guides/dlmm-pro/changelog) gives the commit of each commons release. The crate uses Anchor 1.x and the repository pins Rust 1.97.1. It re-exports `anchor_lang`, so use `dlmm_pro_commons::anchor_lang` to keep your Anchor version in step with the crate's.
 
 ## Requirements
 
 | Item | Requirement |
 | --- | --- |
-| Rust | 1.90 or newer. The repository pins 1.94.0 in `rust-toolchain.toml`, with `rustfmt` and `clippy`. With the repository's `Cargo.lock`, `ruint` 1.20.0 requires Rust 1.90 and `anchor-lang` 1.1.2 requires Rust 1.89. The crate compiles with 1.94.0 and 1.91.1. |
+| Rust | 1.90 or newer. The repository pins 1.97.1 in `rust-toolchain.toml`, with `rustfmt` and `clippy`. With the repository's `Cargo.lock`, `ruint` 1.20.0 requires Rust 1.90 and `anchor-lang` 1.2.1 requires Rust 1.89. The crate compiles with 1.97.1. |
 | Edition | 2021 |
-| Anchor | `anchor-lang` and `anchor-spl` 1.x. The workspace manifest asks for `"1.0.2"`, which Cargo reads as any 1.x from 1.0.2. The repository's lock file holds 1.1.2, and a fresh resolve picks the newest 1.x (1.2.2 when this page was written), which also compiles. |
-| Features | None. The crate defines no Cargo features. |
+| Anchor | `anchor-lang` and `anchor-spl` 1.2.1 or later. The workspace manifest asks for `"1.2.1"`, which Cargo reads as any 1.x from 1.2.1. The repository's lock file holds 1.2.1, and a fresh resolve picks the newest 1.x (1.2.2 when this page was written), which also compiles. |
+| Features | `solana-v3` (default) and `solana-v4`. They select the Solana crates that `anchor-lang` and `anchor-spl` build against. Anchor does not compile with both, so turn on one. |
 | Target | Off-chain code, such as aggregators, quoting services, indexers and tests. For an on-chain program, generate bindings with `declare_program!` in your own crate. See [Rust CPI](/developer-guides/dlmm-pro/rust-integration/cpi#generated-bindings). |
 
-Cargo does not use the repository's `Cargo.lock` for a git dependency, so your own `Cargo.lock` decides the Anchor, `ruint` and `bytemuck` versions. Commit it. To hold Anchor at the version in the repository's lock file, run `cargo update -p anchor-spl --precise 1.1.2`, which also moves `anchor-lang` and the Anchor macro crates. Cargo refuses to downgrade `anchor-lang` alone while `anchor-spl` still needs the newer one. `ruint` and `bytemuck` are not affected.
+Cargo does not use the repository's `Cargo.lock` for a git dependency, so your own `Cargo.lock` decides the Anchor, `ruint` and `bytemuck` versions. Commit it. To hold Anchor at the version in the repository's lock file, run `cargo update -p anchor-spl --precise 1.2.1`, which also moves `anchor-lang` and the Anchor macro crates. Cargo refuses to downgrade `anchor-lang` alone while `anchor-spl` still needs the newer one. `ruint` and `bytemuck` are not affected.
+
+A crate that builds Anchor with its `solana-v4` feature depends on the crate with the default feature off and `solana-v4` on:
+
+```toml
+[dependencies]
+dlmm-pro-commons = { git = "https://github.com/MeteoraAg/dlmm-pro-sdk", rev = "30c6f2259b80fc837ea6dda6149625ca48638bbb", default-features = false, features = ["solana-v4"] }
+```
 
 `rev` pins the exact commit. Change it only when you move to a newer release of the crate, because the crate's types follow the IDL of the program release it targets.
 
@@ -48,7 +55,8 @@ The crate depends on `anchor-lang`, `anchor-spl`, `bytemuck`, `ruint`, `num_enum
 | --- | --- |
 | Program types | `declare_program!(dlmm_pro)`: account and type structs, `dlmm_pro::ID`, and `dlmm_pro::client::{accounts, args}` for building instructions |
 | Account parsers | `DynamicPool`, `DynamicTickArray`, `DynamicPositionArray`, `DynamicLimitOrder`, `DynamicOracle`, `deserialize_anchor_pod_account` |
-| Swaps | `tick_arrays_for_swap`, `quote_exact_in`, `QuoteExactInParams`, `QuoteExactInResult` |
+| Swaps | `tick_arrays_for_swap`, `quote_exact_in`, `QuoteExactInParams`, `QuoteExactInResult`, `quote_partial_fill`, `QuotePartialFillResult` |
+| Circuit breaker | `CircuitBreaker`, `ActionGroup`, `CircuitBreaker::is_action_enabled` |
 | Positions and orders | `tick_arrays_for_tick_ids`, `get_amounts_from_liquidity`, `claimable_fees`, `claimable_rewards` |
 | Token 2022 | `calculate_transfer_fee_excluded_amount`, `calculate_transfer_fee_included_amount`, `get_extra_account_metas_for_transfer_hook`, `remaining_accounts_from_hooks` |
 | Addresses and constants | `derive_pool`, `derive_launch_pool`, `derive_tick_array`, `derive_tick_array_bitmap_extension`, `derive_position`, `derive_limit_order`, `derive_oracle`, `derive_reserve`, `derive_reward_vault` and the rest, program constants, `PoolError` |
@@ -71,7 +79,7 @@ let positions = DynamicPositionArray::deserialize(&position_array_data, &pool.po
 
 ## Quoting a Swap
 
-`tick_arrays_for_swap` picks the tick arrays holding liquidity in the swap direction, in the order the swap instruction reads them. `quote_exact_in` then runs the swap over those parsed accounts.
+`tick_arrays_for_swap` picks the tick arrays holding liquidity in the swap direction, in the order the swap instruction reads them. `quote_exact_in` then runs the swap over those parsed accounts. The last argument of `tick_arrays_for_swap` is the `tick_id_limit` of a partial fill, and `None` for an exact-in swap.
 
 ```rust
 use dlmm_pro_commons::anchor_lang::prelude::{Clock, Pubkey, Result};
@@ -97,7 +105,7 @@ pub fn quote_sell_x(
 
     // The swap's remaining accounts, in traversal order
     let tick_array_addresses =
-        tick_arrays_for_swap(pool_address, &pool.pool, extension.as_ref(), swap_for_y, 3)?;
+        tick_arrays_for_swap(pool_address, &pool.pool, extension.as_ref(), swap_for_y, 3, None)?;
     let tick_arrays = tick_array_addresses
         .iter()
         .map(|address| DynamicTickArray::deserialize(&fetch(address), &pool.pool))
@@ -134,6 +142,119 @@ Reading the result:
 | `next_sqrt_price`, `next_tick_id`, `next_liquidity` | Pool state after the swap. |
 
 The quote is a snapshot. It does not write the oracle, fee growth, reward growth, activation state or the post-swap volatility, so reparse the accounts before quoting the next swap on the same pool. `swapper` only matters on pools with the `ActivationAccess` extension. `None` is conservative: before activation it fails rather than assume the swapper is whitelisted.
+
+## Quoting a Partial Fill
+
+`swap_partial_fill` fills as much of the input as it can without moving the price past `tick_id_limit`, takes only the input it fills, and leaves the rest with the swapper. `quote_partial_fill` takes the same `QuoteExactInParams` as `quote_exact_in`, with `input_amount` as the most the swapper is willing to pay, and a second argument, `tick_id_limit`. Pass the same `tick_id_limit` to `tick_arrays_for_swap`, so the tick arrays end at the one that holds it.
+
+```rust
+use dlmm_pro_commons::anchor_lang::prelude::{Clock, Pubkey, Result};
+use dlmm_pro_commons::*;
+
+/// Quote selling up to `input_amount` of token X for token Y without moving the
+/// price past `tick_id_limit`.
+/// `fetch` returns an account's data, from RPC or your own account cache.
+pub fn quote_partial_fill_sell_x(
+    pool_address: Pubkey,
+    input_amount: u64,
+    tick_id_limit: Option<i32>,
+    clock: &Clock,
+    fetch: impl Fn(&Pubkey) -> Vec<u8>,
+) -> Result<(QuotePartialFillResult, Vec<Pubkey>)> {
+    let swap_for_y = true;
+    let pool = DynamicPool::deserialize(&fetch(&pool_address))?;
+
+    let extension = if pool.pool.is_bitmap_extension_initialized() {
+        let data = fetch(&derive_tick_array_bitmap_extension(pool_address));
+        Some(deserialize_anchor_pod_account::<TickArrayBitmapExtension>(&data)?)
+    } else {
+        None
+    };
+
+    // The swap's remaining accounts, in traversal order, ending at the tick array
+    // that holds `tick_id_limit`
+    let tick_array_addresses = tick_arrays_for_swap(
+        pool_address,
+        &pool.pool,
+        extension.as_ref(),
+        swap_for_y,
+        3,
+        tick_id_limit,
+    )?;
+    let tick_arrays = tick_array_addresses
+        .iter()
+        .map(|address| DynamicTickArray::deserialize(&fetch(address), &pool.pool))
+        .collect::<Result<Vec<_>>>()?;
+
+    let input_mint_data = fetch(&pool.pool.token_x_mint);
+    let output_mint_data = fetch(&pool.pool.token_y_mint);
+    let quote = quote_partial_fill(
+        QuoteExactInParams {
+            pool_address,
+            pool: &pool,
+            tick_arrays: &tick_arrays,
+            bitmap_extension: extension.as_ref(),
+            input_amount,
+            swap_for_y,
+            has_referral: false,
+            swapper: None,
+            clock,
+            input_mint_data: &input_mint_data,
+            output_mint_data: &output_mint_data,
+        },
+        tick_id_limit,
+    )?;
+
+    Ok((quote, tick_array_addresses))
+}
+```
+
+Reading the result:
+
+| Field | Meaning |
+| --- | --- |
+| `amount_in` | Input the swapper pays, including `transfer_fee_in`. It is 0 when nothing is filled. |
+| `amount_left` | Input the swapper keeps: `input_amount` minus `amount_in`. The program does not take it from the user account. |
+
+The other fields are those of `QuoteExactInResult` above, without `consumed_in_amount`.
+
+The quote does not check `minimum_output_amount`, the `fee_limit` argument or the circuit breaker, so compare `transfer_fee_excluded_out_amount` with your minimum yourself. Unlike `quote_exact_in`, a quote with input left is a normal result. When `tick_id_limit` is `None` and nothing is filled it fails with `NothingFilled`. When the price has already reached `tick_id_limit`, the quote returns `amount_in` 0, `amount_left` equal to `input_amount`, and the pool state unchanged.
+
+## Checking the Circuit Breaker
+
+An operator can disable groups of user instructions with the global circuit breaker. It lives in the pool authority account, at `pool_authority::ID`. Until an operator runs `initialize_circuit_breaker`, the pool authority holds no circuit breaker: it can be missing or be an empty account owned by the system program, and every action is enabled. After that it is an account of the DLMM Pro program that holds a `CircuitBreaker`. Parse it with `deserialize_anchor_pod_account::<CircuitBreaker>`, then ask `is_action_enabled` about an `ActionGroup`.
+
+```rust
+use dlmm_pro_commons::anchor_lang::prelude::{Pubkey, Result};
+use dlmm_pro_commons::anchor_lang::system_program;
+use dlmm_pro_commons::*;
+
+/// Whether the circuit breaker leaves `action` enabled.
+///
+/// `pool_authority_account` is the owner and the data of the account at
+/// `pool_authority::ID`, or `None` when the account does not exist.
+pub fn is_action_enabled(
+    pool_authority_account: Option<(Pubkey, Vec<u8>)>,
+    action: ActionGroup,
+) -> Result<bool> {
+    let Some((owner, data)) = pool_authority_account else {
+        return Ok(true);
+    };
+    // No circuit breaker has been initialized: every action is enabled.
+    if owner == system_program::ID && data.is_empty() {
+        return Ok(true);
+    }
+    if owner != dlmm_pro::ID {
+        return Err(PoolError::InvalidAccount.into());
+    }
+    let circuit_breaker = deserialize_anchor_pod_account::<CircuitBreaker>(&data)?;
+    Ok(circuit_breaker.is_action_enabled(action))
+}
+```
+
+`ActionGroup` has one variant per group of instructions, and the variant's number is its bit in `CircuitBreaker::disabled_actions`. [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker) lists the instructions in each group.
+
+A disabled instruction fails with `ActionDisabled`. The quote functions do not read the circuit breaker, so check `ActionGroup::Swap` yourself before you send a swap.
 
 ## Building the Swap Instruction
 
@@ -243,7 +364,7 @@ use dlmm_pro_commons::anchor_lang::prelude::{Clock, Pubkey};
 use dlmm_pro_commons::anchor_lang::solana_program::instruction::Instruction;
 use dlmm_pro_commons::anchor_lang::{InstructionData, ToAccountMetas};
 use dlmm_pro_commons::dlmm_pro::client::{accounts, args};
-use dlmm_pro_commons::dlmm_pro::types::SwapParameters;
+use dlmm_pro_commons::dlmm_pro::types::SwapExactInParameters;
 use dlmm_pro_commons::*;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -281,7 +402,7 @@ pub async fn build_swap_instruction(
 
     // Quote over the next three tick arrays with liquidity.
     let tick_array_addresses =
-        tick_arrays_for_swap(pool_address, &pool.pool, extension.as_ref(), swap_for_y, 3)?;
+        tick_arrays_for_swap(pool_address, &pool.pool, extension.as_ref(), swap_for_y, 3, None)?;
     let tick_arrays = tick_array_addresses
         .iter()
         .map(|address| {
@@ -418,7 +539,7 @@ pub async fn build_swap_instruction(
         program_id: dlmm_pro::ID,
         accounts: metas,
         data: args::Swap {
-            parameters: SwapParameters {
+            parameters: SwapExactInParameters {
                 input_amount,
                 minimum_output_amount,
             },
@@ -448,6 +569,7 @@ Points to check in this example:
 - The referral hook leg moves the host fee from the reserve of the fee token to the referral account. The fee token is the input mint when `fees_on_input` is true and the output mint otherwise. When the host fee is zero the program makes no transfer, and the slice is unused.
 - `slippage_bps` is applied to `transfer_fee_excluded_out_amount`, the amount the swapper receives after the output mint's transfer fee. That is the number the program compares with `minimum_output_amount`.
 - The instruction is not signed or sent. Add your compute budget instructions and the user's signature.
+- `swap_partial_fill` has the same accounts and remaining accounts as `swap`. To build it, use `dlmm_pro::client::args::SwapPartialFill` with `SwapPartialFillParameters`, which adds `tick_id_limit` and `fee_limit` to the two amounts, and take the tick arrays and the quote from `tick_arrays_for_swap` and `quote_partial_fill` with the same `tick_id_limit`. The input transfer leg uses `quote.amount_in`.
 
 ### Reading a Position
 
@@ -648,11 +770,11 @@ Signatures are shown as plain text because they omit bodies. Each one is the cra
 | Area | Items |
 | --- | --- |
 | Account parsers | `DynamicPool`, `DynamicTickArray`, `Ticks`, `DynamicPositionArray`, `Positions`, `DynamicLimitOrder`, `DynamicOracle`, `deserialize_anchor_pod_account` |
-| Swaps | `tick_arrays_for_swap`, `quote_exact_in`, `QuoteExactInParams`, `QuoteExactInResult`, `validate_pool_can_swap` |
+| Swaps | `tick_arrays_for_swap`, `quote_exact_in`, `QuoteExactInParams`, `QuoteExactInResult`, `quote_partial_fill`, `QuotePartialFillResult`, `validate_pool_can_swap` |
 | Positions and limit orders | `tick_arrays_for_tick_ids`, `get_amounts_from_liquidity`, `claimable_fees`, `pending_fees`, `next_fee_growths_inside`, `claimable_rewards`, `next_rewards_info`, `next_reward_growths_inside`, `pending_rewards`, `NextRewardInfo` |
 | Token 2022 | `get_epoch_transfer_fee`, `calculate_transfer_fee_excluded_amount`, `calculate_transfer_fee_included_amount`, `get_extra_account_metas_for_transfer_hook`, `TransferHookContext`, `TransferHookAccounts`, `remaining_accounts_from_hooks` |
 | Addresses and constants | every `derive_*` helper, `pool_authority`, `seeds`, `ACCESS_REGISTRY_ID`, constants |
-| State | pool, tick, position and oracle types, enums and methods |
+| State | pool, tick, position and oracle types, enums and methods, `CircuitBreaker` and `ActionGroup` |
 | Fees and activation | `get_base_fee_numerator`, `BaseFeeMode`, `get_current_point`, `ActivationType`, `ActivationMode`, `get_activation_access`, fee split and curve math |
 | Errors | `PoolError` |
 
@@ -743,7 +865,7 @@ pub fn deserialize_anchor_pod_account<T: AnyBitPattern + Discriminator>(
 ) -> Result<T>
 ```
 
-Parses an account that has no tail: `TickArrayBitmapExtension` (800 bytes), `StaticConfig` (120), `DynamicConfig` (80) and `Operator` (48). It checks the discriminator of `T` and reads exactly the size of `T` after it. Do not use it for pools with extensions, tick arrays, position arrays, limit orders or oracles, because it would read only the header and ignore the tail. `AnyBitPattern` is `bytemuck`'s trait and every IDL account type implements it.
+Parses an account that has no tail: `TickArrayBitmapExtension` (800 bytes), `StaticConfig` (120), `DynamicConfig` (80), `Operator` (48) and `CircuitBreaker` (64). It checks the discriminator of `T` and reads exactly the size of `T` after it. Do not use it for pools with extensions, tick arrays, position arrays, limit orders or oracles, because it would read only the header and ignore the tail. `AnyBitPattern` is `bytemuck`'s trait and every IDL account type implements it.
 
 ### Swap Planning and Quotes
 
@@ -754,6 +876,7 @@ pub fn tick_arrays_for_swap(
     extension: Option<&TickArrayBitmapExtension>,
     swap_for_y: bool,
     max_tick_arrays: usize,
+    tick_id_limit: Option<i32>,
 ) -> Result<Vec<Pubkey>>
 ```
 
@@ -764,8 +887,9 @@ pub fn tick_arrays_for_swap(
 | `extension` | The parsed bitmap extension. Pass it when `pool.is_bitmap_extension_initialized()`. |
 | `swap_for_y` | `true` sells X for Y and walks to lower indexes. `false` walks to higher indexes. |
 | `max_tick_arrays` | Most arrays to return. 0 returns an empty list. |
+| `tick_id_limit` | The `tick_id_limit` of a `swap_partial_fill`. The list ends at the tick array that holds it. `None` for a `swap`, which has no limit. |
 
-Returns the addresses of up to `max_tick_arrays` tick arrays that hold liquidity, in the order `swap` traverses them: descending index for `swap_for_y`, ascending otherwise. The first one is the current tick's array when it holds liquidity. It returns fewer, down to none, when the bitmap has no more liquidity in that direction. It reads no account data besides the pool header and the extension, so an array that holds only limit orders counts as liquidity. Errors: `BitmapExtensionAccountIsNotProvided` (6044) when the search leaves the inline bitmap (array indexes -512 to 511) and the pool has an extension but you passed `None`, plus arithmetic errors.
+Returns the addresses of up to `max_tick_arrays` tick arrays that hold liquidity, in the order `swap` traverses them: descending index for `swap_for_y`, ascending otherwise. The first one is the current tick's array when it holds liquidity. It returns fewer, down to none, when the bitmap has no more liquidity in that direction, or when the next array lies beyond the one that holds `tick_id_limit`. It reads no account data besides the pool header and the extension, so an array that holds only limit orders counts as liquidity. Errors: `BitmapExtensionAccountIsNotProvided` (6044) when the search leaves the inline bitmap (array indexes -512 to 511) and the pool has an extension but you passed `None`, `InvalidParameters` (6037) when `tick_id_limit` is outside `MIN_TICK_ID` to `MAX_TICK_ID`, plus arithmetic errors.
 
 Pass the same arrays, in the same order, as the remaining accounts of `swap`, after any hook accounts.
 
@@ -797,7 +921,7 @@ pub struct QuoteExactInParams<'a> {
 | `pool` | The parsed pool, with the activation block when it has one. |
 | `tick_arrays` | Parsed tick arrays in traversal order, as `tick_arrays_for_swap` returns them. An array whose index is not the next one the traversal expects is skipped. An array of another pool at the expected index fails with `InvalidTickArray`. |
 | `bitmap_extension` | The parsed extension, or `None`. |
-| `input_amount` | Amount the swapper sends, before the input mint's transfer fee. Must be above zero. |
+| `input_amount` | Amount the swapper sends, before the input mint's transfer fee. Must be above zero, and must stay above zero after the transfer fee. For `quote_partial_fill` it is the most the swapper is willing to pay. |
 | `swap_for_y` | `true` sells X for Y. |
 | `has_referral` | The swap will pass a referral account. It changes only how the protocol fee splits, not what the swapper receives. |
 | `swapper` | The wallet that signs the swap. Used only for the whitelist of the `ActivationAccess` extension. `None` is conservative: before activation the quote fails instead of assuming the swapper is whitelisted. |
@@ -839,7 +963,55 @@ pub struct QuoteExactInResult {
 | `partner_fee` | Partner share of the protocol fee. Zero on a pool without a partner. |
 | `next_sqrt_price`, `next_tick_id`, `next_liquidity` | The pool's price, current tick and active liquidity after the swap. |
 
-Errors: `AmountIsZero` for a zero input, `InvalidAccount` when the extension belongs to another pool or a mint cannot be parsed, `InvalidActivationType`, `InvalidActivationAccess` when swaps are disabled or the activation rules block the swapper, `LiquidityIsZero` when no tick array in the swap direction holds liquidity, `InvalidTickArray`, `BitmapExtensionAccountIsNotProvided`, `TypeCastFailed` for a negative clock timestamp, and `MathOverflow`. The quote does not write the oracle, fee growth, reward growth, activation state or the post-swap volatility. Scheduled base fees and the dynamic fee move with the clock, so the on-chain result can differ slightly from a quote taken earlier. Set `minimum_output_amount` below `transfer_fee_excluded_out_amount`.
+Errors: `AmountIsZero` for a zero input and when the input mint's transfer fee takes the whole input, `InvalidAccount` when the extension belongs to another pool or a mint cannot be parsed, `InvalidActivationType`, `InvalidActivationAccess` when swaps are disabled or the activation rules block the swapper, `LiquidityIsZero` when no tick array in the swap direction holds liquidity, `InvalidTickArray`, `BitmapExtensionAccountIsNotProvided`, `TypeCastFailed` for a negative clock timestamp, and `MathOverflow`. The quote does not write the oracle, fee growth, reward growth, activation state or the post-swap volatility. Scheduled base fees and the dynamic fee move with the clock, so the on-chain result can differ slightly from a quote taken earlier. Set `minimum_output_amount` below `transfer_fee_excluded_out_amount`.
+
+```text
+pub fn quote_partial_fill(
+    params: QuoteExactInParams<'_>,
+    tick_id_limit: Option<i32>,
+) -> Result<QuotePartialFillResult>
+```
+
+Quotes a `swap_partial_fill` with the same traversal, fees and rounding as `quote_exact_in`. It takes the same `QuoteExactInParams`, where `input_amount` is the most the swapper pays and `has_referral` and `swapper` mean the same. `tick_id_limit` is the price limit of the instruction. A swap with enough input fills up to it and stops with the pool's price on the limit: for a sale of X the current tick ends at `tick_id_limit - 1`, and for a sale of Y at `tick_id_limit`. The limit does not have to be a multiple of the tick spacing. It can lie in a range without liquidity, and the price still moves to it for free. Without a limit the swap fills as much as the supplied tick arrays allow, and when input is left it stops on an initialized tick. The fill is best-effort over the arrays you supplied: when an array with liquidity before the limit is missing, the quote stops short and returns the rest as `amount_left`. Supply the array that holds `tick_id_limit` as well whenever it has liquidity, even if all of that liquidity lies past the limit, because the program cannot tell where its ticks are without reading it.
+
+```text
+pub struct QuotePartialFillResult {
+    pub amount_in: u64,
+    pub amount_left: u64,
+    pub transfer_fee_in: u64,
+    pub out_amount: u64,
+    pub transfer_fee_excluded_out_amount: u64,
+    pub transfer_fee_out: u64,
+    pub mm_fee: u64,
+    pub limit_order_fee: u64,
+    pub protocol_fee: u64,
+    pub host_fee: u64,
+    pub partner_fee: u64,
+    pub next_sqrt_price: u128,
+    pub next_tick_id: i32,
+    pub next_liquidity: u128,
+}
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `params` | The fields of `QuoteExactInParams`, described above. |
+| `tick_id_limit` | The tick id the price may not move past, in `MIN_TICK_ID` to `MAX_TICK_ID`. `None` for no limit. |
+
+| Field | Meaning |
+| --- | --- |
+| `amount_in` | Input the swapper pays, including `transfer_fee_in`, equal to `EvtSwap.amount_in`. 0 when nothing is filled. |
+| `amount_left` | Input the swapper keeps, `input_amount` minus `amount_in`, equal to `EvtSwap.amount_left`. |
+| `transfer_fee_in` | Input mint transfer fee on `amount_in`, as `EvtSwap.transfer_fee_in`. |
+| `out_amount` | Output the pool sends, before `transfer_fee_out`. |
+| `transfer_fee_excluded_out_amount` | What the swapper receives, equal to `EvtSwap.amount_out`. The program compares it with `minimum_output_amount`. |
+| `transfer_fee_out` | Output mint transfer fee on `out_amount`, as `EvtSwap.transfer_fee_out`. |
+| `mm_fee`, `limit_order_fee`, `protocol_fee`, `host_fee`, `partner_fee` | The fee split, as in `QuoteExactInResult`. |
+| `next_sqrt_price`, `next_tick_id`, `next_liquidity` | The pool's price, current tick and active liquidity after the swap. |
+
+When the swap takes no input but moves the price, the program emits `EvtPoolUpdate` instead of `EvtSwap`, and `amount_in` is 0. When the price has already reached `tick_id_limit`, the instruction leaves the pool as it is. The quote returns `amount_left` equal to `input_amount`, `amount_in` 0 and the pool's current price, tick and liquidity. `minimum_output_amount`, `fee_limit` and the circuit breaker are not part of the quote.
+
+Errors: `AmountIsZero` for a zero input and when the input mint's transfer fee takes the whole input, `InvalidParameters` for a `tick_id_limit` outside the tick bounds, `NothingFilled` when `tick_id_limit` is `None` and no input is taken, and the other errors of `quote_exact_in`, of which `LiquidityIsZero` applies only when `tick_id_limit` is `None`.
 
 ```text
 pub fn validate_pool_can_swap(
@@ -1022,7 +1194,7 @@ pub fn remaining_accounts_from_hooks(
 ) -> Result<(RemainingAccountsInfo, Vec<AccountMeta>)>
 ```
 
-`TransferHookAccounts` implements `Default`, `Clone` and `Debug`. `remaining_accounts_from_hooks` writes one `RemainingAccountsSlice` per non-empty list, in the fixed order X, Y, referral, reward, and concatenates the accounts in the same order. It returns the `RemainingAccountsInfo` argument and the account list. Fill only the lists the target instruction accepts: `swap` accepts X, Y and referral, `add_liquidity` and `remove_liquidity` (and their variants) and `claim_fee` accept X and Y, `claim_reward` accepts reward, `open_limit_order` accepts X for an ask and Y for a bid, and `cancel_limit_order` accepts X, Y and referral. The program rejects a slice type the instruction does not accept with `InvalidRemainingAccountSlice`, so the helper does not enforce it for you. A list longer than 255 accounts returns `InvalidRemainingAccountSlice`. Tick arrays go after these accounts and are not described by a slice. `AccountsType`, `RemainingAccountsInfo` and `RemainingAccountsSlice` are re-exported from the generated types.
+`TransferHookAccounts` implements `Default`, `Clone` and `Debug`. `remaining_accounts_from_hooks` writes one `RemainingAccountsSlice` per non-empty list, in the fixed order X, Y, referral, reward, and concatenates the accounts in the same order. It returns the `RemainingAccountsInfo` argument and the account list. Fill only the lists the target instruction accepts: `swap` and `swap_partial_fill` accept X, Y and referral, `add_liquidity` and `remove_liquidity` (and their variants) and `claim_fee` accept X and Y, `claim_reward` accepts reward, `open_limit_order` accepts X for an ask and Y for a bid, and `cancel_limit_order` accepts X, Y and referral. The program rejects a slice type the instruction does not accept with `InvalidRemainingAccountSlice`, so the helper does not enforce it for you. A list longer than 255 accounts returns `InvalidRemainingAccountSlice`. Tick arrays go after these accounts and are not described by a slice. `AccountsType`, `RemainingAccountsInfo` and `RemainingAccountsSlice` are re-exported from the generated types.
 
 ### Addresses and Constants
 
@@ -1044,7 +1216,7 @@ Every `derive_*` helper returns only the address. Use `Pubkey::find_program_addr
 | `derive_limit_order(nft_mint)` | `"limit_order"`, nft mint | |
 | `derive_reward_vault(pool, reward_index: u8)` | `"reward"`, pool, index as 1 byte | |
 | `derive_token_badge(token_mint)` | `"token_badge"`, mint | Under `ACCESS_REGISTRY_ID`, not the DLMM Pro program. |
-| `pool_authority::ID` | `"pool_auth"` | A constant. `pool_authority::BUMP` is its bump. It owns every reserve and vault and is the transfer authority for transfers out of them. |
+| `pool_authority::ID` | `"pool_auth"` | A constant. `pool_authority::BUMP` is its bump. It owns every reserve and vault and is the transfer authority for transfers out of them. It also holds the `CircuitBreaker` once an operator initializes it. |
 
 `ACCESS_REGISTRY_ID` is `regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr`, the program that owns `TokenBadge` accounts. The `seeds` module exposes each prefix as a constant (`POOL_PREFIX`, `TICK_ARRAY_PREFIX`, `EVENT_AUTHORITY_PREFIX` and the rest), and they are also exported at the crate root. `dlmm_pro::ID` is the program ID, and `dlmm_pro::ID_CONST` is the same address as a constant.
 
@@ -1071,11 +1243,11 @@ Constants. Most come from the IDL with their IDL types. `MIN_TICK_ID`, `MAX_TICK
 | `HOST_FEE_BPS` | `u16` | 2000 | Host share of the protocol fee on a swap. |
 | `MAX_PARTNER_FEE_BPS` | `u16` | 5000 | Largest partner share of the protocol fee. |
 
-The `*_INIT_SPACE` constants are the byte sizes after the discriminator: `POOL_INIT_SPACE` 640, `TICK_ARRAY_INIT_SPACE` 56, `ORACLE_INIT_SPACE` 48, `LIMIT_ORDER_INIT_SPACE` 136, `POSITION_ARRAY_INIT_SPACE` 136, `TICK_ARRAY_BITMAP_EXTENSION_INIT_SPACE` 800, `STATIC_CONFIG_INIT_SPACE` 120, `DYNAMIC_CONFIG_INIT_SPACE` 80, `OPERATOR_INIT_SPACE` 48, `TICK_INIT_SPACE` 160, `TICK_WITH_REWARD_INIT_SPACE` 192, `POSITION_INIT_SPACE` 128, `POSITION_WITH_REWARD_INIT_SPACE` 192, `POOL_REWARD_INIT_SPACE` 352, `POOL_REWARD_INFO_INIT_SPACE` 176, `POOL_ACTIVATION_INIT_SPACE` 128, `POOL_ACTIVATION_INFO_INIT_SPACE` 16, `LIMIT_ORDER_DATA_INIT_SPACE` 24 and `OBSERVATION_INIT_SPACE` 16.
+The `*_INIT_SPACE` constants are the byte sizes after the discriminator: `POOL_INIT_SPACE` 640, `TICK_ARRAY_INIT_SPACE` 56, `ORACLE_INIT_SPACE` 48, `LIMIT_ORDER_INIT_SPACE` 136, `POSITION_ARRAY_INIT_SPACE` 136, `TICK_ARRAY_BITMAP_EXTENSION_INIT_SPACE` 800, `STATIC_CONFIG_INIT_SPACE` 120, `DYNAMIC_CONFIG_INIT_SPACE` 80, `OPERATOR_INIT_SPACE` 48, `CIRCUIT_BREAKER_INIT_SPACE` 64, `TICK_INIT_SPACE` 160, `TICK_WITH_REWARD_INIT_SPACE` 192, `POSITION_INIT_SPACE` 128, `POSITION_WITH_REWARD_INIT_SPACE` 192, `POOL_REWARD_INIT_SPACE` 352, `POOL_REWARD_INFO_INIT_SPACE` 176, `POOL_ACTIVATION_INIT_SPACE` 128, `POOL_ACTIVATION_INFO_INIT_SPACE` 16, `LIMIT_ORDER_DATA_INIT_SPACE` 24 and `OBSERVATION_INIT_SPACE` 16.
 
 ### State Types and Pool Methods
 
-`Pool`, `TickArray`, `PositionArray`, `LimitOrder`, `Oracle`, `TickArrayBitmapExtension`, `StaticConfig`, `DynamicConfig` and `Operator` are the IDL account headers. `TokenBadge`, `BaseFeeConfig`, `DynamicFeeConfig`, `FeeConfig`, `PoolPartner`, `PositionVesting` and `VariableFee` are IDL types. Their fields are listed on [Program Accounts](/developer-guides/dlmm-pro/program/accounts). The crate adds the types that live in the dynamic tails:
+`Pool`, `TickArray`, `PositionArray`, `LimitOrder`, `Oracle`, `TickArrayBitmapExtension`, `StaticConfig`, `DynamicConfig`, `Operator` and `CircuitBreaker` are the IDL account headers. `TokenBadge`, `BaseFeeConfig`, `DynamicFeeConfig`, `FeeConfig`, `PoolPartner`, `PositionVesting` and `VariableFee` are IDL types. Their fields are listed on [Program Accounts](/developer-guides/dlmm-pro/program/accounts). The crate adds the types that live in the dynamic tails:
 
 | Type | Fields or role |
 | --- | --- |
@@ -1089,7 +1261,7 @@ The `*_INIT_SPACE` constants are the byte sizes after the discriminator: `POOL_I
 | `LimitOrderData` | `amount`, `age`, `tick_id` and the ask flag of one limit order tick. |
 | `Z16`, `Z32`, `Z40`, `Z64` | Little-endian integers stored without alignment, convertible with `u16::from`, `u32::from` and `u64::from`. `Z40` is a 5-byte integer. |
 
-Enums, all `#[repr(u8)]` with the numbering the program stores: `CollectFeeMode` (`OutputToken` 0, `OnlyY` 1), `PoolType` (`Static` 0, `Dynamic` 1, `LaunchPool` 2), `PoolExtension` (`LiquidityMining` 0, `ActivationAccess` 1, a bit position), `PoolStatus` (`Swap` 0, `AddLiquidity` 1, a bit position), `TokenProgramFlags` (`TokenProgram` 0, `TokenProgram2022` 1), `PositionDelegatePermission` (`AddLiquidity` 0, `RemoveLiquidity` 1, `ClaimFee` 2, `ClaimReward` 3, `UpdatePositionRange` 4, bit positions) and `LimitOrderDelegatePermission` (`CancelLimitOrder` 0). Each converts to and from `u8` with `u8::from` and `try_from`.
+Enums, all `#[repr(u8)]` with the numbering the program stores: `CollectFeeMode` (`OutputToken` 0, `OnlyY` 1), `PoolType` (`Static` 0, `Dynamic` 1, `LaunchPool` 2), `PoolExtension` (`LiquidityMining` 0, `ActivationAccess` 1, a bit position), `PoolStatus` (`Swap` 0, `AddLiquidity` 1, a bit position), `TokenProgramFlags` (`TokenProgram` 0, `TokenProgram2022` 1), `PositionDelegatePermission` (`AddLiquidity` 0, `RemoveLiquidity` 1, `ClaimFee` 2, `ClaimReward` 3, `UpdatePositionRange` 4, bit positions), `LimitOrderDelegatePermission` (`CancelLimitOrder` 0) and `ActionGroup` (`Swap` 0, `AddLiquidity` 1, `RemoveLiquidity` 2, `OpenLimitOrder` 3, `CloseLimitOrder` 4, `ClaimFee` 5, `ClaimReward` 6, `PositionManagement` 7, `RewardManagement` 8, `CreatePool` 9, `Maintenance` 10, bit positions in `CircuitBreaker::disabled_actions`). Each converts to and from `u8` with `u8::from` and `try_from`.
 
 Methods on `Pool`:
 
@@ -1117,6 +1289,8 @@ Methods on `TickArray` and `TickArrayBitmapExtension`:
 | `TickArray::is_usable_tick_id(tick_id: i32, tick_spacing: u16) -> bool` | `true` when the id is within the tick bounds and a multiple of the spacing. |
 | `TickArrayBitmapExtension::bit(&self, tick_array_index: i32) -> Result<bool>` | Whether that array holds liquidity. `InvalidTickArray` for an index inside the inline range or beyond the extension. |
 | `TickArrayBitmapExtension::bitmap_range() -> (i32, i32)` | `(-3584, 3583)`, the array indexes the extension covers. |
+
+`CircuitBreaker` has the fields `disabled_actions` (a `u64` bitmask, a set bit disables the group), `nonce` and `padding`. `CircuitBreaker::is_action_enabled(&self, action: ActionGroup) -> bool` returns `true` when the bit of `action` is clear. `CircuitBreaker::default()` enables every action. The method does not read an account: when the pool authority holds no circuit breaker, treat every action as enabled, as [Checking the Circuit Breaker](#checking-the-circuit-breaker) shows.
 
 Methods on the tail types: `Position::total_liquidity(&self) -> Result<u128>` (permanent locked plus unlocked plus vesting), `Observation::is_empty(&self) -> bool`, `LimitOrderData::is_empty(&self) -> bool` (no amount and no age), `LimitOrderData::is_ask(&self) -> bool`, `PoolRewardInfo::is_initialized(&self) -> bool` (the mint is not the default key) and `Tick::is_non_zero_liquidity(&self) -> bool` (liquidity, or an open or processing limit order amount). `Tick` also has the swap step functions `get_swap_result_exact_in`, `get_filled_amount_result_exact_in`, `apply_swap_result` and `cross_update`, with the result types `SwapStepResult` and `FilledAmountResult`. They are the building blocks of `quote_exact_in`, they operate on one tick at a time, and an integration should call `quote_exact_in` instead.
 
@@ -1169,19 +1343,20 @@ Fee split and curve math. Each returns `Result` unless its signature shows other
 
 ### `PoolError`
 
-`PoolError` is the program's error enum, with the same names, codes and messages as the IDL: 51 variants from `MathOverflow` (6000) to `InvalidLayoutVersion` (6050). See [Program Errors](/developer-guides/dlmm-pro/program/errors) for the full table. The crate returns these variants:
+`PoolError` is the program's error enum, with the same names, codes and messages as the IDL: 56 variants from `MathOverflow` (6000) to `UnexpectedCircuitBreakerState` (6055). See [Program Errors](/developer-guides/dlmm-pro/program/errors) for the full table. The crate returns these variants:
 
 | Error | Returned by |
 | --- | --- |
 | `InvalidAccount` (6038) | The parsers on short or malformed data, the transfer fee functions on unparsable mint data, `quote_exact_in` for an extension of another pool. |
 | `InvalidTickArray` (6015) | `quote_exact_in` for a tick array of another pool, `TickArrayBitmapExtension::bit` for an index outside the extension. |
-| `InvalidParameters` (6037) | `tick_arrays_for_tick_ids` for a tick spacing of 0, `tick_id_from_sqrt_price` outside the price bounds. |
+| `InvalidParameters` (6037) | `tick_arrays_for_tick_ids` for a tick spacing of 0, `tick_id_from_sqrt_price` outside the price bounds, `tick_arrays_for_swap` and `quote_partial_fill` for a `tick_id_limit` outside the tick bounds. |
 | `InvalidActivationAccess` (6040), `InvalidActivationType` (6035) | `quote_exact_in`, `validate_pool_can_swap`, `get_current_point`, `get_activation_access`. |
 | `BitmapExtensionAccountIsNotProvided` (6044) | `tick_arrays_for_swap` and `quote_exact_in` when the search needs the extension. |
 | `CannotFindTickFromId` (6016) | `claimable_fees`, `claimable_rewards` when `ticks` lacks an end tick. |
 | `InvalidRewardIndex` (6014) | `claimable_rewards` for an index of 2 or more. |
 | `InvalidRemainingAccountSlice` (6012) | `remaining_accounts_from_hooks` for a list above 255 accounts. |
-| `LiquidityIsZero` (6023), `AmountIsZero` (6039) | `quote_exact_in`. |
+| `LiquidityIsZero` (6023), `AmountIsZero` (6039) | `quote_exact_in` and `quote_partial_fill`. `AmountIsZero` also covers an input that the input mint's transfer fee takes whole. `LiquidityIsZero` applies to `quote_partial_fill` only without a `tick_id_limit`. |
+| `NothingFilled` (6051) | `quote_partial_fill` without a `tick_id_limit` when no input is taken. |
 | `InvalidBaseFeeMode` (6036) | `get_base_fee_numerator`. |
 | `MathOverflow` (6000), `TypeCastFailed` (6001) | Any function that does arithmetic. |
 
