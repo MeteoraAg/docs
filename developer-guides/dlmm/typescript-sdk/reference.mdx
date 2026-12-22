@@ -328,7 +328,7 @@ const binId = pool.getBinIdFromPrice(Number(price), true)
 
 ## Liquidity
 
-From program release 0.13.1, a deposit or partial withdrawal fails with `InvalidMinimumLiquidity` if it leaves the position with more than zero but fewer than `MINIMUM_LIQUIDITY` liquidity shares in a bin. The methods in this section do not check this. They send the amounts you pass, so a small deposit spread across many bins can fail on-chain. In a bin without liquidity, the minimum is worth about one smallest unit of token Y. Of the deposit methods, only `seedLiquidity` leaves out bins below the minimum.
+From program release 0.13.1, a deposit or partial withdrawal fails with `InvalidMinimumLiquidity` if it leaves the position with more than zero but fewer than `MINIMUM_LIQUIDITY` liquidity shares in a bin. The methods in this section do not check this. They send the amounts you pass, so a small deposit spread across many bins can fail on-chain. In a bin without liquidity, the minimum is worth about one smallest unit of token Y. Of the deposit methods, only `seedLiquidity` leaves out bins below the minimum. From `1.9.17`, [`findBinsBelowMinimumLiquidity`](#checking-minimum-liquidity) returns the bins of a deposit that would fail, so you can check a deposit before sending it.
 
 ### Strategy-Based Liquidity
 
@@ -373,6 +373,45 @@ type TInitializePositionAndAddLiquidityParams = {
   slippage?: number
 }
 ```
+
+### Checking Minimum Liquidity
+
+`findBinsBelowMinimumLiquidity(amounts, lbPair, clock, binStates?)`, added in `1.9.17`, returns the entries of `amounts` that program release 0.13.1 rejects with `InvalidMinimumLiquidity`: bins where the deposit's liquidity share rounds to zero, or where the position's share stays below `MINIMUM_LIQUIDITY`. It computes the share as the program does, including the composition fee of a deposit into the active bin. It reads no accounts.
+
+| Parameter | Description |
+| --- | --- |
+| `amounts` | `{ binId: number; amountX: BN; amountY: BN }[]`, the amount each bin receives after transfer fees. |
+| `lbPair` | The pool state, such as `pool.lbPair`. |
+| `clock` | The clock, such as `pool.clock`. It sets the dynamic fee of a deposit into the active bin. |
+| `binStates` | Optional `Map<number, BinDepositState>` of the bins that already hold liquidity, by bin ID. Each entry is a `BinLiquidity` from `getBinsBetweenLowerAndUpperBound`, with the position's share of the bin as `positionShare`, which is `new BN(positionLiquidity)` from `getPosition`. A bin not in the map counts as empty. |
+
+For `initializePositionAndAddLiquidityByStrategy` and `addLiquidityByStrategy`, take the amounts from `toAmountsBothSideByStrategy`:
+
+```typescript
+const activeBin = await pool.getActiveBin()
+const amounts = toAmountsBothSideByStrategy(
+  pool.lbPair.activeId,
+  pool.lbPair.binStep,
+  minBinId,
+  maxBinId,
+  totalXAmount,
+  totalYAmount,
+  activeBin.xAmount,
+  activeBin.yAmount,
+  StrategyType.Spot,
+  pool.tokenX.mint,
+  pool.tokenY.mint,
+  pool.clock,
+)
+
+const binsBelowMinimum = findBinsBelowMinimumLiquidity(amounts, pool.lbPair, pool.clock)
+if (binsBelowMinimum.length > 0) {
+  const binIds = binsBelowMinimum.map(({ binId }) => binId).join(", ")
+  throw new Error(`Deposit too small in bins ${binIds}`)
+}
+```
+
+`addLiquidityByStrategyChunkable` deposits through the rebalance endpoint. Its amount in each bin is what `toAmountIntoBins` returns for the parameters that `buildLiquidityStrategyParameters` builds. Convert each `binId` to a number before you pass those amounts.
 
 ### Removing Liquidity
 
@@ -627,6 +666,7 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 tra
 | `calculateBidAskDistribution` | Builds bid/ask weight distribution. |
 | `calculateNormalDistribution` | Builds curve/normal distribution. |
 | `toAmountsBothSideByStrategy` | Converts strategy into token amounts per bin. |
+| `findBinsBelowMinimumLiquidity` | Returns the bins of a deposit that program release 0.13.1 rejects with `InvalidMinimumLiquidity`. Added in `1.9.17`. See [Checking Minimum Liquidity](#checking-minimum-liquidity). |
 | `autoFillYByStrategy`, `autoFillXByStrategy` | Calculates missing side amount for strategy deposits. |
 | `toStrategyParameters` | Converts SDK strategy enum into program strategy parameters. |
 | `toWeightDistribution` | Converts bps distributions into program weights. |
