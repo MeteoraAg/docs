@@ -25,7 +25,7 @@ function endpointUrls(ref, node) {
   for (const [path, operations] of Object.entries(readJson(ref, source).paths)) {
     for (const [method, operation] of Object.entries(operations)) {
       if (!operation.responses) continue;
-      const slug = operation.summary ?? `${method}${path.replaceAll("/", " ")}`;
+      const slug = operation.summary ?? `${method}${path.replace(/\/{[^}]*}/g, "").replaceAll("/", " ")}`;
       urls.push(`/${[directory, ...(operation.tags ?? []).slice(0, 1).map(slugify), slugify(slug)].join("/")}`);
     }
   }
