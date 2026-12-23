@@ -187,9 +187,9 @@ Creation helpers return unsigned `Transaction` objects. The caller still signs a
 | Method | Underlying instruction | Token support | Notes |
 | --- | --- | --- | --- |
 | `createLbPair` | `initialize_lb_pair` | SPL Token only | Legacy permissionless creation. Requires `binStep`, `baseFactor`, and legacy `presetParameter`. |
-| `createLbPair2` | `initialize_lb_pair2` | SPL Token and Token-2022 | Current permissionless path. Reads `PresetParameter2`, token badges, token program IDs, and derives pool PDA from preset parameter. |
+| `createLbPair2` | `initialize_lb_pair2` | SPL Token and Token-2022 | Current permissionless path. Reads `PresetParameter2`, token badges, token program IDs, and derives pool PDA from preset parameter. From program release 0.13.1, the transaction fails with `Deprecated` when the preset's `concreteFunctionType` is `LiquidityMining`. |
 | `createCustomizablePermissionlessLbPair` | `initialize_customizable_permissionless_lb_pair` | SPL Token only | Creator-configurable pool. Throws if computed base fee power factor overflows legacy path. |
-| `createCustomizablePermissionlessLbPair2` | `initialize_customizable_permissionless_lb_pair2` | SPL Token and Token-2022 | Current customizable path. Supports `ConcreteFunctionType` and `CollectFeeMode`. |
+| `createCustomizablePermissionlessLbPair2` | `initialize_customizable_permissionless_lb_pair2` | SPL Token and Token-2022 | Current customizable path. Supports `ConcreteFunctionType` and `CollectFeeMode`. From program release 0.13.1, only `ConcreteFunctionType.LimitOrder` is accepted. |
 
 ### `createLbPair2`
 
@@ -328,6 +328,8 @@ const binId = pool.getBinIdFromPrice(Number(price), true)
 
 ## Liquidity
 
+From program release 0.13.1, a deposit or partial withdrawal fails with `InvalidMinimumLiquidity` if it leaves the position with more than zero but fewer than `MINIMUM_LIQUIDITY` liquidity shares in a bin. The methods in this section do not check this. They send the amounts you pass, so a small deposit spread across many bins can fail on-chain. In a bin without liquidity, the minimum is worth about one smallest unit of token Y. Of the deposit methods, only `seedLiquidity` leaves out bins below the minimum. From `1.9.17`, [`findBinsBelowMinimumLiquidity`](#checking-minimum-liquidity) returns the bins of a deposit that would fail, so you can check a deposit before sending it.
+
 ### Strategy-Based Liquidity
 
 | Method | Return | Description |
@@ -371,6 +373,45 @@ type TInitializePositionAndAddLiquidityParams = {
   slippage?: number
 }
 ```
+
+### Checking Minimum Liquidity
+
+`findBinsBelowMinimumLiquidity(amounts, lbPair, clock, binStates?)`, added in `1.9.17`, returns the entries of `amounts` that program release 0.13.1 rejects with `InvalidMinimumLiquidity`: bins where the deposit's liquidity share rounds to zero, or where the position's share stays below `MINIMUM_LIQUIDITY`. It computes the share as the program does, including the composition fee of a deposit into the active bin. It reads no accounts.
+
+| Parameter | Description |
+| --- | --- |
+| `amounts` | `{ binId: number; amountX: BN; amountY: BN }[]`, the amount each bin receives after transfer fees. |
+| `lbPair` | The pool state, such as `pool.lbPair`. |
+| `clock` | The clock, such as `pool.clock`. It sets the dynamic fee of a deposit into the active bin. |
+| `binStates` | Optional `Map<number, BinDepositState>` of the bins that already hold liquidity, by bin ID. Each entry is a `BinLiquidity` from `getBinsBetweenLowerAndUpperBound`, with the position's share of the bin as `positionShare`, which is `new BN(positionLiquidity)` from `getPosition`. A bin not in the map counts as empty. |
+
+For `initializePositionAndAddLiquidityByStrategy` and `addLiquidityByStrategy`, take the amounts from `toAmountsBothSideByStrategy`:
+
+```typescript
+const activeBin = await pool.getActiveBin()
+const amounts = toAmountsBothSideByStrategy(
+  pool.lbPair.activeId,
+  pool.lbPair.binStep,
+  minBinId,
+  maxBinId,
+  totalXAmount,
+  totalYAmount,
+  activeBin.xAmount,
+  activeBin.yAmount,
+  StrategyType.Spot,
+  pool.tokenX.mint,
+  pool.tokenY.mint,
+  pool.clock,
+)
+
+const binsBelowMinimum = findBinsBelowMinimumLiquidity(amounts, pool.lbPair, pool.clock)
+if (binsBelowMinimum.length > 0) {
+  const binIds = binsBelowMinimum.map(({ binId }) => binId).join(", ")
+  throw new Error(`Deposit too small in bins ${binIds}`)
+}
+```
+
+`addLiquidityByStrategyChunkable` deposits through the rebalance endpoint. Its amount in each bin is what `toAmountIntoBins` returns for the parameters that `buildLiquidityStrategyParameters` builds. Convert each `binId` to a number before you pass those amounts.
 
 ### Removing Liquidity
 
@@ -492,6 +533,8 @@ Rebalance helpers simulate a desired position update off-chain, then build a `re
 | `simulateRebalancePosition(positionAddress, positionData, shouldClaimFee, shouldClaimReward, deposits, withdraws)` | Low-level simulation for custom rebalance parameters. |
 | `rebalancePosition(rebalancePositionResponse, maxActiveBinSlippage, rentPayer?, slippage?)` | Builds initialization instructions for missing bin arrays and the final rebalance instruction group. |
 
+From program release 0.13.1, the rebalance transaction fails with `InvalidMinimumLiquidity` if its deposits or withdrawals leave the position with more than zero but fewer than `MINIMUM_LIQUIDITY` shares in a bin. The simulation does not check this.
+
 Returned simulation data includes:
 
 - `rebalancePosition`
@@ -517,7 +560,7 @@ Seed liquidity helpers are for launch/operator workflows and return instruction 
 | Method | Return | Description |
 | --- | --- | --- |
 | `seedLiquidity(owner, seedAmount, curvature, minPrice, maxPrice, base, payer, feeOwner, operator, lockReleasePoint, shouldSeedPositionOwner?, throwOnBinBelowMinimumLiquidity?)` | `Promise&lt;SeedLiquidityResponse&gt;` | Creates grouped instructions for owner proof, bin array/position initialization, and one-sided precise deposits across a price range. From `1.9.16`, bins whose deposit would be below `MINIMUM_LIQUIDITY` are left out, and their amount is deposited into the last bin. Pass `throwOnBinBelowMinimumLiquidity` as `true` to throw for such a bin instead. The function throws if the amount left for the last bin is itself below `MINIMUM_LIQUIDITY`. |
-| `seedLiquiditySingleBin(payer, base, seedAmount, price, roundingUp, positionOwner, feeOwner, operator, lockReleasePoint, shouldSeedPositionOwner?)` | `Promise&lt;SeedLiquiditySingleBinResponse&gt;` | Seeds token X into one bin and initializes bin array/position if needed. |
+| `seedLiquiditySingleBin(payer, base, seedAmount, price, roundingUp, positionOwner, feeOwner, operator, lockReleasePoint, shouldSeedPositionOwner?)` | `Promise&lt;SeedLiquiditySingleBinResponse&gt;` | Seeds token X into one bin and initializes bin array/position if needed. From program release 0.13.1, the transaction fails with `InvalidMinimumLiquidity` if `seedAmount` gives the position fewer than `MINIMUM_LIQUIDITY` shares in the bin. The function does not check this. |
 
 `SeedLiquidityResponse` groups instructions for parallel/sequential execution:
 
@@ -623,6 +666,7 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 tra
 | `calculateBidAskDistribution` | Builds bid/ask weight distribution. |
 | `calculateNormalDistribution` | Builds curve/normal distribution. |
 | `toAmountsBothSideByStrategy` | Converts strategy into token amounts per bin. |
+| `findBinsBelowMinimumLiquidity` | Returns the bins of a deposit that program release 0.13.1 rejects with `InvalidMinimumLiquidity`. Added in `1.9.17`. See [Checking Minimum Liquidity](#checking-minimum-liquidity). |
 | `autoFillYByStrategy`, `autoFillXByStrategy` | Calculates missing side amount for strategy deposits. |
 | `toStrategyParameters` | Converts SDK strategy enum into program strategy parameters. |
 | `toWeightDistribution` | Converts bps distributions into program weights. |
