@@ -13,12 +13,12 @@ llmsDescription: "Explains the Alpha Vault account model for the public Meteora 
 
 | Address | How it is chosen | Use |
 | --- | --- | --- |
-| `Vault` | PDA from `vault`, `base`, and pool | Main state for one Alpha Vault. The `base` seed is either a direct base signer or a reusable config account. |
+| `Vault` | PDA from `vault`, `base`, and pool | Main state for one Alpha Vault. The `base` seed is a direct base signer or, for vaults created from a config before release 0.4.2, the config account. |
 | Quote token vault | Associated token account for the `Vault` PDA and quote mint | Holds user quote deposits until fills, withdrawals, or remaining-quote refunds. |
 | Base token vault | Associated token account for the `Vault` PDA and base mint | Holds tokens bought from the connected launch pool for vesting claims. |
 | `Escrow` | PDA from `escrow`, `Vault`, and owner | User state for deposits, claims, refunds, caps, and close eligibility. |
-| `ProrataVaultConfig` | PDA from `prorata_config` and config index | Admin-created reusable Pro Rata timing and cap template. |
-| `FcfsVaultConfig` | PDA from `fcfs_config` and config index | Admin-created reusable FCFS timing and cap template. |
+| `ProrataVaultConfig` | PDA from `prorata_config` and config index | Admin-created reusable Pro Rata timing and cap template. Deprecated from release 0.4.2. |
+| `FcfsVaultConfig` | PDA from `fcfs_config` and config index | Admin-created reusable FCFS timing and cap template. Deprecated from release 0.4.2. |
 | `MerkleRootConfig` | PDA from `merkle_root`, `Vault`, and version | Merkle root for permissioned Merkle-proof escrow creation. |
 | `MerkleProofMetadata` | PDA from `merkle_proof_metadata` and `Vault` | Optional proof URL used by clients to fetch wallet cap proofs. |
 | `CrankFeeWhitelist` | PDA from `crank_fee_whitelist` and cranker | Lets a cranker fill a vault without paying the crank fee. |
@@ -34,7 +34,7 @@ llmsDescription: "Explains the Alpha Vault account model for the public Meteora 
 | `deriveMerkleProofMetadata(alphaVault, programId)` | `["merkle_proof_metadata", alphaVault]` | Optional proof URL metadata account. |
 | `deriveCrankFeeWhitelist(cranker, programId)` | `["crank_fee_whitelist", cranker]` | Crank fee whitelist account. |
 | Direct Pro Rata or FCFS vault | `["vault", base signer, pool]` | Used by direct customizable vault initialization. |
-| Config-based vault | `["vault", config, pool]` | Used by `initialize_vault_with_prorata_config` and `initialize_vault_with_fcfs_config`. |
+| Config-based vault | `["vault", config, pool]` | Used by `initialize_vault_with_prorata_config` and `initialize_vault_with_fcfs_config`, which are deprecated from release 0.4.2. |
 
 ## Constants
 
@@ -44,12 +44,12 @@ llmsDescription: "Explains the Alpha Vault account model for the public Meteora 
 | `PROGRAM_ID.devnet` | `vaU6kP7iNEGkbmPkLmZfGwiGxd4Mob24QQCie5R9kd2` | Devnet Alpha Vault program ID. |
 | `PROGRAM_ID.localhost` | `SNPmGgnywBvvrAKMLundzG6StojyHTHDLu7T4sdhP4k` | Localnet program ID with the `localnet` feature. |
 | `ALPHA_VAULT_TREASURY_ID` | `BJQbRiRWhJCyTYZcAuAL3ngDCx3AyFQGKDq8zhiZAKUw` | Treasury for escrow fees and crank fees. |
-| `SLOT_BUFFER` | `3000` slots | Minimum slot-based deposit duration on non-localnet builds. |
+| `SLOT_BUFFER` | `6000` slots from release 0.4.2, `3000` slots before | Minimum slot-based deposit duration on non-localnet builds. |
 | `TIME_BUFFER` | `1200` seconds | Minimum timestamp-based deposit duration on non-localnet builds. |
 | `MAX_ESCROW_FEE_IN_LAMPORT` | `10_000_000` lamports | Maximum permissionless escrow creation fee. |
 | `CRANK_FEE` | `100_000` lamports | Fee paid by non-whitelisted crankers during fill instructions. |
-| Max lock duration | One year | Enforced separately for slot and timestamp activation on non-localnet builds. |
-| Max vesting duration | One year | Enforced separately for slot and timestamp activation on non-localnet builds. |
+| Max lock duration | One year, or `157680000` slots from release 0.4.2 | Enforced separately for slot and timestamp activation on non-localnet builds. |
+| Max vesting duration | One year, or `157680000` slots from release 0.4.2 | Enforced separately for slot and timestamp activation on non-localnet builds. |
 
 ## Enums
 
@@ -60,7 +60,7 @@ llmsDescription: "Explains the Alpha Vault account model for the public Meteora 
 | `WhitelistMode` | `0` permissionless, `1` permission with Merkle proof, `2` permission with authority. |
 | `ActivationType` | `0` slot, `1` timestamp. The vault inherits the activation type from the connected pool. |
 | `VaultState` | `PREPARING`, `DEPOSITING`, `PURCHASING`, `LOCKING`, `VESTING`, `ENDED` in the TypeScript SDK. |
-| `AccountsType` | DLMM remaining-account slices for transfer-hook X, transfer-hook Y, and transfer-hook reward accounts. |
+| `AccountsType` | DLMM remaining-account slices for transfer-hook X, transfer-hook Y, and transfer-hook reward accounts. From release 0.4.2, the IDL also has the multi-reward and referral slices of DLMM. |
 
 ## Vault
 
@@ -114,6 +114,10 @@ An `Escrow` belongs to one owner and one vault.
 
 Reusable config accounts are admin-created templates. Config-based vault initialization multiplies quote-denominated caps by the quote mint decimals and derives absolute vesting points from the connected pool activation point.
 
+<Warning>
+  From release 0.4.2, configs are deprecated. `create_prorata_config`, `create_fcfs_config`, `initialize_vault_with_prorata_config` and `initialize_vault_with_fcfs_config` always fail with `Deprecated`. Vaults already created from a config keep working.
+</Warning>
+
 | Account | Fields | Use |
 | --- | --- | --- |
 | `ProrataVaultConfig` | `max_buying_cap`, `start_vesting_duration`, `end_vesting_duration`, `escrow_fee`, `activation_type` | Reusable Pro Rata config. |
@@ -136,6 +140,18 @@ Reusable config accounts are admin-created templates. Config-based vault initial
 | Lock window | After buy window and before `start_vesting_point` | Users cannot claim yet, but can withdraw remaining quote after the buying window. |
 | Vesting window | `start_vesting_point` through `end_vesting_point` | Bought base tokens vest linearly and can be claimed. |
 
+### Slot-Based Windows
+
+The buy window and the deposit close follow the connected pool. From release 0.4.2, the program assumes 200ms slots for DLMM and DAMM v2 pools, so their slot windows are twice as long as before.
+
+| Pool | Buy window opens | Deposits close |
+| --- | --- | --- |
+| DAMM v2 | 18,000 slots before the activation point. 9,000 slots before release 0.4.2. | 1,500 slots before the buy window opens. 750 slots before release 0.4.2. |
+| DLMM | The pool's `pre_activation_duration` before the activation point. | 1,500 slots before the buy window opens. 750 slots before release 0.4.2. |
+| DAMM v1 | 9,000 slots before the activation point. | 750 slots before the buy window opens. |
+
+For timestamp activation, the buy window of DAMM v1 and DAMM v2 pools opens 3,600 seconds before the activation point, and deposits close 300 seconds before the buy window opens on every pool type.
+
 ## Token 2022 Support
 
 Alpha Vault uses checked transfers through the token program associated with the connected pool and mint.
@@ -144,6 +160,6 @@ Alpha Vault uses checked transfers through the token program associated with the
 | --- | --- |
 | Transfer Fee | Supported. Deposits calculate transfer-fee excluded amounts; withdrawals and claims emit excluded output amounts. |
 | Transfer Memo | Supported for outgoing vault-to-user transfers when the destination Token 2022 account requires incoming memos. Pass the memo program as the first remaining account. |
-| DLMM transfer hooks | Supported through `fill_dlmm` `RemainingAccountsInfo` and remaining accounts. |
+| Transfer Hook | Supported on DLMM vaults. `fill_dlmm` takes the hook accounts through `RemainingAccountsInfo` and remaining accounts. From release 0.4.2, `claim_token`, `withdraw` and `withdraw_remaining_quote` take them as remaining accounts, after the memo program when the destination requires a memo. `deposit` does not pass hook accounts, so a quote token with an active transfer hook cannot be deposited. |
 | SPL Token | Supported. |
 | Dynamic AMM / DAMM v1 Token 2022 | Not used by the program utility; Dynamic AMM pool info resolves SPL Token programs. |

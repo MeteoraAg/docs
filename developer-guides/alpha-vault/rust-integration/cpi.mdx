@@ -16,6 +16,8 @@ alpha-vault = { path = "../alpha-vault/programs/alpha-vault", features = ["cpi"]
 
 Anchor generates a CPI module for the program instructions. Account structs use the same names as the instruction contexts in the Alpha Vault source.
 
+From release 0.4.2, the crate uses Anchor 1.2.2, so your program needs Anchor 1.x. In Anchor 1.x, `CpiContext::new` takes the program ID instead of the program account. The example below is for release 0.4.2.
+
 ```rust
 use alpha_vault::cpi;
 use alpha_vault::cpi::accounts::DepositCtx;
@@ -23,10 +25,10 @@ use alpha_vault::program::AlphaVault;
 use anchor_lang::prelude::*;
 
 pub fn deposit_into_alpha_vault<'info>(
-    ctx: Context<'_, '_, '_, 'info, YourDepositCtx<'info>>,
+    ctx: Context<'info, YourDepositCtx<'info>>,
     max_amount: u64,
 ) -> Result<()> {
-    let cpi_program = ctx.accounts.alpha_vault_program.to_account_info();
+    let cpi_program = ctx.accounts.alpha_vault_program.key();
     let cpi_accounts = DepositCtx {
         vault: ctx.accounts.vault.to_account_info(),
         pool: ctx.accounts.pool.to_account_info(),
@@ -36,6 +38,8 @@ pub fn deposit_into_alpha_vault<'info>(
         token_mint: ctx.accounts.token_mint.to_account_info(),
         token_program: ctx.accounts.token_program.to_account_info(),
         owner: ctx.accounts.owner.to_account_info(),
+        event_authority: ctx.accounts.alpha_vault_event_authority.to_account_info(),
+        program: ctx.accounts.alpha_vault_program.to_account_info(),
     };
 
     cpi::deposit(CpiContext::new(cpi_program, cpi_accounts), max_amount)
@@ -58,7 +62,7 @@ pub fn deposit_into_alpha_vault<'info>(
 | `cpi::withdraw_remaining_quote` | `WithdrawRemainingQuoteCtx` | None | Runs after the buying window and marks the escrow refunded. |
 | `cpi::claim_token` | `ClaimTokenCtx` | None | Runs after `start_vesting_point`. |
 | `cpi::close_escrow` | `CloseEscrowCtx` | None | Requires the escrow to be closable. |
-| `cpi::fill_dlmm` | `FillDlmmCtx` | `max_amount`, `remaining_accounts_info` | Requires DLMM bin array and transfer-hook remaining accounts when applicable. |
+| `cpi::fill_dlmm` | `FillDlmmCtx` | `max_amount`, `remaining_accounts_info` | Requires DLMM bin array and transfer-hook remaining accounts when applicable. From release 0.4.2, `bin_array_bitmap_extension` must be writable when the pool has one. |
 | `cpi::fill_dynamic_amm` | `FillDynamicAmmCtx` | `max_amount` | Calls Dynamic AMM / DAMM v1. |
 | `cpi::fill_damm_v2` | `FillDammV2Ctx` | `max_amount` | Calls DAMM v2. |
 
@@ -79,6 +83,7 @@ pub fn deposit_into_alpha_vault<'info>(
 | Situation | Remaining accounts |
 | --- | --- |
 | Destination account requires Token 2022 memo transfer | Pass the memo program first for `withdraw`, `withdraw_remaining_quote`, or `claim_token`. |
+| Withdrawal, refund or claim of a mint with an active Token 2022 transfer hook | From release 0.4.2, pass the transfer hook accounts to `withdraw`, `withdraw_remaining_quote`, or `claim_token`, after the memo program when it is needed. |
 | DLMM fill with Token 2022 transfer hooks | Pass the transfer-hook accounts described by `RemainingAccountsInfo`, followed by writable bin array accounts. |
 | Dynamic AMM fill | No Alpha Vault-specific remaining accounts are read by the handler. |
 | DAMM v2 fill | No Alpha Vault-specific remaining accounts are read by the handler. |
@@ -105,7 +110,7 @@ pub fn deposit_into_alpha_vault<'info>(
 | Treat Merkle caps as state | For Merkle-proof vaults, verify the proof off-chain before sending CPI and use the same `max_cap` passed to the program. |
 | Plan fee accounts | Permissionless escrow creation and non-whitelisted fills can require the Alpha Vault treasury. Permissioned vaults must not charge escrow fees. |
 | Handle once-only actions | `withdraw_remaining_quote` marks the escrow refunded. Escrow close also depends on claims, refunds, and overflow withdrawals being complete. |
-| Simulate Token 2022 paths | Transfer-fee mints change credited amounts, and memo-required destination accounts need the memo program in remaining accounts. DLMM transfer hooks need matching remaining-account slices. |
+| Simulate Token 2022 paths | Transfer-fee mints change credited amounts, and memo-required destination accounts need the memo program in remaining accounts. DLMM transfer hooks need matching remaining-account slices, and from release 0.4.2, claims and withdrawals of a transfer hook mint need the hook accounts. |
 | Test every mode you support | Pro Rata and FCFS differ in deposits, withdrawals, caps, overflow behavior, and swappable amounts. Permissionless, Merkle, and authority access also differ. |
 
 ## Testing
@@ -114,8 +119,9 @@ Use the local Alpha Vault test suite as a reference for account metas and edge c
 
 ```bash
 cd alpha-vault
-anchor build
-anchor test
+npm install
+npm run build
+npm test
 ```
 
 Add CPI caller tests that cover at least one successful path and one expected failure path for each vault mode, whitelist mode, and pool type your integration supports.
