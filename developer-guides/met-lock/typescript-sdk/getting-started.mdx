@@ -2,10 +2,10 @@
 title: "Get Started With the Met Lock TypeScript SDK"
 sidebarTitle: "Getting Started"
 description: "Lock tokens, watch them unlock and claim them in one script that finishes in a minute."
-llmsDescription: "Getting started with @meteora-ag/met-lock-sdk 1.0.1 on @solana/web3.js 1: installation and dependency versions, creating LockClient, a complete script that locks 100 tokens with a 30 second cliff and ten second periods, waits, claims what has unlocked and reads the lock, who signs and pays for each transaction, and where to go next."
+llmsDescription: "Getting started with @meteora-ag/met-lock-sdk 2.0.0 on @solana/kit: installation and dependency versions, creating LockClient with a send helper, a complete script that locks 100 tokens with a 30 second cliff and ten second periods, waits, claims what has unlocked and reads the lock, who signs and pays for each transaction, and where to go next."
 ---
 
-Build a working lock: create it, wait for the first unlocks, claim them and read what is left. The SDK builds unsigned transactions, and your code signs and sends them.
+Build a working lock: create it, wait for the first unlocks, claim them and read what is left. The SDK builds instructions, and your code puts them in a transaction, signs and sends it.
 
 ## Install
 
@@ -14,109 +14,140 @@ Install [`@meteora-ag/met-lock-sdk`](https://www.npmjs.com/package/@meteora-ag/m
 <Tabs>
   <Tab title="npm">
     ```bash
-    npm install @meteora-ag/met-lock-sdk @solana/web3.js@1 @solana/spl-token@0.4 bn.js
+    npm install @meteora-ag/met-lock-sdk @solana/kit
     ```
   </Tab>
   <Tab title="pnpm">
     ```bash
-    pnpm add @meteora-ag/met-lock-sdk @solana/web3.js@1 @solana/spl-token@0.4 bn.js
+    pnpm add @meteora-ag/met-lock-sdk @solana/kit
     ```
   </Tab>
   <Tab title="yarn">
     ```bash
-    yarn add @meteora-ag/met-lock-sdk @solana/web3.js@1 @solana/spl-token@0.4 bn.js
+    yarn add @meteora-ag/met-lock-sdk @solana/kit
     ```
   </Tab>
 </Tabs>
 
-The SDK uses `@solana/web3.js` 1.x types. SDK `1.0.1` depends on:
+The SDK is built on `@solana/kit`, a peer dependency. SDK `2.0.0` depends on:
 
 | Package | Version |
 | --- | --- |
-| `@coral-xyz/anchor` | `^0.31.0` |
-| `@solana/spl-token` | `^0.4.13` |
-| `@solana/web3.js` | `^1.98.0` |
-| `bn.js` | `^5.2.1` |
-| `decimal.js` | `^10.5.0` |
+| `@solana/kit` (peer) | `^8.6.0` |
+| `@solana-program/system` | `^0.16.0` |
+| `@solana-program/token-2022` | `^0.20.2` |
 
 ## Connect
 
-The client takes a connection and a commitment level.
+The client takes a Kit RPC, and reads use its default commitment. The `send` helper puts instructions in a transaction, signs with the fee payer and every signer the instructions carry, and sends it.
 
 ```typescript
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import {
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
 import { LockClient } from "@meteora-ag/met-lock-sdk";
 
-const connection = new Connection("https://api.devnet.solana.com", "confirmed");
-const client = new LockClient(connection, "confirmed");
+const rpc = createSolanaRpc("https://api.devnet.solana.com");
+const rpcSubscriptions = createSolanaRpcSubscriptions(
+  "wss://api.devnet.solana.com",
+);
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+const client = new LockClient(rpc);
+
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
 ```
 
-The program ID is the same on mainnet and devnet and is exported as `LOCK_PROGRAM_ID`.
+The program ID is the same on mainnet and devnet and is exported as `LOCKER_PROGRAM_ADDRESS`.
 
 ## Create a Lock
 
 You need a `creator` with SOL and tokens, and a `recipient` with a little SOL for claims. This locks 100 tokens: 10 unlock after 30 seconds, then 10 more every 10 seconds.
 
 ```typescript
-import { sendAndConfirmTransaction } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import BN from "bn.js";
+import {
+  address,
+  createKeyPairSignerFromBytes,
+  generateKeyPairSigner,
+} from "@solana/kit";
 import {
   CancelMode,
   deriveEscrow,
   UpdateRecipientMode,
 } from "@meteora-ag/met-lock-sdk";
 
-const loadKeypair = (name: string) =>
-  Keypair.fromSecretKey(Uint8Array.from(JSON.parse(process.env[name]!)));
+const loadSigner = (name: string) =>
+  createKeyPairSignerFromBytes(
+    new Uint8Array(JSON.parse(process.env[name]!)),
+  );
 
-const creator = loadKeypair("CREATOR_KEY"); // as a JSON byte array
-const recipient = loadKeypair("RECIPIENT_KEY");
-const tokenMint = new PublicKey("TOKEN_MINT"); // SPL Token mint with 6 decimals
+const creator = await loadSigner("CREATOR_KEY"); // as a JSON byte array
+const recipient = await loadSigner("RECIPIENT_KEY");
+const tokenMint = address("TOKEN_MINT"); // SPL Token mint with 6 decimals
 
-const base = Keypair.generate();
-const escrow = deriveEscrow(base.publicKey); // the address of the lock
+const base = await generateKeyPairSigner();
+const escrow = await deriveEscrow(base.address); // the address of the lock
 const now = Math.floor(Date.now() / 1000);
 
-const createTx = await client.createVestingEscrowV2({
-  base: base.publicKey,
-  sender: creator.publicKey,
-  isSenderMultiSig: false,
-  payer: creator.publicKey,
-  recipient: recipient.publicKey,
+const { instructions } = await client.createVestingEscrowV2({
+  base,
+  sender: creator,
+  recipient: recipient.address,
   tokenMint,
-  tokenProgram: TOKEN_PROGRAM_ID,
-  vestingStartTime: new BN(now),
-  cliffTime: new BN(now + 30),
-  cliffUnlockAmount: new BN(10_000_000), // 10 tokens
-  frequency: new BN(10),
-  amountPerPeriod: new BN(10_000_000),
-  numberOfPeriod: new BN(9),
+  vestingStartTime: now,
+  cliffTime: now + 30,
+  cliffUnlockAmount: 10_000_000n, // 10 tokens
+  frequency: 10,
+  amountPerPeriod: 10_000_000n,
+  numberOfPeriod: 9,
   updateRecipientMode: UpdateRecipientMode.NONE,
   cancelMode: CancelMode.NONE,
 });
 
-await sendAndConfirmTransaction(connection, createTx, [creator, base]);
-console.log("Lock:", escrow.toBase58());
+await send(instructions, creator);
+console.log("Lock:", escrow);
 ```
 
 The full 100 tokens leave the creator's token account now. The new `base` keypair signs only this once and gives the lock its address.
 
 ## Claim
 
-Wait until some tokens have unlocked, then claim. The recipient signs, and `payer` covers the rent of the recipient's token account when it does not exist yet.
+Wait until some tokens have unlocked, then claim. The recipient signs, and `payer`, which defaults to the recipient, covers the rent of the recipient's token account when it does not exist yet.
 
 ```typescript
 await new Promise((resolve) => setTimeout(resolve, 45_000));
 
-const claimTx = await client.claimV2({
+const claim = await client.claimV2({
   escrow,
-  recipient: recipient.publicKey,
-  payer: recipient.publicKey,
-  maxAmount: new BN(100_000_000), // at most 100 tokens
+  recipient,
+  maxAmount: 100_000_000n, // at most 100 tokens
 });
 
-await sendAndConfirmTransaction(connection, claimTx, [recipient]);
+await send(claim.instructions, recipient);
 ```
 
 `maxAmount` is a limit. The recipient receives what has unlocked so far, which is about 20 tokens after 45 seconds.
@@ -126,8 +157,8 @@ await sendAndConfirmTransaction(connection, claimTx, [recipient]);
 ```typescript
 const lock = await client.getEscrow(escrow);
 
-console.log(lock.totalClaimedAmount.toString()); // 20000000
-console.log(lock.recipient.toBase58(), lock.cancelMode); // recipient, 0
+console.log(lock.totalClaimedAmount); // 20000000n
+console.log(lock.recipient, lock.cancelMode); // recipient, 0
 ```
 
 `getEscrow` throws if the account does not exist, for example after the lock was closed.
@@ -137,7 +168,6 @@ console.log(lock.recipient.toBase58(), lock.cancelMode); // recipient, 0
 - Pass times in seconds. `Date.now()` returns milliseconds.
 - Pass amounts in base units. 1 token with 6 decimals is `1_000_000`.
 - Decide both permission modes. They cannot be changed, and [Permissions and Lifecycle](/helper-products/met-lock/permissions-and-lifecycle) shows what each one allows.
-- Import `TOKEN_2022_PROGRAM_ID` from the same `@solana/spl-token` version the SDK uses for Token 2022 mints. The SDK compares it by reference to find transfer hook accounts.
 
 ## Next Steps
 
