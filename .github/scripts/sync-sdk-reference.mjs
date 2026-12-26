@@ -139,7 +139,7 @@ The functions of [\`${sdk.pkg}\`](https://www.npmjs.com/package/${sdk.pkg}) \`${
 `;
 
     const index = front({
-      title: `${sdk.name} TS SDK Reference`,
+      title: `${sdk.name} TypeScript SDK Reference`,
       sidebarTitle: "Reference",
       description: `Look up the ${sdk.pkg} functions with their parameters, return type and an example.`,
       llmsDescription: `Function reference for ${sdk.pkg} ${version}, the ${sdk.name} TypeScript SDK. Sections: ${list(names)}.`,

@@ -1,0 +1,301 @@
+---
+title: "Build a DLMM Rebalancing Bot"
+sidebarTitle: "Rebalancing Bot"
+description: "A TypeScript bot that opens a SOL/USDC position and moves its range when the price drifts to the edge."
+llmsDescription: "End-to-end guide to a DLMM rebalancing bot built with @meteora-ag/dlmm 2 and @solana/kit 8. Covers DLMM.create, getPositionsByUserAndLbPair, initializePositionAndAddLiquidityByStrategy, range detection from the active bin, simulateRebalancePositionWithBalancedStrategy and rebalancePosition, a minimum time between rebalances, and how to choose range width and check interval."
+---
+
+You will build a bot that looks after one liquidity position in the SOL/USDC pool. It opens the position around the current price, checks the pool every 30 seconds and moves the range when the price gets close to an edge. The position is never closed, so you keep the same position account from start to finish.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  A["Check the pool"] --> B{"Position in this pool?"}
+  B -->|No| C["Open around the active bin"]
+  B -->|Yes| D{"Active bin near the edge?"}
+  D -->|No| E["Wait for the next check"]
+  D -->|Yes| F["Rebalance in place"]
+  C --> E
+  F --> E
+  E --> A
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class F accent
+  class C violet
+```
+
+## Before You Start
+
+You need:
+
+- Node.js 20.18 or later.
+- An RPC endpoint with HTTP and WebSocket URLs. The bot uses `getProgramAccounts` to find your position, so pick a provider that allows it.
+- A new wallet used only by this bot. With the settings below it deposits 0.1 SOL and 15 USDC. Keep at least 0.1 SOL more for rent and transaction fees.
+
+<Warning>
+  The bot sends real transactions with the funds in this wallet. Start with small amounts.
+</Warning>
+
+Create a project and install the packages:
+
+```bash
+mkdir dlmm-bot && cd dlmm-bot
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/dlmm@2 @solana/kit@8
+npm install -D tsx typescript @types/node
+```
+
+Add your endpoints and wallet to a `.env` file. `PRIVATE_KEY` is the secret key as a JSON array of 64 bytes, the format of a Solana CLI keypair file. Never commit this file.
+
+```bash .env
+RPC_URL=https://your-rpc-endpoint
+RPC_WS_URL=wss://your-rpc-endpoint
+PRIVATE_KEY=[12,34,...]
+```
+
+## Set Up the Bot
+
+The settings at the top decide how the bot behaves. A DLMM pool splits prices into bins. In this pool each bin is 0.1% wide, so 10 bins on each side of the price is a range of about 1% up and 1% down. [Range width and check interval](#choose-the-range-and-interval) explains how to change them.
+
+```typescript bot.ts
+import DLMM, { StrategyType } from "@meteora-ag/dlmm";
+import {
+  address,
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  generateKeyPairSigner,
+  getSignatureFromTransaction,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
+
+const POOL = address("BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y"); // SOL/USDC, bin step 10
+const DEPOSIT_SOL = 100_000_000n; // 0.1 SOL
+const DEPOSIT_USDC = 15_000_000n; // 15 USDC
+const BINS_PER_SIDE = 10;
+const EDGE_BINS = 3;
+const CHECK_EVERY_MS = 30_000;
+const MIN_MS_BETWEEN_REBALANCES = 15 * 60_000;
+
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const sendAndConfirm = sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions });
+const user = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(process.env.PRIVATE_KEY!)),
+);
+const pool = await DLMM.create(rpc, POOL, { cluster: "mainnet-beta" });
+
+async function send(instructions: Instruction[]) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(user, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => setTransactionMessageComputeUnitLimit(600_000, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+  return getSignatureFromTransaction(transaction);
+}
+
+async function printPosition(positionAddress: Address) {
+  const { positionData } = await pool.getPosition(positionAddress);
+  console.log(
+    `  bins ${positionData.lowerBinId} to ${positionData.upperBinId}, ` +
+      `${Number(positionData.totalXAmount) / 1e9} SOL, ` +
+      `${Number(positionData.totalYAmount) / 1e6} USDC`,
+  );
+}
+```
+
+## Open the Position
+
+When the wallet has no position in the pool, the bot creates one around the active bin, the bin that holds the current price. `StrategyType.Spot` spreads your tokens evenly across the range. See [DLMM Strategies and Use Cases](/core-products/dlmm/strategies-and-use-cases) for the other shapes.
+
+```typescript bot.ts
+async function openPosition(activeBinId: number) {
+  const position = await generateKeyPairSigner();
+  const { instructions } = await pool.initializePositionAndAddLiquidityByStrategy({
+    positionPubKey: position,
+    user,
+    totalXAmount: DEPOSIT_SOL,
+    totalYAmount: DEPOSIT_USDC,
+    strategy: {
+      minBinId: activeBinId - BINS_PER_SIDE,
+      maxBinId: activeBinId + BINS_PER_SIDE,
+      strategyType: StrategyType.Spot,
+    },
+    slippage: 0.5,
+  });
+
+  console.log(`opened ${position.address}: ${await send(instructions)}`);
+  await printPosition(position.address);
+}
+```
+
+`slippage` is a percentage. It limits how far the price can move before your transaction lands.
+
+## Move the Range
+
+The SDK rebalances a position in place. One instruction withdraws the liquidity, claims the swap fees and rewards, moves the range so the active bin is in the middle and deposits again.
+
+First you simulate the change, then you build the instructions from the result. A new range can reach bins that no one has used yet. Their accounts, called bin arrays, are created first.
+
+```typescript bot.ts
+async function rebalance(positionAddress: Address) {
+  const position = await pool.getPosition(positionAddress);
+  const simulation = await pool.simulateRebalancePositionWithBalancedStrategy(
+    positionAddress,
+    position.positionData,
+    StrategyType.Spot,
+    0n, // extra SOL to add from your wallet
+    0n, // extra USDC to add from your wallet
+    0, // share of the SOL to take out, in basis points
+    0, // share of the USDC to take out, in basis points
+  );
+  const { initBinArrayInstructions, rebalancePositionInstruction } =
+    await pool.rebalancePosition(simulation, 3, user, user, 1);
+
+  for (const instruction of initBinArrayInstructions) {
+    await send([instruction]);
+  }
+  console.log(`rebalanced: ${await send(rebalancePositionInstruction)}`);
+  await printPosition(positionAddress);
+}
+```
+
+The `3` lets the active bin move up to 3 bins between your simulation and the transaction. The `1` is a 1% limit on the token amounts. If the market moves more than that, the transaction fails, your position stays as it was and the bot tries again on the next check.
+
+## Watch the Price
+
+Each check reads the active bin and compares it with the range. `EDGE_BINS` makes the bot act a little before the price leaves.
+
+The safety limit is `MIN_MS_BETWEEN_REBALANCES`. When the price swings back and forth, the bot waits at least 15 minutes between two moves, which limits what it can spend on fees.
+
+```typescript bot.ts
+let lastRebalance = 0;
+
+async function check() {
+  await pool.refetchStates();
+  const { activeBin, userPositions } = await pool.getPositionsByUserAndLbPair(user.address);
+  const price = Number(pool.fromPricePerLamport(Number(activeBin.price))).toFixed(2);
+
+  if (userPositions.length === 0) {
+    await openPosition(activeBin.binId);
+    return;
+  }
+
+  const { publicKey, positionData } = userPositions[0];
+  const { lowerBinId, upperBinId } = positionData;
+  const nearEdge =
+    activeBin.binId < lowerBinId + EDGE_BINS || activeBin.binId > upperBinId - EDGE_BINS;
+  console.log(`${price} USDC, active bin ${activeBin.binId}, range ${lowerBinId} to ${upperBinId}`);
+
+  if (!nearEdge) return;
+  if (Date.now() - lastRebalance < MIN_MS_BETWEEN_REBALANCES) {
+    console.log("near the edge, waiting before the next rebalance");
+    return;
+  }
+  await rebalance(publicKey);
+  lastRebalance = Date.now();
+}
+
+while (true) {
+  try {
+    await check();
+  } catch (error) {
+    console.error("check failed, retrying:", error);
+  }
+  await new Promise((resolve) => setTimeout(resolve, CHECK_EVERY_MS));
+}
+```
+
+## Run It
+
+Save the code blocks above, in order, as `bot.ts`, then start the bot:
+
+```bash
+npx tsx --env-file=.env bot.ts
+```
+
+The output below is from a run on a local copy of mainnet, where large test swaps moved the price. Signatures are shortened.
+
+```text
+opened 4erYTBuXg8hEye9X5y9hcBZ91dk9enx5gSViqENnUrqo: 2BUAsBSN...
+  bins -2823 to -2803, 0.122655164 SOL, 13.636839 USDC
+60.11 USDC, active bin -2813, range -2823 to -2803
+61.08 USDC, active bin -2797, range -2823 to -2803
+rebalanced: 2zwgsn8t...
+  bins -2807 to -2787, 0.017457593 SOL, 19.982557 USDC
+60.35 USDC, active bin -2809, range -2807 to -2787
+near the edge, waiting before the next rebalance
+```
+
+The price rose past the top of the range and the bot moved it from bins -2823 to -2803 up to -2807 to -2787. Then the price fell back below the new range within 15 minutes, so the bot waited.
+
+Stop the bot with `Ctrl+C`. Your position stays open and keeps earning while the price is in its range. When you start the bot again, it finds the position and carries on.
+
+## What a Rebalance Does to Your Tokens
+
+- **Fees** are claimed and deposited back with the rest, so they compound inside the position.
+- **Tokens** are not swapped. When the price leaves through the top, your position holds only USDC. The new range is centered on the price, but the USDC goes only into the bins at and below it. A little of it can show up as SOL, because a deposit into the active bin takes that bin's mix. When the price leaves through the bottom, you hold only SOL and it goes into the bins at and above the price.
+- **The other side** stays empty until the price trades back into your liquidity or you add the missing token. To add it, pass amounts as the top-up arguments of `simulateRebalancePositionWithBalancedStrategy`.
+- **The position account** stays the same. A rebalance can leave a few units of rounding dust in your wallet.
+
+<Info>
+  A rebalance after a price move can lock in impermanent loss. You sold SOL on the way up, or bought it on the way down, and the new range starts from that mix. If the price returns, you trade back from a different range than the one you left. Fees have to make up the difference.
+</Info>
+
+## Choose the Range and Interval
+
+| Setting | Lower value | Higher value |
+| --- | --- | --- |
+| `BINS_PER_SIDE` | More fees per dollar while in range, more rebalances | Fewer rebalances, fewer fees per dollar |
+| `EDGE_BINS` | Waits longer before moving | Moves earlier and more often |
+| `CHECK_EVERY_MS` | Reacts sooner, more RPC requests | Misses short moves, fewer RPC requests |
+| `MIN_MS_BETWEEN_REBALANCES` | Follows the price closely | Caps fees and churn in a choppy market |
+
+Every rebalance costs a transaction fee, plus any priority fee you add. A range that reaches a new bin array also pays rent to create it, and that rent is not returned to you. Start wide, watch how often the bot moves and narrow the range only if the fees you earn pay for the extra moves.
+
+One position created this way holds up to 70 bins, so keep `BINS_PER_SIDE` at 34 or less.
+
+You may not need a bot. A [dynamic position](/core-products/dlmm/dynamic-positions) can grow to 1,400 bins, so it stays in range through bigger price moves and earns less per dollar in each bin.
+
+## Before Mainnet
+
+- Set a priority fee on your transaction message so rebalances land when the network is busy.
+- Store `lastRebalance` on disk or in a database. It resets when the process restarts.
+- Add a daily limit on rebalances and an alert when `check failed` repeats.
+- Run the bot under a process manager that restarts it.
+- Keep the key in a secret manager instead of a file.
+- The bot manages the first position it finds. Do not open other positions in this pool with the same wallet.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Strategies and Use Cases" icon="chart-column" iconType="solid" href="/core-products/dlmm/strategies-and-use-cases">
+    Compare Spot, Curve and Bid-Ask before you change the shape.
+  </Card>
+  <Card title="Dynamic Positions" icon="arrows-left-right" iconType="solid" href="/core-products/dlmm/dynamic-positions">
+    Cover a wider range or resize a position.
+  </Card>
+  <Card title="SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/examples">
+    Claim fees, remove liquidity and close the position.
+  </Card>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/reference">
+    Build your own rebalance with custom deposits and withdrawals.
+  </Card>
+</CardGroup>

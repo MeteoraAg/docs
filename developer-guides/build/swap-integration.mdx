@@ -1,0 +1,343 @@
+---
+title: "Add Swaps to Your App"
+sidebarTitle: "Swap Integration"
+description: "A TypeScript script that quotes a token pair on DLMM and DAMM v2 and swaps on the best pool with a slippage limit."
+llmsDescription: "End-to-end swap integration with @meteora-ag/dlmm 2, @meteora-ag/cp-amm-sdk 2 and @solana/kit 8. Finds the three deepest DLMM and DAMM v2 pools for a pair with the Pool Discovery API, quotes both with swapQuote and getQuote2, including Token 2022 transfer fees, then builds, signs and sends the best swap with pool.swap or cpAmm.swap2. Compares single pools and does not split or route across pools."
+---
+
+Give this script two token mints and an amount. It finds the three deepest DLMM pools and the three deepest DAMM v2 pools for the pair, asks each what you would get and swaps on the best one. Without a keypair it stops after the quotes, so you can try it on mainnet right away.
+
+<Info>
+  The script compares single pools. It does not split a swap or route it through several pools.
+</Info>
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  input["Input mint, output mint, amount"] --> find["Pool Discovery API<br/>deepest pools per product"]
+  find --> dlmm["DLMM quotes"]
+  find --> damm["DAMM v2 quotes"]
+  dlmm --> best["Keep the larger output"]
+  damm --> best
+  best --> send["Sign and send<br/>with a minimum output"]:::accent
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+```
+
+## Before You Start
+
+You need Node.js 20.18 or later and a Solana RPC URL. The public mainnet endpoint is enough to try the quotes. To send a swap you also need a keypair file that holds the input token and some SOL for fees and token account rent.
+
+```bash
+mkdir meteora-swap && cd meteora-swap
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/dlmm@2 @meteora-ag/cp-amm-sdk@2 @solana/kit@8 @solana-program/token-2022@0.20
+npm install -D tsx typescript @types/node
+```
+
+Save your settings in `.env`. Leave `KEYPAIR_PATH` out to only quote.
+
+```bash .env
+RPC_URL=https://api.mainnet-beta.solana.com
+RPC_WS_URL=wss://api.mainnet-beta.solana.com
+# KEYPAIR_PATH=/absolute/path/to/keypair.json
+```
+
+The code blocks below make up one file, `swap.ts`. Paste them in order.
+
+## Read the Request
+
+The script takes the input mint, the output mint and the amount from the command line. With no arguments it quotes 0.1 SOL to USDC. It reads both mints once, because the quotes need their decimals and any Token 2022 transfer fee.
+
+```typescript swap.ts
+import { CpAmm, SwapMode, getCurrentPoint, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
+import DLMM from "@meteora-ag/dlmm";
+import { fetchAllMint } from "@solana-program/token-2022";
+import {
+  address,
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  getSignatureFromTransaction,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+import { readFile } from "node:fs/promises";
+
+const [
+  input = "So11111111111111111111111111111111111111112", // SOL
+  output = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // USDC
+  amount = "0.1",
+] = process.argv.slice(2);
+const inputMint = address(input);
+const outputMint = address(output);
+const slippageBps = 50n; // 0.5%
+
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const [inMint, outMint] = await fetchAllMint(rpc, [inputMint, outputMint]);
+const amountIn = BigInt(Math.round(Number(amount) * 10 ** inMint.data.decimals));
+const toUi = (raw: bigint) => Number(raw) / 10 ** outMint.data.decimals;
+```
+
+## Find the Deepest Pools
+
+The [Pool Discovery API](/api-reference/pool-discovery/overview) lists DLMM and DAMM v2 pools in one place, so one function covers both. Depth here means total value locked (TVL). TVL does not say how much of it sits at the current price, so the script takes three pools per product and lets the quotes decide. A pool stores its two tokens in a fixed order, and both orders can exist for the same pair, so the function asks for each.
+
+```typescript swap.ts
+async function deepestPools(type: "dlmm" | "damm_v2"): Promise<Address[]> {
+  const orders = [
+    [inputMint, outputMint],
+    [outputMint, inputMint],
+  ];
+  const found = await Promise.all(
+    orders.map(async ([x, y]) => {
+      const query = new URLSearchParams({
+        category: "all",
+        sort_by: "tvl:desc",
+        page_size: "3",
+        filter_by: `pool_type=${type} && token_x=${x} && token_y=${y} && is_blacklisted=false`,
+      });
+      const response = await fetch(`https://pool-discovery-api.datapi.meteora.ag/pools?${query}`);
+      if (!response.ok) throw new Error(`Pool Discovery API: ${response.status}`);
+      const { data } = (await response.json()) as { data: { pool_address: string; tvl: number }[] };
+      return data;
+    }),
+  );
+  const deepest = found.flat().sort((a, b) => b.tvl - a.tvl).slice(0, 3);
+  return deepest.map((pool) => address(pool.pool_address));
+}
+```
+
+## Quote a DLMM Pool
+
+A DLMM quote walks the price bins in the swap direction, so it needs the bin arrays first. `swapForY` is true when your input is the pool's token X. The quote already takes off the pool fee and any Token 2022 transfer fee, so `outAmount` is what lands in your wallet.
+
+Both quote functions return the same shape: the expected output and a `build` function for the swap instructions.
+
+```typescript swap.ts
+type Quote = {
+  product: string;
+  pool: Address;
+  out: bigint;
+  build: (user: TransactionSigner, minOut: bigint) => Promise<{ instructions: Instruction[] }>;
+};
+
+async function quoteDlmm(address: Address): Promise<Quote> {
+  const pool = await DLMM.create(rpc, address, { cluster: "mainnet-beta" });
+  const swapForY = inputMint === pool.tokenX.publicKey;
+  const binArrays = await pool.getBinArrayForSwap(swapForY, 4);
+  // The last argument adds up to 2 spare bin arrays in case the price moves before you send.
+  const quote = pool.swapQuote(amountIn, swapForY, 0, binArrays, false, 2);
+
+  return {
+    product: "DLMM",
+    pool: address,
+    out: quote.outAmount,
+    build: (user, minOut) =>
+      pool.swap({
+        inToken: inputMint,
+        outToken: outputMint,
+        inAmount: amountIn,
+        minOutAmount: minOut,
+        lbPair: address,
+        user,
+        binArraysPubkey: quote.binArraysPubkey,
+      }),
+  };
+}
+```
+
+## Quote a DAMM v2 Pool
+
+A DAMM v2 quote needs the pool state and the current slot or time, because a pool can charge a different fee over time. Pass both mints to include Token 2022 transfer fees. Quoting with zero slippage makes `minimumAmountOut` the expected output, so both products are compared on the same number.
+
+```typescript swap.ts
+async function quoteDammV2(address: Address): Promise<Quote> {
+  const cpAmm = new CpAmm(rpc);
+  const pool = await cpAmm.fetchPoolState(address);
+  const inputIsA = inputMint === pool.tokenAMint;
+  const { epoch } = await rpc.getEpochInfo().send();
+
+  const quote = cpAmm.getQuote2({
+    inputTokenMint: inputMint,
+    poolState: pool,
+    currentPoint: await getCurrentPoint(rpc, pool.activationType),
+    swapMode: SwapMode.ExactIn,
+    amountIn,
+    slippage: 0,
+    hasReferral: false,
+    tokenADecimal: (inputIsA ? inMint : outMint).data.decimals,
+    tokenBDecimal: (inputIsA ? outMint : inMint).data.decimals,
+    inputTokenInfo: { mint: inMint, currentEpoch: epoch },
+    outputTokenInfo: { mint: outMint, currentEpoch: epoch },
+  });
+
+  const tokenAProgram = getTokenProgram(pool.tokenAFlag);
+  const tokenBProgram = getTokenProgram(pool.tokenBFlag);
+
+  return {
+    product: "DAMM v2",
+    pool: address,
+    out: quote.minimumAmountOut!,
+    build: (user, minOut) =>
+      cpAmm.swap2({
+        payer: user,
+        pool: address,
+        inputTokenMint: inputMint,
+        outputTokenMint: outputMint,
+        tokenAMint: pool.tokenAMint,
+        tokenBMint: pool.tokenBMint,
+        tokenAVault: pool.tokenAVault,
+        tokenBVault: pool.tokenBVault,
+        tokenAProgram,
+        tokenBProgram,
+        referralTokenAccount: null,
+        swapMode: SwapMode.ExactIn,
+        amountIn,
+        minimumAmountOut: minOut,
+      }),
+  };
+}
+```
+
+## Pick the Best Quote
+
+A pair may have pools in only one product. A pool may also be unable to fill your swap, for example when its price is at the edge of its range. In both cases the script says so and carries on with the rest.
+
+```typescript swap.ts
+const products = [
+  { product: "DLMM", type: "dlmm", quote: quoteDlmm },
+  { product: "DAMM v2", type: "damm_v2", quote: quoteDammV2 },
+] as const;
+
+const quotes: Quote[] = [];
+for (const { product, type, quote } of products) {
+  const pools = await deepestPools(type);
+  if (pools.length === 0) console.log(`${product}: no pool for this pair`);
+
+  for (const pool of pools) {
+    try {
+      const result = await quote(pool);
+      quotes.push(result);
+      console.log(`${product}: ${toUi(result.out)} from pool ${pool}`);
+    } catch (error) {
+      console.log(`${product}: cannot quote pool ${pool}: ${(error as Error).message}`);
+    }
+  }
+}
+
+const best = quotes.sort((a, b) => Number(b.out - a.out))[0];
+if (!best) throw new Error("No pool can fill this swap");
+
+const minOut = (best.out * (10_000n - slippageBps)) / 10_000n;
+console.log(`Best: ${best.product} pool ${best.pool}, at least ${toUi(minOut)} after slippage`);
+```
+
+## Sign and Send
+
+`minOut` is your protection. If the price moves and the swap would return less, the transaction fails and you keep your input. The SDKs create missing token accounts and wrap SOL for you, so you pass the wrapped SOL mint and hold plain SOL.
+
+```typescript swap.ts
+if (!process.env.KEYPAIR_PATH) {
+  console.log("Quote only. Set KEYPAIR_PATH to send the swap.");
+} else {
+  const secret = JSON.parse(await readFile(process.env.KEYPAIR_PATH, "utf8"));
+  const user = await createKeyPairSignerFromBytes(new Uint8Array(secret));
+  const { instructions } = await best.build(user, minOut);
+
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(user, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => setTransactionMessageComputeUnitLimit(400_000, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+
+  const sendAndConfirm = sendAndConfirmTransactionFactory({
+    rpc,
+    rpcSubscriptions: createSolanaRpcSubscriptions(process.env.RPC_WS_URL!),
+  });
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+  console.log(`Swapped. Signature: ${getSignatureFromTransaction(transaction)}`);
+}
+```
+
+<Note>
+  When SOL is one side of the swap, the SDKs close your wrapped SOL account afterwards. Any wrapped SOL you already held in it comes back as plain SOL.
+</Note>
+
+## Run It
+
+```bash
+npx tsx --env-file=.env swap.ts
+```
+
+Without a keypair, you see one line per pool and the winner:
+
+```text
+DLMM: 6.002239 from pool 5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6
+DLMM: 5.99887 from pool BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y
+DLMM: 5.977332 from pool BVRbyLjjfSBcoyiYFuxbgKYnWuiFaF9CSXEa5vdSZ9Hh
+DAMM v2: cannot quote pool 8Pm2kZpnxD3hoMmt4bjStX2Pw2Z9abpbHzZxMPqxPmie: Price range is violated
+DAMM v2: 5.981516 from pool CGPxT5d1uf9a8cKVJuZaJAU76t2EfLGbTmRbfvLLZp5j
+DAMM v2: 5.945062 from pool Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio
+Best: DLMM pool 5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6, at least 5.974615 after slippage
+Quote only. Set KEYPAIR_PATH to send the swap.
+```
+
+The first DAMM v2 pool has the most TVL, but its price sits at the bottom of its range, so it cannot buy any more SOL. That is why the script quotes more than one pool.
+
+With `KEYPAIR_PATH` set, the last line is the signature of your swap:
+
+```text
+Swapped. Signature: <SIGNATURE>
+```
+
+To swap another pair or amount, pass the input mint, the output mint and the amount:
+
+```bash
+npx tsx --env-file=.env swap.ts EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v So11111111111111111111111111111111111111112 5
+```
+
+If a pool line ends with `429`, your RPC endpoint is rate limiting you. Wait a few seconds or use another endpoint, because a skipped pool may have been the best one.
+
+## Before Mainnet
+
+- Use your own RPC provider. The public endpoint is rate limited.
+- Rehearse the send on a local mainnet fork such as [Surfpool](https://github.com/txtx/surfpool) before you use real funds.
+- Add a priority fee with `setTransactionMessageComputeUnitPrice` from `@solana/kit`, so your swap lands when the network is busy.
+- Choose the slippage limit per pair. 0.5% can be too tight for a volatile token and too loose for a large stablecoin swap.
+- Show the user the quote and the minimum output, then quote again if they take a while to confirm.
+- Check the mint addresses you accept. Anyone can create a token and a pool with a familiar name.
+- In a browser app, replace the keypair file with the connected wallet's signer.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="DLMM SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/examples">
+    Liquidity, fees and limit orders on the same client.
+  </Card>
+  <Card title="DAMM v2 SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples">
+    Exact output and partial fill swaps, positions and more.
+  </Card>
+  <Card title="Pool Discovery API" icon="magnifying-glass" iconType="solid" href="/api-reference/pool-discovery/overview">
+    Search pools and check tokens before you trade them.
+  </Card>
+  <Card title="Compare DLMM and DAMM v2" icon="scale-balanced" iconType="solid" href="/get-started/choosing-a-product#compare-our-pools">
+    Price model, range, upkeep and fees side by side.
+  </Card>
+</CardGroup>
