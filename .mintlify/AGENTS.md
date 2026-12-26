@@ -34,7 +34,7 @@ Act on a merged pull request only when it is in this table. Ignore every other o
 | Dynamic Bonding Curve (DBC) | Customizable virtual curves for token launches | `@solana/kit` |
 | Alpha Vault | Anti-sniper mechanism for token launches | `@solana/web3.js` |
 | Presale Vault | Fixed Price, FCFS and Pro Rata token sales | `@solana/web3.js` |
-| Met Lock | Token vesting locks, one by one or in batches from a Merkle root | `@solana/web3.js` |
+| Met Lock | Token vesting locks, one by one or in batches from a Merkle root. Jupiter Lock is now Meteora Lock, or Met Lock for short | `@solana/web3.js` |
 | Dynamic Fee Sharing | Splits claimed fees between wallets | `@solana/web3.js` |
 | Zap | Deposits and withdrawals with any token | `@solana/web3.js` |
 

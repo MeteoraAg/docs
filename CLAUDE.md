@@ -29,7 +29,7 @@ Core products documented:
 - **DBC (Dynamic Bonding Curve)**: Customizable virtual curves for token launches
 - **Alpha Vault**: Anti-sniper mechanism for token launches
 - **Presale Vault**: Fixed Price, FCFS and Pro Rata token sales
-- **Met Lock**: Token vesting locks, one by one or in batches from a Merkle root
+- **Met Lock**: Token vesting locks, one by one or in batches from a Merkle root. Jupiter Lock is now Meteora Lock, or Met Lock for short
 - **Dynamic Fee Sharing**: Splits claimed fees between wallets
 - **Zap**: Deposits and withdrawals with any token
 - **Anti-Sniper Suite (A.S.S.)**: Fee scheduler and other anti-bot tools
