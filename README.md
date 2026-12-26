@@ -39,7 +39,7 @@ The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https:
 | `.github/replica` | The build for the app replica styles |
 | `.mintlify/skills` | The skill that agents install from `docs.meteora.ag` |
 | `.mintlify/Assistant.md` | Instructions for the chat assistant on the site |
-| `.mintlify/AGENTS.md`, `.mintlify/automations` | Rules for the Mintlify agent and its automation |
+| `.mintlify/AGENTS.md`, `.mintlify/automations` | Rules and automations for the Mintlify agent |
 | `.vale.ini`, `styles` | House style |
 
 ## Generated Pages
@@ -87,28 +87,38 @@ MDX only finds a component that is declared above the code that uses it, and Min
 
 When the app changes, update the replica and compare it with the live page at desktop and phone width.
 
-## Mintlify Automation
+## Mintlify Automations
 
-`.mintlify/automations/sdk-releases.yaml` drafts the docs for a sync release: an SDK pull request that merges into `main` from a branch that starts with `sync`, such as `sync/release_0.2.6`. It ignores every other pull request, never merges its own and needs an Enterprise plan.
+Each file in `.mintlify/automations` is one automation. It drafts a docs pull request when a pull request merges into `main` of its source repository, and never merges its own. Automations need an Enterprise plan.
 
-To create it, run:
+| Automation | Runs for | Updates |
+| --- | --- | --- |
+| `sdk-releases` | An SDK pull request from a branch that starts with `sync`, such as `sync/release_0.2.6` | Changelogs, SDK guides, examples and program pages |
+| `invent` | A change to the Studio config, the Studio commands or the agent skill | Invent and Agent Skill pages |
+| `audits` | A report that is added, renamed or removed | Audit pages |
+
+To create them, run:
 
 ```bash
 mint login
 mint config set subdomain <your-subdomain>
 mint automations create --file .mintlify/automations/sdk-releases.yaml
+mint automations create --file .mintlify/automations/invent.yaml
+mint automations create --file .mintlify/automations/audits.yaml
 ```
 
-Then open the automation in the Mintlify dashboard. For each repository, expand **Show advanced options** and set **Listening to changes in** to its IDL folder. The automation then starts only when a pull request changes the program IDL. You cannot set this in the file.
+Then open each automation in the Mintlify dashboard. For each repository, expand **Show advanced options** and set **Listening to changes in** to the paths below. The automation then starts only when a pull request changes one of them. You cannot set this in the file.
 
-| Repository | IDL folder |
+| Repository | Paths |
 | --- | --- |
 | `alpha-vault-sdk`, `dlmm-sdk` | `idls` |
 | `damm-v2-sdk`, `dlmm-pro-sdk`, `dynamic-fee-sharing-sdk`, `presale-sdk`, `zap-sdk` | `src/idl` |
 | `dynamic-bonding-curve-sdk` | `packages/dynamic-bonding-curve/src/idl` |
+| `meteora-invent` | `studio/config`, `studio/package.json`, `skills/meteora` |
+| `audits` | `**/*.pdf` |
 
-A change to the file does not change the automation. Delete it with `mint automations delete <id>` and create it again.
+A change to a file does not change its automation. Delete it with `mint automations delete <id>` and create it again.
 
 The Mintlify agent takes its rules from `.mintlify/AGENTS.md`. It does not read `CLAUDE.md`, so change a writing rule in both files.
 
-Give the Mintlify GitHub App access to this repository and the SDK repositories. Do not give it access to a program repository.
+Give the Mintlify GitHub App access to this repository, the SDK repositories, `meteora-invent` and `audits`. Do not give it access to a program repository.

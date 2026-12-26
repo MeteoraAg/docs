@@ -4,16 +4,23 @@ These rules cover Autopilot, automations and every request made in chat, Slack o
 
 ## When to Work
 
-- In an SDK repository, act only on a sync release: a pull request that merged into `main` from a branch whose name starts with `sync`, such as `sync/release_0.2.6`. Ignore every other merged pull request.
-- Open the pull request for a sync release as a draft. It merges once the program release is live on mainnet and the SDK version is on npm.
+Act on a merged pull request only when it is in this table. Ignore every other one. Follow the steps in the file, whether an automation or Autopilot started the work.
+
+| Repository | Act when a pull request merges into `main` and | Steps |
+| --- | --- | --- |
+| The SDK repositories | its branch name starts with `sync`, such as `sync/release_0.2.6` | `.mintlify/automations/sdk-releases.yaml` |
+| `meteora-invent` | it changes `studio/config`, `skills/meteora` or a command in `studio/package.json` | `.mintlify/automations/invent.yaml` |
+| `audits` | it adds, renames or removes a report | `.mintlify/automations/audits.yaml` |
+
+- Open these pull requests as drafts. The one for a sync release merges once the program release is live on mainnet and the SDK version is on npm.
 - Keep the scheduled checks for broken links, typos and 404 redirects. Do no other scheduled work.
-- When a person asks you for a change, do what they ask, even if it is not about a sync release.
+- When a person asks you for a change, do what they ask, even if it is not in the table.
 - If nothing in the docs needs to change, make no edits and open no pull request.
 
 ## What to Change
 
 - Change only what the source change requires. Do not rewrite, shorten or restyle text around it.
-- Take every fact from the SDK repositories, npm or a public API. If you cannot confirm something, leave it out and say so in the pull request.
+- Take every fact from the repositories in the table above, npm or a public API. If you cannot confirm something, leave it out and say so in the pull request.
 - Search for existing information before you add new content. Link to it instead of repeating it.
 - Work on one product per pull request.
 
@@ -62,7 +69,7 @@ Do not edit `snippets/replica` or `app-replica.css` either. They copy the live a
 - Do not describe how an older release behaved, except where an integrator has to handle both releases.
 - Do not say that a program release is live on mainnet unless the source says so. Leave the date for the reviewer.
 - Do not document admin or operator actions in a changelog.
-- You can read the SDK repositories, not the program repositories. Describe every program from its published IDL and SDK only. Never cite program source files, line numbers or commits.
+- You cannot read the program repositories. Describe every program from its published IDL and SDK only. Never cite program source files, line numbers or commits.
 - State a deprecation once per page, as "Deprecated from release X".
 
 ## Voice
