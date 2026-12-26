@@ -1,57 +1,241 @@
 ---
 title: "Alpha Vault Program Events"
 sidebarTitle: "Events"
-description: "Track Alpha Vault event payloads for vault creation, escrow changes, deposits, fills, withdrawals, claims, Merkle metadata, and crank fee whitelists."
-llmsDescription: "Explains Alpha Vault events emitted through Anchor event CPI. Covers ProrataVaultCreated, FcfsVaultCreated, EscrowCreated, MerkleRootConfigCreated, MerkleProofMetadataCreated, vault parameter updates, EscrowDeposit, EscrowWithdraw, EscrowRemainingWithdraw, SwapFill, EscrowClaimToken, EscrowClosed, and crank fee whitelist events with field-level payloads and indexing notes."
+description: "Decode Alpha Vault events from a transaction and see what every field means."
+llmsDescription: "Reference for the 15 events of the Alpha Vault program: delivery through Anchor event CPI in inner instructions, a decode example with @meteora-ag/alpha-vault, a table of events with their emitting instructions, every field of every event with units and meaning, and indexing notes."
 ---
 
-The `alpha-vault` program emits Anchor events through event CPI. Indexers should decode the event payloads from the `alpha_vault` program logs and join them with `Vault` and `Escrow` account reads when current aggregate state is needed.
+The program emits 15 events. Use them to build indexers and notifications, and read the [accounts](/developer-guides/alpha-vault/program/accounts) when you need the current totals.
+
+## Delivery
+
+Every event uses Anchor event CPI. The program calls itself with an inner instruction whose data is an 8-byte tag (`e445a52e51cb9a1d` in hex), the 8-byte event discriminator and the Borsh-encoded fields. Events are not in the program logs, so Anchor's `EventParser` does not see them.
+
+| Event | Emitted by |
+| --- | --- |
+| [`ProrataVaultCreated`](#proratavaultcreated) | `initialize_prorata_vault` |
+| [`FcfsVaultCreated`](#fcfsvaultcreated) | `initialize_fcfs_vault` |
+| [`ProrataVaultParametersUpdated`](#proratavaultparametersupdated) | `update_prorata_vault_parameters` |
+| [`FcfsVaultParametersUpdated`](#fcfsvaultparametersupdated) | `update_fcfs_vault_parameters` |
+| [`EscrowCreated`](#escrowcreated) | All three escrow creation instructions |
+| [`EscrowDeposit`](#escrowdeposit) | `deposit` |
+| [`EscrowWithdraw`](#escrowwithdraw) | `withdraw` |
+| [`EscrowRemainingWithdraw`](#escrowremainingwithdraw) | `withdraw_remaining_quote` |
+| [`SwapFill`](#swapfill) | `fill_dlmm`, `fill_damm_v2`, `fill_dynamic_amm` |
+| [`EscrowClaimToken`](#escrowclaimtoken) | `claim_token` |
+| [`EscrowClosed`](#escrowclosed) | `close_escrow` |
+| [`MerkleRootConfigCreated`](#merklerootconfigcreated) | `create_merkle_root_config` |
+| [`MerkleProofMetadataCreated`](#merkleproofmetadatacreated) | `create_merkle_proof_metadata` |
+| [`CrankFeeWhitelistCreated`](#crankfeewhitelistcreated) | `create_crank_fee_whitelist` |
+| [`CrankFeeWhitelistClosed`](#crankfeewhitelistclosed) | `close_crank_fee_whitelist` |
+
+Vaults created before release 0.4.2 may have emitted the two creation events from the config-based instructions. `transfer_vault_authority`, `close_merkle_proof_metadata` and the config instructions emit nothing.
+
+## Reading Events
+
+This reads one transaction and decodes its Alpha Vault events. The decoder returns names and fields in camel case, such as `escrowDeposit` and `vaultTotalDeposit`.
+
+```typescript
+import { utils } from "@coral-xyz/anchor";
+import { createProgram } from "@meteora-ag/alpha-vault";
+import { Connection } from "@solana/web3.js";
+
+const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const program = createProgram(connection);
+
+const tx = await connection.getTransaction("SIGNATURE", {
+  maxSupportedTransactionVersion: 0,
+});
+if (!tx?.meta) throw new Error("transaction not found");
+
+const keys = tx.transaction.message.getAccountKeys({
+  accountKeysFromLookups: tx.meta.loadedAddresses,
+});
+
+for (const group of tx.meta.innerInstructions ?? []) {
+  for (const ix of group.instructions) {
+    if (!keys.get(ix.programIdIndex)?.equals(program.programId)) continue;
+
+    const data = Buffer.from(utils.bytes.bs58.decode(ix.data));
+    if (data.subarray(0, 8).toString("hex") !== "e445a52e51cb9a1d") continue;
+
+    // The discriminator and fields follow the 8-byte tag
+    const event = program.coder.events.decode(data.subarray(8).toString("base64"));
+    console.log(event?.name, event?.data);
+  }
+}
+```
+
+A transaction also has to be successful: check `tx.meta.err` before you count its events.
 
 ## Vault Events
 
-| Event | Fields | Emitted by | Use |
-| --- | --- | --- | --- |
-| `ProrataVaultCreated` | `base_mint`, `quote_mint`, `start_vesting_point`, `end_vesting_point`, `max_buying_cap`, `pool`, `pool_type`, `escrow_fee`, `activation_type` | `initialize_prorata_vault`, and `initialize_vault_with_prorata_config` before release 0.4.2 | Index new Pro Rata vaults and their initial cap/timing settings. |
-| `FcfsVaultCreated` | `base_mint`, `quote_mint`, `start_vesting_point`, `end_vesting_point`, `max_depositing_cap`, `pool`, `pool_type`, `depositing_point`, `individual_depositing_cap`, `escrow_fee`, `activation_type` | `initialize_fcfs_vault`, and `initialize_vault_with_fcfs_config` before release 0.4.2 | Index new FCFS vaults and their initial cap/timing settings. |
-| `ProrataVaultParametersUpdated` | `vault`, `max_buying_cap`, `start_vesting_point`, `end_vesting_point` | `update_prorata_vault_parameters` | Track admin updates to Pro Rata cap and vesting points. |
-| `FcfsVaultParametersUpdated` | `vault`, `max_depositing_cap`, `start_vesting_point`, `end_vesting_point`, `depositing_point`, `individual_depositing_cap` | `update_fcfs_vault_parameters` | Track admin updates to FCFS caps and timing. |
+Amounts are raw token units. Points are slots or timestamps.
+
+### ProrataVaultCreated
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `base_mint` | `Pubkey` | Launch token |
+| `quote_mint` | `Pubkey` | Deposit token |
+| `start_vesting_point` | `u64` | Claims start |
+| `end_vesting_point` | `u64` | Everything is unlocked |
+| `max_buying_cap` | `u64` | Most quote the vault may spend |
+| `pool` | `Pubkey` | The vault's pool |
+| `pool_type` | `u8` | 0 DLMM, 1 `DynamicPool`, 2 DAMM v2 |
+| `escrow_fee` | `u64` | Lamports per escrow, 0 for none |
+| `activation_type` | `u8` | 0 slot, 1 timestamp |
+
+The event carries no vault address. Take it from the `vault` account of the instruction, or derive it from `base` and `pool`.
+
+### FcfsVaultCreated
+
+The fields of `ProrataVaultCreated`, with `max_depositing_cap` in place of `max_buying_cap`, plus two more.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `base_mint` | `Pubkey` | Launch token |
+| `quote_mint` | `Pubkey` | Deposit token |
+| `start_vesting_point` | `u64` | Claims start |
+| `end_vesting_point` | `u64` | Everything is unlocked |
+| `max_depositing_cap` | `u64` | Most quote the vault accepts |
+| `pool` | `Pubkey` | The vault's pool |
+| `pool_type` | `u8` | 0 DLMM, 1 `DynamicPool`, 2 DAMM v2 |
+| `depositing_point` | `u64` | Deposits open, 0 for right away |
+| `individual_depositing_cap` | `u64` | Most one wallet can deposit on a permissionless vault |
+| `escrow_fee` | `u64` | Lamports per escrow, 0 for none |
+| `activation_type` | `u8` | 0 slot, 1 timestamp |
+
+### ProrataVaultParametersUpdated
+
+The new values after an admin update.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `max_buying_cap` | `u64` | New buy cap |
+| `start_vesting_point` | `u64` | New vesting start |
+| `end_vesting_point` | `u64` | New vesting end |
+
+### FcfsVaultParametersUpdated
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `max_depositing_cap` | `u64` | New deposit cap |
+| `start_vesting_point` | `u64` | New vesting start |
+| `end_vesting_point` | `u64` | New vesting end |
+| `depositing_point` | `u64` | New deposit opening |
+| `individual_depositing_cap` | `u64` | New wallet cap |
 
 ## Escrow Events
 
-| Event | Fields | Emitted by | Use |
-| --- | --- | --- | --- |
-| `EscrowCreated` | `vault`, `escrow`, `owner`, `vault_total_escrow`, `escrow_fee` | `create_new_escrow`, `create_permissioned_escrow`, `create_permissioned_escrow_with_authority` | Track new user escrows and aggregate escrow count. |
-| `EscrowDeposit` | `vault`, `escrow`, `owner`, `amount`, `vault_total_deposit` | `deposit` | Track accepted quote deposits. `amount` is the transfer-fee excluded amount credited by the program. |
-| `EscrowWithdraw` | `vault`, `escrow`, `owner`, `amount`, `vault_total_deposit` | `withdraw` | Track Pro Rata deposit withdrawals or deposit-overflow withdrawals. |
-| `EscrowRemainingWithdraw` | `vault`, `escrow`, `owner`, `amount`, `vault_remaining_deposit` | `withdraw_remaining_quote` | Track post-buy unused quote refunds. |
-| `EscrowClaimToken` | `vault`, `escrow`, `owner`, `amount`, `vault_total_claimed_token` | `claim_token` | Track vested base token claims. `amount` is the transfer-fee excluded amount sent to the user. |
-| `EscrowClosed` | `vault`, `escrow`, `owner`, `vault_total_escrow` | `close_escrow` | Track closed escrows and aggregate escrow count after close. |
+### EscrowCreated
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `escrow` | `Pubkey` | New escrow |
+| `owner` | `Pubkey` | Wallet it belongs to |
+| `vault_total_escrow` | `u64` | Open escrows, this one included |
+| `escrow_fee` | `u64` | Lamports charged, 0 for none |
+
+### EscrowDeposit
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `escrow` | `Pubkey` | Escrow |
+| `owner` | `Pubkey` | Depositor |
+| `amount` | `u64` | Quote credited, after any transfer fee. Can be less than requested. |
+| `vault_total_deposit` | `u64` | `total_deposit` after this deposit |
+
+### EscrowWithdraw
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `escrow` | `Pubkey` | Escrow |
+| `owner` | `Pubkey` | Wallet that withdrew |
+| `amount` | `u64` | Quote received, after any transfer fee |
+| `vault_total_deposit` | `u64` | Depends on the time. During the deposit window: `total_deposit` after the withdrawal. For an excess refund: `total_deposit` minus `swapped_amount` and `total_refund`. |
+
+### EscrowRemainingWithdraw
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `escrow` | `Pubkey` | Escrow |
+| `owner` | `Pubkey` | Wallet that withdrew |
+| `amount` | `u64` | Quote received, after any transfer fee. Can be 0. |
+| `vault_remaining_deposit` | `u64` | `total_deposit` minus `swapped_amount` and `total_refund`, after this withdrawal |
+
+### EscrowClaimToken
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `escrow` | `Pubkey` | Escrow |
+| `owner` | `Pubkey` | Wallet that claimed |
+| `amount` | `u64` | Launch tokens received, after any transfer fee. Can be 0. |
+| `vault_total_claimed_token` | `u64` | All tokens claimed from the vault, before transfer fees |
+
+### EscrowClosed
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `escrow` | `Pubkey` | Closed escrow |
+| `owner` | `Pubkey` | Its wallet |
+| `vault_total_escrow` | `u64` | Open escrows left |
 
 ## Fill Events
 
-| Event | Fields | Emitted by | Use |
-| --- | --- | --- | --- |
-| `SwapFill` | `vault`, `pair`, `fill_amount`, `purchased_amount`, `unfilled_amount` | `fill_dlmm`, `fill_dynamic_amm`, `fill_damm_v2` | Track vault purchases from the connected pool. `pair` is the connected pool, `fill_amount` is quote consumed, and `purchased_amount` is base received. |
+### SwapFill
 
-## Merkle And Metadata Events
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `pair` | `Pubkey` | The pool that was bought from |
+| `fill_amount` | `u64` | Quote spent by this fill, including pool fees |
+| `purchased_amount` | `u64` | Launch tokens the vault received |
+| `unfilled_amount` | `u64` | `total_deposit` minus `swapped_amount` after this fill. On Pro Rata this includes the excess, even the part already refunded. |
 
-| Event | Fields | Emitted by | Use |
-| --- | --- | --- | --- |
-| `MerkleRootConfigCreated` | `admin`, `config`, `vault`, `version`, `root` | `create_merkle_root_config` | Track root versions for Merkle-proof vaults. |
-| `MerkleProofMetadataCreated` | `vault`, `proof_url` | `create_merkle_proof_metadata` | Track the proof URL clients should use for wallet cap proofs. |
+## Merkle and Metadata Events
+
+### MerkleRootConfigCreated
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `admin` | `Pubkey` | Signer that published the root |
+| `config` | `Pubkey` | New `MerkleRootConfig` |
+| `vault` | `Pubkey` | Vault |
+| `version` | `u64` | Version number |
+| `root` | `[u8; 32]` | Merkle root |
+
+### MerkleProofMetadataCreated
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vault` | `Pubkey` | Vault |
+| `proof_url` | `String` | Base URL that serves proofs |
 
 ## Crank Fee Events
 
-| Event | Fields | Emitted by | Use |
-| --- | --- | --- | --- |
-| `CrankFeeWhitelistCreated` | `cranker` | `create_crank_fee_whitelist` | Track crankers exempt from the crank fee. |
-| `CrankFeeWhitelistClosed` | `cranker` | `close_crank_fee_whitelist` | Track removed crank fee exemptions. |
+### CrankFeeWhitelistCreated
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `cranker` | `Pubkey` | Wallet now exempt from the crank fee |
+
+### CrankFeeWhitelistClosed
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `cranker` | `Pubkey` | Wallet no longer exempt |
 
 ## Indexing Notes
 
-| Topic | Note |
-| --- | --- |
-| Event CPI accounts | Generated Anchor clients add `event_authority` and `program` accounts for event-emitting instructions. |
-| Amount precision | Amounts are raw token units. Apply mint decimals off-chain for display. |
-| Transfer fees | Deposit, withdrawal, and claim events report the credited or received amount after Token 2022 transfer-fee handling. |
-| Current state | Events are append-only. Read `Vault` and `Escrow` accounts for current counters, refund flags, claim totals, and close eligibility. |
+- One transaction can hold several events. A first deposit usually emits `EscrowCreated` and `EscrowDeposit`, so decode every inner instruction.
+- A transfer fee makes event amounts differ from vault counters. Deposit, withdrawal and claim amounts are what the receiving side got.
+- Closing an escrow does not lower `total_deposit`, and neither do quote refunds.
