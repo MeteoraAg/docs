@@ -23,13 +23,14 @@ Never edit these by hand. `.github/workflows/sync.yml` writes them.
 - Do not describe how an older release behaved, except where an integrator has to handle both releases.
 - Do not say that a program release is live on mainnet unless the source says so. Leave the date for the reviewer.
 - Do not document admin or operator actions in a changelog.
-- DLMM, DLMM Pro, Alpha Vault, Presale Vault and Zap programs are closed source. Describe them from the published IDL and SDK. Never cite source files, line numbers or commits.
+- Describe DLMM, DLMM Pro, Alpha Vault, Presale Vault and Zap from the published IDL and SDK only. Never cite program source files, line numbers or commits.
 
 ## Style
 
 - Lead with what the reader gets, then how. Short sentences, active voice, second person.
+- Follow the page structures in `CLAUDE.md`. Use friendly, specific titles that name the topic or the result. No first-person titles, no questions except "Why X?" and no titles that coach the reader.
 - H2 and H3 headings in Title Case.
 - Write "Token 2022" and "on-chain". No em dashes, arrows, emoji or serial commas.
 - State a deprecation once per page, as "Deprecated from release X".
-- Every code sample must compile against the latest published SDK.
+- Every code sample must compile against the latest published SDK. The pages in `developer-guides/build/` are complete programs: joined in order, their blocks must still run.
 - When a page moves or goes away, add a redirect to `docs.json` in the same pull request.

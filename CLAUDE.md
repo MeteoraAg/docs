@@ -43,7 +43,7 @@ DAMM v1, Dynamic Vault and Stake2Earn are no longer documented. Do not add pages
   - `/user-guides` - Guides to the Meteora app
   - `/core-products` - DLMM, DLMM Pro, DAMM v2 and DBC
   - `/helper-products` - Alpha Vault, Dynamic Fee Sharing, Presale Vault and Zap
-  - `/developer-guides` - Programs, SDKs and changelogs for each product
+  - `/developer-guides` - Build guides, programs, SDKs and changelogs
   - `/api-reference` - REST APIs
   - `/invent` - Meteora Invent
   - `/agents` - Docs for AI agents
@@ -140,13 +140,29 @@ For integration guides:
 5. Common configurations
 6. Troubleshooting/notes
 
-For concept pages:
+For product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*`):
 
-1. What is [product]?
-2. Key features
-3. How it works
-4. Use cases
-5. Related resources
+1. What the reader gets, in two short paragraphs
+2. Why [product]? Cards for the features, each titled with its benefit
+3. How [product] Works, with a diagram and a worked example with real numbers
+4. The settings and choices that matter
+5. What You Can Build With [product]
+6. Limits
+7. Next Steps
+
+For feature pages: what the feature does for the reader, how it works, an example with numbers, the settings and their limits, then the SDK call. Use an interactive widget from `/snippets/widgets` where a setting changes a curve or a split.
+
+For build guides (`/developer-guides/build`): one complete program. Name the file on every code block (```` ```typescript bot.ts ````), list every package in an `npm install` line and show real output. `node .github/scripts/check-guides.mjs` joins the blocks and type-checks them against npm.
+
+### Titles
+
+- Name the topic or the result: "Fee Schedule", "Buying 25 SOL Across Three Bins"
+- H2 and H3 in Title Case
+- No first-person titles, no coaching ("Know the Limits") and no questions other than "Why [product]?"
+
+### House style
+
+`.vale.ini` and `styles/Meteora` hold the punctuation, terms and filler rules. Run `vale --glob='*.mdx' .` before you open a pull request.
 
 ### Code documentation
 
@@ -237,4 +253,4 @@ yarn add @meteora-ag/[sdk-name] @solana/kit
 - Mix mainnet and devnet examples without clear labels
 - Omit error handling in code examples
 - Create overly technical content without context
-- Use marketing language in technical documentation
+- Use hype or claims you cannot back with a fact. Sell a product with what it does

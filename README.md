@@ -16,10 +16,13 @@ Run the same checks as CI before you open a pull request:
 ```bash
 mint validate --no-build
 mint broken-links --check-anchors --check-redirects --check-snippets
+node .github/scripts/check-guides.mjs
 node .github/scripts/check-redirects.mjs origin/main HEAD
 ```
 
 The last command compares commits, so commit first.
+
+The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https://vale.sh) and run `vale --glob='*.mdx' .` to check your wording.
 
 ## What Lives Where
 
@@ -27,13 +30,17 @@ The last command compares commits, so commit first.
 | --- | --- |
 | `get-started`, `core-products`, `helper-products` | What each product does and why |
 | `user-guides` | How to use the app, with animated replicas |
-| `developer-guides` | Programs, SDKs and changelogs |
+| `developer-guides` | Build guides, programs, SDKs and changelogs |
 | `api-reference` | REST APIs |
 | `invent`, `agents`, `protocol`, `resources` | Meteora Invent, agent tools, MET and audits |
 | `snippets/replica`, `assets/replica`, `app-replica.css` | The app replicas |
-| `.github/scripts` | The scripts that generate pages |
+| `snippets/widgets` | Interactive fee, curve and allocation charts |
+| `.github/scripts` | The scripts that generate and check pages |
 | `.github/replica` | The build for the app replica styles |
-| `.mintlify` | Rules and automations for the Mintlify agent |
+| `.mintlify/skills` | The skill that agents install from `docs.meteora.ag` |
+| `.mintlify/Assistant.md` | Instructions for the chat assistant on the site |
+| `.mintlify/AGENTS.md`, `.mintlify/automations` | Rules and automations for the Mintlify agent |
+| `.vale.ini`, `styles` | House style |
 
 ## Generated Pages
 
