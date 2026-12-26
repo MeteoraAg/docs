@@ -159,6 +159,7 @@ For build guides (`/developer-guides/build`): one complete program. Name the fil
 - Name the topic or the result: "Fee Schedule", "Buying 25 SOL Across Three Bins"
 - H2 and H3 in Title Case
 - No first-person titles, no coaching ("Know the Limits") and no questions other than "Why [product]?"
+- No "You want | Use" tables. Name the columns after what they hold
 
 ### House style
 
