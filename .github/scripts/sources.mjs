@@ -36,7 +36,7 @@ export const SDKS = [
   },
   { product: "presale-vault", name: "Presale Vault", pkg: "@meteora-ag/presale", repo: "presale-sdk", path: "" },
   { product: "alpha-vault", name: "Alpha Vault", pkg: "@meteora-ag/alpha-vault", repo: "alpha-vault-sdk", path: "ts-client/" },
-  { product: "met-lock", name: "Met Lock", pkg: "@meteora-ag/met-lock-sdk", repo: "met-lock-sdk", path: "" },
+  { product: "met-lock", name: "Met Lock", pkg: "@meteora-ag/met-lock-sdk", repo: "met-lock-sdk", path: "", reference: true },
   {
     product: "dynamic-fee-sharing",
     name: "Dynamic Fee Sharing",
