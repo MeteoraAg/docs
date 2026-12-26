@@ -1,27 +1,25 @@
 ---
 title: "Limit Orders"
 sidebarTitle: "Limit Orders"
-description: "Sell or buy at an exact price inside the pool, get paid a share of the fee when swaps fill you and collect whenever you cancel."
+description: "NFT-owned orders at up to 25 ticks that fill at the exact tick price, share the trading fee and work on every DLMM Pro pool."
 llmsDescription: "Explains DLMM Pro limit orders: a Token 2022 limit-order NFT plus a LimitOrder PDA seeded by the NFT mint, up to 25 ticks per order (LIMIT_ORDER_MAX_TICK) on one side, asks selling token X strictly above the current tick and bids buying token X with token Y at or below it, absolute and relative tick ids with a slippage band, one side per tick, fills at the tick price after LP liquidity reaches the tick, batch fills with pro-rata sharing inside a batch, the limit-order share of the trading fee with 50% to the protocol (LIMIT_ORDER_PROTOCOL_FEE_BPS) and 50% to makers, the 20% order referral share (LIMIT_ORDER_REFERRAL_FEE_BPS), partial fill swaps that place an order crossing the current price, cancel and close lifecycle, rent, and the CancelLimitOrder delegate permission."
 ---
 
-A limit order lets you name your price: it fills at exactly that price, with no price impact, and earns part of the trading fee for doing it. It works on every DLMM Pro pool, alongside LP liquidity.
+A limit order places an amount of one token at one or more ticks. When a swap moves the price to one of those ticks, the order fills at that tick's exact price, with no price impact, and earns part of the trading fee. Limit orders work on every DLMM Pro pool, alongside LP liquidity.
 
-## Sell 10 SOL at 165 USDC
+## Order Example
 
-On a SOL-USDC pool with tick spacing 4, the price is 150 USDC and you want to sell at 165. The closest tick is `-18020`, a price of 164.98 USDC.
+On a SOL-USDC pool with tick spacing 4 and a price of 150 USDC, a maker sells 10 SOL at 165 USDC. The closest tick is `-18020`, a price of 164.98 USDC.
 
-| Step | What happens |
+| Step | Result |
 | --- | --- |
-| You place the order | 10 SOL moves into the pool at tick `-18020` |
-| The price rises to the tick | Swaps buy your 10 SOL at 164.98 USDC |
-| You cancel the filled order | You receive 1,649.834841 USDC plus your fee share |
+| The maker places the order | 10 SOL moves into the pool at tick `-18020` |
+| The price rises to the tick | Swaps buy the 10 SOL at 164.98 USDC |
+| The maker cancels the filled order | The maker receives 1,649.834841 USDC plus a fee share |
 
 The fee share depends on the pool. With a 0.30% fee collected in the output token, no referral and no other filled orders at that tick, it is about 0.015 SOL.
 
-## How an Order Is Held
-
-A DLMM Pro limit order is an amount of one token placed at one or more ticks inside the pool. When a swap moves the price to one of those ticks, it fills the order at that tick's exact price.
+## Order Structure
 
 Each order is a Token 2022 NFT plus a limit order account derived from the NFT's mint. Whoever holds the NFT can cancel the order and collect what it holds.
 
@@ -105,7 +103,7 @@ After a swap that reaches the limit, the current tick is where the placement rul
 
 With tick spacing 10 and the current tick at 105, a seller of X who wants to sell at tick 100 cannot place that ask directly. A partial fill swap with `tick_id_limit` 100 trades down to the price of tick 100 and leaves the current tick at 99, and an ask at 100 is then accepted. A buyer of X who wants a bid at tick 110 runs a partial fill swap with `tick_id_limit` 110, which leaves the current tick at 110, and then opens the bid.
 
-What to know about the swap:
+The swap follows these rules:
 
 - The fill is best-effort over the tick arrays the transaction passes. If a tick array with liquidity before the limit is missing, the swap stops short of the limit and leaves the rest of the input with the trader, so a long fill can take more than one transaction. Read the pool's current tick after the swap and before opening the order: an ask is accepted only above the current tick and a bid only at or below it.
 - A move through a range with no liquidity is free. When the liquidity runs out before the limit, or the pool has none, the price still moves to the limit, nothing more is filled, and no trading fee is charged for the move.
@@ -115,9 +113,9 @@ See [`swap_partial_fill`](/developer-guides/dlmm-pro/program/instructions#swap_p
 
 To swap and place the order in one transaction, use the Zap program's `dlmm_pro_crossed_limit_order` (zap-sdk `openDlmmProCrossedLimitOrder`), which places what the swap leaves as the order. See the [Zap changelog](/developer-guides/zap/changelog).
 
-## How Orders Fill
+## Order Fills
 
-A swap trades against LP liquidity until the price reaches a tick, then fills the orders resting there before it crosses. An order fills at the tick's price, with no price impact. See [How a Swap Moves](/core-products/dlmm-pro/ticks-and-liquidity#how-a-swap-moves).
+A swap trades against LP liquidity until the price reaches a tick, then fills the orders resting there before it crosses. An order fills at the tick's price, with no price impact. See [Swap Execution](/core-products/dlmm-pro/ticks-and-liquidity#swap-execution).
 
 Orders at the same tick fill in batches:
 
@@ -170,7 +168,7 @@ If A cancels after swap 1 instead, its 625,000 filled out of 2,500,000 takes `�
 
 The referral's 20% rounds down. With B's 4,500 X share, the referral gets `⌊4,500 × 2,000 / 10,000⌋ = 900` X and the owner 3,600 X. If any of the referral conditions above fails, the owner keeps all 4,500. The referral transfer can still fail after the checks pass, for example when the fee mint has a transfer hook and its accounts are missing, and then the whole cancel fails.
 
-## Lifecycle
+## Order Lifecycle
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
@@ -186,7 +184,7 @@ flowchart LR
   class cancel accent
 ```
 
-Filled proceeds are not sent automatically. Canceling is how you collect: you can cancel some ticks or all of them, and each canceled tick pays out its unfilled amount, its filled proceeds and its fee share.
+Filled proceeds are not sent automatically. They are collected by canceling. Some or all ticks can be canceled, and each canceled tick pays out its unfilled amount, its filled proceeds and its fee share.
 
 Once every tick is canceled, close the order to burn the NFT and get its rent back.
 
