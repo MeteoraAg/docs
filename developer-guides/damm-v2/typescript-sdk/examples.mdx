@@ -1,13 +1,15 @@
 ---
 title: "DAMM v2 TS SDK Examples"
 sidebarTitle: "Examples"
-description: "Explore TypeScript examples for DAMM v2 swaps, liquidity, positions, fee claims, rewards, locks, Token 2022, and pool creation."
+description: "Copy working TypeScript for DAMM v2: swap, add and remove liquidity, claim fees and rewards, lock and create pools."
 llmsDescription: "Explains practical DAMM v2 TypeScript SDK examples using @meteora-ag/cp-amm-sdk. Covers setup with @solana/kit, pool state reads, user position discovery, getQuote2 and swap2, createPositionAndAddLiquidity, addLiquidity, removeAllLiquidityAndClosePosition, claimPositionFee2, permanentLockPosition, scheduled lockPosition vesting, initializeAndFundReward, claimReward, createCustomPool, dynamic fee parameters and Token 2022 transfer-fee quote inputs."
 ---
 
-These examples are based on the local `damm-v2-sdk` examples and tests. They focus on transaction construction patterns. For the full method catalog, see the [SDK Reference](/developer-guides/damm-v2/typescript-sdk/reference).
+Copy the task you need: each example builds and sends one transaction with `@meteora-ag/cp-amm-sdk`. New to the SDK? Start with [Getting Started](/developer-guides/damm-v2/typescript-sdk/getting-started). Every method is in the [SDK Reference](/developer-guides/damm-v2/typescript-sdk/reference).
 
 ## Setup
+
+Every example below uses these imports, clients and the `send` helper. The builders wrap and unwrap SOL for swaps and deposits, so you work with token amounts in their smallest unit.
 
 ```typescript
 import {
@@ -81,15 +83,11 @@ async function send(instructions: Instruction[]) {
 }
 ```
 
-The examples also use `@solana-program/token-2022`, so install it next to the SDK.
+Install `@solana-program/token-2022` next to the SDK, and use devnet while testing.
 
-Use devnet while testing. The DAMM v2 program ID is the same for devnet and mainnet:
+## Fetch a Pool and Your Positions
 
-```text
-cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG
-```
-
-## Fetch Pool And User Positions
+Start here before acting on a position. `getUserPositionByPool` returns your positions in one pool, largest first.
 
 ```typescript
 const poolState = await cpAmm.fetchPoolState(pool);
@@ -110,15 +108,9 @@ console.log({
 
 Use `getPositionsByUser(user)` when you need a wallet-level position view across all pools.
 
-## Quote And Swap
+## Quote and Swap
 
-The recommended swap flow is:
-
-1. Fetch the pool state.
-2. Resolve the current activation point.
-3. Quote with `getQuote2`.
-4. Build the swap with `swap2`.
-5. Sign and send.
+Quote with `getQuote2`, then pass its limit to `swap2`. Fetch the pool state and the current point just before quoting, because both change the result. Set the decimals to those of your two mints.
 
 ```typescript
 const poolState = await cpAmm.fetchPoolState(pool);
@@ -165,9 +157,9 @@ console.log("Swap signature", await send(instructions));
   Use `SwapMode.PartialFill` when the swap may consume less than the requested input. Use `SwapMode.ExactOut` with `maximumAmountIn` when the output amount is fixed.
 </Tip>
 
-## Create A Position And Add Liquidity
+## Create a Position and Add Liquidity
 
-`createPositionAndAddLiquidity` creates the position NFT and adds liquidity in one transaction.
+Use this for a first deposit: `createPositionAndAddLiquidity` mints the position NFT and deposits in one transaction. The two thresholds are the most you are willing to pay.
 
 ```typescript
 const poolState = await cpAmm.fetchPoolState(pool);
@@ -209,11 +201,11 @@ await send(instructions);
 console.log("Created position", position);
 ```
 
-For compounding pools, include `tokenAAmount`, `tokenBAmount`, and `liquidity` when calculating liquidity so the quote uses the current pool reserves.
+For compounding pools, include `tokenAAmount`, `tokenBAmount` and `liquidity` when calculating liquidity so the quote uses the current pool reserves.
 
-## Add Liquidity To An Existing Position
+## Add Liquidity to a Position
 
-Use `getDepositQuote` before building the transaction. The quote returns the liquidity delta and the counterpart token amount.
+Use `getDepositQuote` to turn an amount of one token into a liquidity delta and the matching amount of the other. Replace the `address("...")` placeholders with your own accounts.
 
 ```typescript
 const poolState = await cpAmm.fetchPoolState(pool);
@@ -255,9 +247,9 @@ const { instructions } = await cpAmm.addLiquidity({
 await send(instructions);
 ```
 
-## Remove Liquidity And Close A Position
+## Remove Liquidity and Close a Position
 
-`removeAllLiquidityAndClosePosition` combines fee claim, full liquidity removal, and position close. It will reject locked positions, so load vesting accounts and the current point first.
+`removeAllLiquidityAndClosePosition` claims fees and rewards, removes all liquidity and closes the position. It throws while any liquidity is still locked, so it needs the vesting accounts and the current point. The zero thresholds below accept any amount out: set real minimums in production.
 
 ```typescript
 const poolState = await cpAmm.fetchPoolState(pool);
@@ -295,7 +287,7 @@ Use `removeLiquidity` when you only want to remove a specific liquidity delta an
 
 ## Claim Position Fees
 
-`claimPositionFee2` is the preferred fee claim helper for new integrations.
+Fees build up on the position until you claim them. `claimPositionFee2` sends both sides to a `receiver` you choose.
 
 ```typescript
 const poolState = await cpAmm.fetchPoolState(pool);
@@ -321,7 +313,7 @@ await send(instructions);
 
 ## Lock Liquidity
 
-Use `permanentLockPosition` for irreversible locks and `lockPosition` for vesting schedules.
+Locked liquidity keeps earning fees and rewards. `permanentLockPosition` cannot be undone.
 
 ```typescript
 const positionNftMint = address("...");
@@ -340,7 +332,7 @@ const { instructions } = await cpAmm.permanentLockPosition({
 await send(instructions);
 ```
 
-For scheduled vesting, create a vesting account signer and pass the cliff and period settings:
+For a lock that releases over time, use `lockPosition` with a new vesting account. This schedule releases 1000000000000 units of liquidity in four equal parts, one per day on a pool that activates by timestamp. On a slot-activated pool `periodFrequency` counts slots.
 
 ```typescript
 const vestingAccount = await generateKeyPairSigner();
@@ -362,9 +354,9 @@ const { instructions: vestingInstructions } = await cpAmm.lockPosition({
 await send(vestingInstructions);
 ```
 
-## Initialize And Claim Rewards
+## Initialize and Claim Rewards
 
-`initializeAndFundReward` creates a reward slot and funds it in one transaction.
+`initializeAndFundReward` opens a reward slot and funds its first campaign in one transaction. The pool creator can do this for slot `0`. Slot `1` needs a Meteora operator.
 
 ```typescript
 const rewardMint = address("...");
@@ -385,7 +377,7 @@ const { instructions } = await cpAmm.initializeAndFundReward({
 await send(instructions);
 ```
 
-Claim rewards by loading the current pool and position state:
+As a position holder, claim with the current pool and position state. Set `isSkipReward` to `true` only to give up a reward held in a frozen vault.
 
 ```typescript
 const position = address("...");
@@ -408,9 +400,9 @@ await send(claimInstructions);
 
 Use `initializeReward` plus `fundReward` when initialization and funding should be separate admin actions.
 
-## Create A Customizable Pool
+## Create a Customizable Pool
 
-Customizable pools let the creator set fee behavior, activation behavior, and whether initial liquidity should be locked.
+Launch a pool with your own fees and no config. This one starts at price 1 and opens immediately. Its base fee falls from 50% to 0.25% over an hour, with a dynamic fee on top. Set `isLockLiquidity` to lock the first position forever.
 
 ```typescript
 const tokenAMint = address("...");
@@ -488,7 +480,7 @@ Use `createPool` instead when you are creating against an existing DAMM v2 confi
 
 ## Token 2022 Transfer Fee Inputs
 
-For Token 2022 transfer-fee mints, pass mint and epoch data into quote helpers so the SDK can account for transfer fees.
+If either mint charges a transfer fee, pass its mint account and the current epoch to the quote. Without them the quote ignores the fee.
 
 ```typescript
 async function getTransferFeeInfo(mint: Address, tokenProgram: Address) {
@@ -530,3 +522,14 @@ const quote = cpAmm.getQuote2({
 
 console.log(quote.minimumAmountOut?.toString());
 ```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/reference">
+    Every method, PDA helper and fee helper.
+  </Card>
+  <Card title="Program Instructions" icon="list" iconType="solid" href="/developer-guides/damm-v2/program/instructions">
+    Accounts, signers and failure rules behind each builder.
+  </Card>
+</CardGroup>

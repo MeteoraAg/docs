@@ -1,55 +1,65 @@
 ---
 title: "DAMM v2 Formulas"
 sidebarTitle: "Formulas"
-description: "Understand the product math behind DAMM v2 prices, liquidity, fees, compounding, and rewards."
-llmsDescription: "Explains DAMM v2 formulas covering square-root price, concentrated liquidity token amounts, compounding full-range liquidity, dead liquidity, included and excluded fee amounts, protocol and referral fee splitting, dynamic fee calculation, and liquidity mining reward distribution with rounding notes."
+description: "Reproduce a DAMM v2 swap to the last unit, then look up the formula behind each step."
+llmsDescription: "DAMM v2 formulas with a worked swap: square-root price in Q64.64, liquidity scaling, concentrated liquidity token amounts, compounding reserves and dead liquidity, included and excluded fee amounts, protocol, referral and compounding splits, fee accrual per liquidity, dynamic fee calculation, liquidity mining reward accounting, rounding, wrapping counters and u64 clamping."
 ---
 
-DAMM v2 is designed around constant-product liquidity. The formulas below explain the product math and the implementation details users most often need to reason about. On-chain values use integer math, so rounding matters.
+All DAMM v2 math is integer math, so rounding matters. This page follows one swap through it and then lists each formula.
 
-## Constant Product
+## One Swap With Numbers
 
-The basic AMM idea is simple:
+A pool holds 5,000 TOKEN and 5,000 USDC (both 6 decimals) in a range from 0.50 to 2.00, at a price of 1. It charges 1% in token B, and the swap has a referral. A buy sends 1,000 USDC:
+
+| Step | Raw units | In tokens |
+| --- | --- | --- |
+| Amount in | `1,000,000,000` | 1,000 USDC |
+| Trading fee, 1%, rounded up | `10,000,000` | 10 USDC |
+| Protocol fee, 20% | `2,000,000` | 2 USDC, of which 0.4 goes to the referral |
+| LP fee | `8,000,000` | 8 USDC |
+| Amount that moves the price | `990,000,000` | 990 USDC |
+| Amount out, rounded down | `935,734,105` | 935.734105 TOKEN |
+| Price after | | 1.119349 |
+
+A position with 10% of the liquidity earns `799,999` units (0.799999 USDC) of the LP fee. The last unit is lost to rounding.
+
+## Price and Liquidity
+
+The basis is the constant product `x * y = k`, where `x` and `y` are the token A and token B reserves. A compounding pool applies it to its real reserves. A concentrated pool applies the same idea inside its price range.
+
+The pool stores the square root of the price as a Q64.64 number, where the price is raw units of token B per raw unit of token A:
 
 ```math
-x \times y = k
+\text{Stored Sqrt Price} = \sqrt{\frac{\text{token B raw amount}}{\text{token A raw amount}}} \times 2^{64}
 ```
 
-`x` is the token A reserve, `y` is the token B reserve, and `k` is the pool's liquidity invariant. In compounding mode this is reserve-based. In concentrated mode, the same idea is bounded by the pool's configured square-root price range.
-
-## Price and Square-Root Price
-
-DAMM v2 stores price as a square-root price:
-
-```math
-\sqrt{P} = \sqrt{\frac{\text{token B amount}}{\text{token A amount}}}
-```
-
-This format makes liquidity math more precise and efficient on-chain. Product users can still think of it as the pool price expressed in a form that is easier for the program to update during swaps and liquidity changes.
+A price of 1 between two tokens with the same decimals is stored as `2^64`. Liquidity `L` is stored with a scale of `2^64` as well, which the formulas below divide out.
 
 ## Concentrated Liquidity
 
-In concentrated liquidity mode, a DAMM v2 pool has a fixed lower and upper square-root price:
+A concentrated pool has a fixed lower and upper square-root price:
 
 ```math
 \sqrt{P_{\min}} \le \sqrt{P} \le \sqrt{P_{\max}}
 ```
 
-For a liquidity amount `L`, the token amounts are:
+With stored values for `L` and the square-root prices, the token amounts are:
 
 ```math
-\Delta A = L \times \left(\frac{1}{\sqrt{P}} - \frac{1}{\sqrt{P_{\max}}}\right)
+\Delta A = \frac{L \times (\sqrt{P_{\max}} - \sqrt{P})}{\sqrt{P} \times \sqrt{P_{\max}}}
 ```
 
 ```math
-\Delta B = L \times (\sqrt{P} - \sqrt{P_{\min}})
+\Delta B = \frac{L \times (\sqrt{P} - \sqrt{P_{\min}})}{2^{128}}
 ```
 
-The program rounds required deposit amounts up and withdrawal or swap output amounts down. Token A calculations also guard against values larger than `u64::MAX`.
+Deposit amounts are rounded up. Withdrawal and swap output amounts are rounded down. An amount larger than `u64::MAX` fails.
+
+See [Concentrated Liquidity](/core-products/damm-v2/concentrated-liquidity) for what a range does.
 
 ## Compounding Liquidity
 
-In compounding mode, DAMM v2 uses full-range constant-product liquidity and prices the pool from reserves:
+A compounding pool is a full-range constant-product pool priced from its reserves:
 
 ```math
 \text{token A reserve} \times \text{token B reserve} = k
@@ -59,77 +69,87 @@ In compounding mode, DAMM v2 uses full-range constant-product liquidity and pric
 P = \frac{\text{token B reserve}}{\text{token A reserve}}
 ```
 
-At initialization, compounding mode derives reserves from liquidity and square-root price:
+An exact-in swap pays out, rounded down:
+
+```math
+\text{Amount Out} = \frac{\text{Output Reserve} \times \text{Amount In}}{\text{Input Reserve} + \text{Amount In}}
+```
+
+At creation, the reserves come from the liquidity and the square-root price:
 
 ```math
 A_0 = \left\lceil \frac{L}{\sqrt{P}} \right\rceil
-```
-
-```math
+\qquad
 B_0 = \left\lceil \frac{L \times \sqrt{P}}{2^{128}} \right\rceil
 ```
 
-The first position receives:
+The first position receives the requested liquidity minus the dead liquidity, which stays in the pool:
 
 ```math
 L_{\text{position}} = L - (100 \ll 64)
 ```
 
-because `100 << 64` is kept as dead liquidity in the pool.
-
 ## Trading Fees
 
-DAMM v2 fee rates are stored as numerators over `1,000,000,000`:
+Fee rates are numerators over `1,000,000,000`:
 
 ```math
 \text{Total Fee Numerator} = \min(\text{Base Fee Numerator} + \text{Dynamic Fee Numerator}, \text{Pool Fee Cap})
 ```
 
-For fees taken from an amount that already includes the fee, the program rounds the fee up:
+When the fee is taken from an amount that includes it:
 
 ```math
 \text{Trading Fee} = \left\lceil \frac{\text{Included Amount} \times \text{Fee Numerator}}{1{,}000{,}000{,}000} \right\rceil
 ```
 
-For fees added to an amount that excludes the fee:
+When the fee is added to an amount that excludes it, such as an exact-out swap:
 
 ```math
 \text{Included Amount} = \left\lceil \frac{\text{Excluded Amount} \times 1{,}000{,}000{,}000}{1{,}000{,}000{,}000 - \text{Fee Numerator}} \right\rceil
 ```
 
-After the trading fee is calculated, DAMM v2 splits it:
+The trading fee is then split:
 
 ```math
-\text{Protocol Fee} = \left\lfloor \text{Trading Fee} \times \frac{\text{Protocol Fee Percent}}{100} \right\rfloor
+\text{Protocol Fee} = \left\lfloor \frac{\text{Trading Fee} \times \text{Protocol Fee Percent}}{100} \right\rfloor
 ```
 
 ```math
-\text{LP Fee Before Compounding} = \text{Trading Fee} - \text{Protocol Fee}
+\text{LP Fee} = \text{Trading Fee} - \text{Protocol Fee}
 ```
 
-If the pool uses compounding mode, the LP fee can be split again:
+In a compounding pool, the LP fee is split again:
 
 ```math
-\text{Compounding Fee} = \left\lfloor \text{LP Fee Before Compounding} \times \frac{\text{Compounding Fee Bps}}{10{,}000} \right\rfloor
+\text{Compounding Fee} = \left\lfloor \frac{\text{LP Fee} \times \text{Compounding Fee Bps}}{10{,}000} \right\rfloor
+\qquad
+\text{Claimable Fee} = \text{LP Fee} - \text{Compounding Fee}
+```
+
+With a referral account, the referral fee comes out of the protocol fee:
+
+```math
+\text{Referral Fee} = \left\lfloor \frac{\text{Protocol Fee} \times \text{Referral Fee Percent}}{100} \right\rfloor
+```
+
+The protocol fee percent is `20` on new pools and configs, and the referral percent is `20` of the protocol fee.
+
+Claimable fees are tracked per unit of liquidity, scaled by `2^128`. A position collects the growth since its last checkpoint:
+
+```math
+\text{Fee Per Liquidity} \mathrel{+}= \left\lfloor \frac{\text{Claimable Fee} \times 2^{128}}{\text{Total Liquidity}} \right\rfloor
 ```
 
 ```math
-\text{Claimable Fee} = \text{LP Fee Before Compounding} - \text{Compounding Fee}
+\text{Position Fee} = \left\lfloor \frac{\text{Position Liquidity} \times \text{Fee Per Liquidity Growth}}{2^{128}} \right\rfloor
 ```
 
-`compounding_fee_bps` of `0` makes the compounding fee `0`, so the claimable fee is the whole LP fee. The pool is still in compounding mode.
-
-If a referral is present, the referral fee is taken from the protocol fee:
-
-```math
-\text{Referral Fee} = \left\lfloor \text{Protocol Fee} \times \frac{\text{Referral Fee Percent}}{100} \right\rfloor
-```
-
-DAMM v2's default protocol fee percent is `20`, and the referral fee percent is `20` of the protocol fee when a referral account is used.
+The base fee formulas are on the [Time Scheduler](/core-products/damm-v2/fees/time-scheduler#the-math) and [Market Cap Scheduler](/core-products/damm-v2/fees/market-cap-scheduler#the-math) pages.
 
 ## Dynamic Fee
 
-Dynamic fees use a volatility accumulator. When price changes quickly, the accumulator rises. When the market calms down, it decays.
+The dynamic fee comes from a volatility accumulator, which rises with price movement and fades over time:
 
 ```math
 \text{Dynamic Fee Numerator} =
@@ -138,20 +158,20 @@ Dynamic fees use a volatility accumulator. When price changes quickly, the accum
 \right\rceil
 ```
 
-In the current implementation, dynamic fee `bin_step` must be `1` bps and `bin_step_u128` must match the default 1 bps fixed-point value. `filter_period` must be lower than `decay_period`, and both `variable_fee_control` and `max_volatility_accumulator` are capped at `0xffffff`.
+`bin_step` must be `1` bps and `bin_step_u128` must be the matching fixed-point value. `filter_period` must be lower than `decay_period`. `variable_fee_control` and `max_volatility_accumulator` are capped at `0xffffff`. See [Dynamic Fees](/core-products/damm-v2/fees/dynamic-fees) for how the accumulator moves.
 
 ## Liquidity Mining Rewards
 
-DAMM v2 liquidity mining distributes reward tokens by position liquidity:
-
 ```math
-\text{Reward Per Liquidity} = \frac{\text{Elapsed Time} \times \text{Reward Rate}}{\text{Total Pool Liquidity}}
+\text{Reward Per Liquidity} \mathrel{+}= \frac{\text{Elapsed Seconds} \times \text{Reward Rate}}{\text{Total Pool Liquidity}}
 ```
 
 ```math
-\text{Position Reward} = \text{Position Liquidity} \times \text{Reward Per Liquidity Since Last Checkpoint}
+\text{Position Reward} = \text{Position Liquidity} \times \text{Reward Per Liquidity Growth}
 ```
 
-This means LPs earn rewards in proportion to their share of pool liquidity. Unlocked, vesting, and permanently locked liquidity can all count toward rewards because the position's total liquidity is used for reward accounting.
+The reward rate is stored scaled by `2^64`, and `reward_per_token_stored` is scaled by `2^128`. Unlocked, vesting and permanently locked liquidity all count. Integer division truncates the remainder.
 
-The reward rate is stored as a fixed-point value scaled by `2^64`. Reward-per-liquidity growth is a `U256` in `reward_per_token_stored`, scaled by `2^128`. That field wraps when a step does not fit. A position takes the wrapped difference and clamps a pending reward above `u64::MAX`. `fee_a_per_liquidity` and `fee_b_per_liquidity` wrap the same way, and a pending fee above `u64::MAX` is clamped. Integer division truncates the remainder.
+## Wrapping and Clamping
+
+`reward_per_token_stored`, `fee_a_per_liquidity` and `fee_b_per_liquidity` are `U256` counters that wrap. A position takes the wrapped difference. A pending reward or fee above `u64::MAX` is clamped to `u64::MAX`.

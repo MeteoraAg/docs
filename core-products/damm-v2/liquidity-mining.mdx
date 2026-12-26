@@ -1,103 +1,101 @@
 ---
 title: "DAMM v2 Liquidity Mining"
 sidebarTitle: "Liquidity Mining"
-description: "Learn how DAMM v2 distributes built-in liquidity mining rewards directly to LP positions."
-llmsDescription: "DAMM v2 liquidity mining for cp-amm 0.2.6. Covers two reward slots, duration limits, funder permissions, reward_per_token_stored wrapping, pending rewards clamped at u64::MAX, withdraw_dead_liquidity_reward on compounding pools, empty-liquidity carry-forward, and Token 2022 reward mints."
+description: "Pay your pool's LPs in up to two extra tokens, with nothing for them to stake."
+llmsDescription: "DAMM v2 liquidity mining: two reward slots, a worked weekly reward, who can initialize and fund a slot, duration limits of 1 day to 1 year, funding during a campaign, pro-rata accounting by total position liquidity, claiming, empty-liquidity periods and carry forward, frozen reward vaults, dead liquidity rewards on compounding pools, counter wrapping and u64 clamping, and Token 2022 reward mints."
 ---
 
-DAMM v2 has liquidity mining built into the pool program. Projects can fund reward campaigns directly on a pool, and LP positions earn those rewards automatically while they provide liquidity.
+Put reward tokens into a DAMM v2 pool, choose how long they should last, and every position earns them by holding liquidity. LPs do not stake, wrap or move anything.
 
-There is no separate staking contract, no LP token wrapping, and no extra staking step for LPs. If a position has eligible liquidity, it can accrue rewards.
+## What a Position Earns
 
-## How It Works
+A campaign funds 300,000 REWARD over 30 days, which is 10,000 per day. Your position holds 2% of the pool's liquidity:
 
-Each DAMM v2 pool has up to two reward slots. Once a reward slot is initialized, it cannot return to the uninitialized state. A reward slot defines:
+| Period | Pool pays out | You earn |
+| --- | --- | --- |
+| 1 day | 10,000 | About 200 |
+| 1 week | 70,000 | About 1,400 |
+| 30 days | 300,000 | About 6,000 |
 
-- The reward token mint.
-- The reward vault that holds funded tokens.
-- The funder that can add reward tokens.
-- The reward duration.
-- The reward rate over time.
+Your share follows the pool. If other LPs double the total liquidity, your 2% becomes 1% and you earn half as much from then on.
 
-As time passes, rewards accrue across the pool and are assigned to positions based on each position's share of total liquidity.
+## How Rewards Accrue
+
+Rewards are released evenly over the campaign, every second, and split by each position's share of the total liquidity:
 
 ```math
 \text{Position Share} = \frac{\text{Position Liquidity}}{\text{Total Pool Liquidity}}
 ```
 
-If a position owns 10% of the pool liquidity during a reward period, it earns roughly 10% of the emitted rewards for that period.
+Total position liquidity counts: unlocked, vesting and permanently locked. A team can lock liquidity and still earn from the same campaign as everyone else.
 
-## What Counts as Liquidity
+Rewards stay pending on the position until claimed by the NFT holder or an approved [delegate](/core-products/damm-v2/nft-positions#delegates). Amounts are rounded down.
 
-DAMM v2 uses total position liquidity for reward accounting. That can include:
-
-- Unlocked liquidity.
-- Vesting liquidity.
-- Permanently locked liquidity.
-
-This is important for launches and treasuries. A team can lock liquidity for commitment and still let that liquidity participate in the same reward campaign as other LP liquidity.
-
-## Reward Campaign Lifecycle
+## Run a Campaign
 
 <Steps>
   <Step title="Initialize a reward slot">
-    The pool creator or an authorized operator sets up reward slot 0 or 1 with a reward mint, funder, and duration.
+    Choose slot 0 or 1, the reward mint, the funder wallet and the duration. A slot that has been initialized stays initialized, with the same mint.
   </Step>
-  <Step title="Fund the reward vault">
-    The funder sends reward tokens into the vault. DAMM v2 calculates the reward rate over the active duration.
+  <Step title="Fund it">
+    The funder sends reward tokens to the slot's vault. Funding starts the campaign: the amount is spread over the full duration from that moment.
   </Step>
-  <Step title="LP positions accrue rewards">
-    Positions earn rewards over time based on their share of total liquidity.
-  </Step>
-  <Step title="Position owners claim rewards">
-    Rewards remain pending on the position until the position owner claims them.
+  <Step title="LPs earn and claim">
+    Positions accrue rewards while they hold liquidity. Claiming works during and after the campaign.
   </Step>
 </Steps>
 
-## Reward Limits
-
-| Feature | DAMM v2 Behavior |
+| Action | Who can do it |
 | --- | --- |
-| Reward slots | Up to 2 per pool |
-| Minimum reward duration | 1 day |
-| Maximum reward duration | 1 year |
-| Reward accounting | Pro-rata by position liquidity |
-| Separate staking contract | Not required |
-| Token 2022 reward tokens | Supported with the same permissionless extensions and token badge rules as pool mints |
+| Initialize slot 0, change its duration or funder | The pool creator or an authorized operator |
+| Initialize slot 1, change its duration or funder | An authorized operator |
+| Fund a slot | Only the slot's configured funder |
 
-<Note>
-  Only the configured funder can fund a reward slot. Reward duration can be updated separately, but it must remain within the 1 day to 1 year limit.
-</Note>
+| Feature | Limit |
+| --- | --- |
+| Reward slots | 2 per pool |
+| Duration | 1 day to 1 year |
+| Duration change | Only after the current campaign has ended |
 
-## Why It Matters
+### Fund Again Before It Ends
 
-Liquidity mining helps projects bootstrap deeper markets. Instead of asking LPs to provide liquidity only for trading fees, a project can add reward tokens that make participation more attractive during key market phases.
+Funding during a campaign adds what is left to the new amount and starts a fresh period of the full duration. In the example above, after 10 days 200,000 REWARD are left. Add 100,000 and the pool pays 300,000 over the next 30 days, still about 10,000 per day. Add less than what has already been paid out and the daily rate drops.
+
+See [Initialize and Claim Rewards](/developer-guides/damm-v2/typescript-sdk/examples#initialize-and-claim-rewards) for the code.
+
+## Time Without Liquidity
+
+Rewards for seconds in which the pool has no liquidity are paid to nobody. The pool counts that time. This happens in concentrated pools only, because a compounding pool always keeps its dead liquidity. In the example above, one empty day sets aside about 10,000 REWARD.
+
+At the next funding, the funder chooses:
+
+| Choice | What happens |
+| --- | --- |
+| Carry forward | The set-aside rewards are added to the new campaign |
+| Do not carry forward | The funder must first withdraw them, which is possible after the campaign has ended |
+
+## Special Cases
+
+| Case | What happens |
+| --- | --- |
+| The reward vault is frozen | A claim with a pending reward fails unless it passes `skip_reward`, which clears the pending reward without sending it |
+| Compounding pools | The reward share of the dead liquidity (`100 << 64`) belongs to no position. The funder can take it back with `withdraw_dead_liquidity_reward`. Quote it with `getDeadLiquidityReward` |
+| Token 2022 reward mints | Supported under the same [extension and token badge rules](/core-products/damm-v2/token-2022-support) as pool mints |
+| Token 2022 transfer fees | The campaign is built from the amount that reaches the vault, and a claim receives the amount after the fee |
+
+## Counters for Integrators
+
+`reward_per_token_stored` is a running `U256` counter that wraps. Read the difference between two values with wrapping subtraction. `fee_a_per_liquidity` and `fee_b_per_liquidity` behave the same way. If a position's pending reward or fee does not fit in a `u64`, the program stores `u64::MAX` and continues.
+
+The dead liquidity checkpoints are wrapped to a `u64`: `dead_liquidity_reward_checkpoint` for `withdraw_dead_liquidity_reward`, and `dead_liquidity_fee_checkpoint` for `claim_protocol_fee2`.
+
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Launch Incentives" icon="rocket" iconType="solid">
-    Reward early LPs during the first days or weeks of a new pool.
+  <Card title="Run a Campaign in Code" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples#initialize-and-claim-rewards">
+    Initialize, fund and claim with the SDK.
   </Card>
-  <Card title="Sticky Liquidity" icon="magnet" iconType="solid">
-    Encourage LPs to keep capital in the pool through important growth periods.
-  </Card>
-  <Card title="No Separate Staking" icon="layer-group" iconType="solid">
-    Rewards accrue directly to DAMM v2 positions, reducing operational complexity.
-  </Card>
-  <Card title="Position-Aware Rewards" icon="image" iconType="solid">
-    Rewards are tied to NFT positions, making incentives easier to track and compose.
+  <Card title="NFT Positions" icon="image" iconType="solid" href="/core-products/damm-v2/nft-positions">
+    See how rewards follow a position through transfers and splits.
   </Card>
 </CardGroup>
-
-## Empty Liquidity Periods
-
-If a reward campaign is active but the pool has no liquidity, DAMM v2 tracks the number of empty-liquidity seconds. On the next funding, the funder can carry that ineligible reward value forward into the new reward window. If they do not carry it forward, the ineligible reward must be withdrawn before funding again.
-
-## Growth Past the Field Limit
-
-`reward_per_token_stored` is a `U256`. Funding a reward while pool liquidity is very small can make one growth step larger than that field. The field wraps, and a position reads the difference with wrapping subtraction. If the position's new pending reward does not fit in a `u64`, the program stores `u64::MAX` and continues. The same wrap applies to `fee_a_per_liquidity` and `fee_b_per_liquidity`.
-
-On a compounding pool, the funder can call `withdraw_dead_liquidity_reward` for the reward share of `DEAD_LIQUIDITY` (`100 << 64`). That share is not owned by any position. The checkpoint is the quotient wrapped to a `u64`. `claim_protocol_fee2` uses the same wrap for `dead_liquidity_fee_checkpoint`. Quote the reward with `getDeadLiquidityReward`.
-
-## Product Takeaway
-
-DAMM v2 liquidity mining is designed for simple, native LP incentives. Projects can fund reward campaigns, LPs can earn without staking elsewhere, and positions keep trading fees, locks, and rewards under one NFT-backed ownership model.

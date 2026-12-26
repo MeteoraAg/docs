@@ -1,52 +1,68 @@
 ---
 title: "DAMM v2 Concentrated Liquidity"
 sidebarTitle: "Concentrated Liquidity"
-description: "Learn how DAMM v2 concentrated liquidity uses a fixed price range to focus pool liquidity."
-llmsDescription: "Explains DAMM v2 concentrated liquidity, covering fixed minimum and maximum square-root price bounds, initial price validation, token amount calculations, swap behavior at range edges, partial fills, rounding, and when concentrated mode is preferable to compounding mode."
+description: "The same $10,000 can quote a 1,000 USDC buy at 1.06 instead of 1.20. See how a price range does that and how to choose one."
+llmsDescription: "Explains DAMM v2 concentrated liquidity: a fixed minimum and maximum square-root price set at creation and shared by all positions, a worked depth comparison with a full range, range choices, deposit token ratios by current price, the amount formulas and rounding, initial price validation, single-sided pool creation, swap behavior at the range edges including PriceRangeViolation and partial fill, and when to use compounding mode instead."
 ---
 
-DAMM v2 concentrated liquidity lets a pool focus liquidity inside a chosen price range. Instead of using an unbounded constant-product curve, the pool creator sets lower and upper price bounds when the pool is initialized.
+Set a minimum and a maximum price for your pool, and all its liquidity works between them. Traders get a better price from the same money, and LPs can earn more fees for each dollar they put in.
 
-This makes liquidity more efficient when a market has an expected trading area. More of the deposited capital can sit near the current price, giving traders better depth and giving LPs more fee exposure per dollar deployed.
+## What a Range Buys You
 
-## How It Works
+Put 5,000 TOKEN and 5,000 USDC into a pool that opens at 1 USDC per TOKEN, then buy with 1,000 USDC (fees left out):
 
-A concentrated DAMM v2 pool has three important square-root price values:
+| | Full range | Range from 0.50 to 2.00 |
+| --- | --- | --- |
+| TOKEN received | 833.33 | 944.66 |
+| Average price paid | 1.200 | 1.059 |
+| Pool price after the buy | 1.44 | 1.12 |
 
-- **Minimum price**: the lower bound of the pool's active range.
-- **Maximum price**: the upper bound of the pool's active range.
-- **Current price**: the live pool price between those bounds.
+Around the opening price, the ranged pool is about 3.4 times deeper. The limit is that it can only take buys up to about 7,071 USDC before the price reaches 2.00.
 
-When the current price is inside the range, swaps can use the pool's liquidity. If an exact-in or exact-out swap would move price beyond the lower or upper boundary, the instruction returns a price-range violation. The partial-fill swap path can consume only the amount that moves the pool to the boundary and return the unused input amount.
+## Choose a Range
 
-<Info>
-  Concentrated pools require `sqrt_min_price < sqrt_max_price`, both bounds inside DAMM v2's global price limits, and an initial square-root price inside the configured range.
-</Info>
+The same $10,000 and the same 1,000 USDC buy:
 
-## Why Concentrate Liquidity
+| Range around 1.00 | Depth compared with full range | TOKEN received | Buys it can take before the upper price |
+| --- | --- | --- | --- |
+| 0.80 to 1.25 | 9.5x | 979.32 | About 5,590 USDC |
+| 0.50 to 2.00 | 3.4x | 944.66 | About 7,071 USDC |
+| 0.10 to 10.00 | 1.5x | 879.70 | About 15,811 USDC |
 
-In a full-range pool, liquidity is available across the entire price curve. That is simple, but a large part of the capital may sit far away from where trading actually happens.
+| You want | Choose |
+| --- | --- |
+| The best price near an expected level, such as a stable or correlated pair | A narrow range |
+| Room for the price to move, such as a new token | A wide range |
+| To never run out of range and let the pool deepen by itself | [Compounding Liquidity](/core-products/damm-v2/compounding-liquidity) |
 
-Concentrated liquidity narrows the active range, so capital can work harder around the prices that matter.
+<Warning>
+  The range is set when the pool is created and cannot change. Every position in the pool shares it. DAMM v2 positions do not have their own ranges.
+</Warning>
 
-<CardGroup cols={2}>
-  <Card title="Better Depth Near Target Price" icon="water" iconType="solid">
-    More liquidity can be placed around the expected trading range, improving execution for traders.
-  </Card>
-  <Card title="More Efficient LP Capital" icon="chart-line" iconType="solid">
-    LPs can earn fees from a more focused liquidity range instead of spreading capital thinly.
-  </Card>
-  <Card title="Launch Price Control" icon="rocket" iconType="solid">
-    Token teams can design pool ranges around expected launch, migration, or listing prices.
-  </Card>
-  <Card title="Integrator Flexibility" icon="puzzle-piece" iconType="solid">
-    Launchpads and protocols can create pools with standardized or custom price-range behavior.
-  </Card>
-</CardGroup>
+## What Happens at the Edges
+
+| Swap | Result when it would push the price past a bound |
+| --- | --- |
+| Exact in or exact out | Fails with `PriceRangeViolation` |
+| Partial fill | Fills up to the bound and leaves you the unused input |
+
+Swaps in the other direction keep working and bring the price back into the range.
 
 ## Deposit Ratios
 
-In a concentrated pool, the current price determines the token ratio needed to add liquidity. The program calculates token amounts from the current price and the fixed range:
+The current price decides how much of each token a position needs. These amounts give the same liquidity in the 0.50 to 2.00 pool:
+
+| Current price | TOKEN | USDC |
+| --- | --- | --- |
+| 0.50 (minimum) | 12,071.07 | 0 |
+| 0.75 | 7,640.90 | 2,712.91 |
+| 1.00 | 5,000.00 | 5,000.00 |
+| 1.50 | 1,867.40 | 8,836.63 |
+| 2.00 (maximum) | 0 | 12,071.07 |
+
+The closer the price is to the minimum, the more token A a position holds. The closer it is to the maximum, the more token B.
+
+The program computes the amounts from the liquidity `L`, the current price and the range:
 
 ```math
 \Delta A = L \times \frac{\sqrt{P_{\max}} - \sqrt{P}}{\sqrt{P_{\max}} \times \sqrt{P}}
@@ -56,44 +72,32 @@ In a concentrated pool, the current price determines the token ratio needed to a
 \Delta B = L \times (\sqrt{P} - \sqrt{P_{\min}})
 ```
 
-If the current price is closer to the lower side of the range, the pool needs more token A. If the current price is closer to the upper side of the range, the pool needs more token B.
+Deposits are rounded up. Withdrawals and swap outputs are rounded down, so the pool never receives too little or pays out too much.
 
-This is not a UI quirk. It is how concentrated liquidity represents exposure across the selected price range.
+### Launch With Only Your Token
 
-<Note>
-  When adding liquidity or making initial deposits, required token amounts are rounded up. Conversely, withdrawals and swap outputs are rounded down. This ensures the pool does not receive too little or pay out too much due to integer math.
-</Note>
+Open the pool with the initial price equal to the minimum price, and the first position needs token A only. Buyers supply the token B as the price rises. The SDK's `preparePoolCreationSingleSide` computes the liquidity for this case.
 
-## Range Selection
+## Creation Rules
 
-Choosing a range is a product decision:
-
-| Range Choice | Product Effect |
+| Rule | Limit |
 | --- | --- |
-| Narrower range | More capital efficiency near the target price, but less room for price movement |
-| Wider range | More room for trading across price movement, but less concentrated depth |
-| Full range | Broadest concentrated range, but not the same as compounding mode |
+| Order of the bounds | `sqrt_min_price < sqrt_max_price` |
+| Global price limits | Both bounds between `MIN_SQRT_PRICE` (`4295048016`) and `MAX_SQRT_PRICE` (`79226673521066979257578248091`) |
+| Opening price | Inside the range, bounds included |
 
-<Warning>
-  In concentrated liquidity mode, the price range is set when the pool is created. DAMM v2 positions do not choose independent per-position ranges.
-</Warning>
+Launchpads can fix a range in a config, so every pool created from it gets the same range and fees.
 
-## Best Use Cases
+## Next Steps
 
-<AccordionGroup>
-  <Accordion title="Launch Pools With Expected Price Bands">
-    A project can configure liquidity around a launch or migration price so early trading has stronger depth near the expected market.
-  </Accordion>
-  <Accordion title="Stable or Correlated Token Pairs">
-    Pairs that usually trade in a known band can use a tighter range to make liquidity more efficient.
-  </Accordion>
-  <Accordion title="Launchpad Pool Templates">
-    Launchpads can create repeatable configurations for markets that need the same range and fee behavior.
-  </Accordion>
-</AccordionGroup>
-
-## Concentrated vs Compounding
-
-Concentrated liquidity is best when the pool needs a specific price range. Compounding liquidity is best when the pool should behave as a full-range constant-product market where a share of LP fees can automatically grow reserves.
-
-If you need a custom minimum and maximum price, use concentrated liquidity. If you need auto-compounding full-range reserves, use [DAMM v2 Compounding Liquidity](/core-products/damm-v2/compounding-liquidity).
+<CardGroup cols={2}>
+  <Card title="Compounding Liquidity" icon="arrows-rotate" iconType="solid" href="/core-products/damm-v2/compounding-liquidity">
+    Compare the full-range mode that reinvests fees.
+  </Card>
+  <Card title="Set the Fees" icon="percent" iconType="solid" href="/core-products/damm-v2/fees/overview">
+    Decide what each swap in the range pays.
+  </Card>
+  <Card title="Create the Pool" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples#create-a-customizable-pool">
+    Turn your range and opening price into a pool with the SDK.
+  </Card>
+</CardGroup>
