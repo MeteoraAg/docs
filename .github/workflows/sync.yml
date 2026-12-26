@@ -1,0 +1,73 @@
+name: Sync
+
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: API specs and SDK reference
+    if: github.repository == 'MeteoraAg/docs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BRANCH: automation/sync
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Sync API specs
+        run: node .github/scripts/sync-openapi.mjs
+
+      - name: Sync SDK reference
+        run: node .github/scripts/sync-sdk-reference.mjs
+
+      - name: Commit changes
+        id: commit
+        run: |
+          git add --all
+          if git diff --cached --quiet; then
+            echo "Everything is up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$BRANCH"
+          git commit --quiet --message "docs: sync API specs and SDK reference"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      # A pull request opened with the workflow token does not start other workflows, so the checks run here.
+      - name: Check the result
+        if: steps.commit.outputs.changed
+        run: |
+          node .github/scripts/check-redirects.mjs HEAD^1 HEAD
+          npx --yes mint@4.3.205 validate --no-build
+          npx --yes mint@4.3.205 broken-links --check-anchors --check-redirects --check-snippets
+
+      - name: Open or update the pull request
+        if: steps.commit.outputs.changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --head "$BRANCH" --base main \
+              --title "docs: sync API specs and SDK reference" \
+              --body "The production API specs, an SDK's docs.md or an npm version changed. These pages are generated, so review the diff for endpoints or functions that need a new guide."
+          fi

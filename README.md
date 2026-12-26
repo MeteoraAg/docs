@@ -1,17 +1,78 @@
 # Meteora Documentation
 
-All things Meteora.
+The source of [docs.meteora.ag](https://docs.meteora.ag).
 
-### Development
+## Preview Your Changes
 
-Install the [Mintlify CLI](https://www.npmjs.com/package/mintlify) to preview the documentation changes locally:
+You need Node.js 22.20 or later. Install the [Mintlify CLI](https://www.npmjs.com/package/mint), then run it from the folder that holds `docs.json`:
 
+```bash
+npm install --global mint
+mint dev
 ```
-npm i -g mintlify
+
+Run the same checks as CI before you open a pull request:
+
+```bash
+mint validate --no-build
+mint broken-links --check-anchors --check-redirects --check-snippets
+node .github/scripts/check-redirects.mjs origin/main HEAD
 ```
 
-Run the following command at the root of Meteora's documentation (where `docs.json` is located):
+The last command compares commits, so commit first.
 
+## What Lives Where
+
+| Folder | Contents |
+| --- | --- |
+| `get-started`, `core-products`, `helper-products` | What each product does and why |
+| `user-guides` | How to use the app, with animated replicas |
+| `developer-guides` | Programs, SDKs and changelogs |
+| `api-reference` | REST APIs |
+| `invent`, `agents`, `protocol`, `resources` | Meteora Invent, agent tools, MET and audits |
+| `snippets/app-replica.jsx`, `app-replica.css` | The app replicas |
+| `.github/scripts` | The scripts that generate pages |
+| `.mintlify` | Rules and automations for the Mintlify agent |
+
+## Generated Pages
+
+Two scripts keep these pages in step with production. The Sync workflow runs both every day and opens a pull request when something changed. You can also run them yourself, with `--check` to only report.
+
+| Script | Writes | From |
+| --- | --- | --- |
+| `sync-openapi.mjs` | API endpoint pages and tables | The production OpenAPI specs |
+| `sync-sdk-reference.mjs` | SDK reference pages and the version table | `docs.md` in each SDK repository, and npm |
+
+To add an API or an SDK, add it to `.github/scripts/sources.mjs`. To fix a generated SDK page, edit `docs.md` in the SDK repository and publish a release.
+
+## App Replicas
+
+```mdx
+import { AppReplica } from "/snippets/app-replica.jsx";
+
+<AppReplica scene="dlmm-position" />
 ```
-npx mintlify dev
+
+Each scene in `snippets/app-replica.jsx` is a list of steps, and each step has a caption and a list of actions: `cam`, `to`, `click`, `drag`, `set`, `type` and `wait`. When the app changes, update the scene and check it at desktop and phone width.
+
+## Mintlify Automations
+
+Each file in `.mintlify/automations` is one automation. They open pull requests and never merge them.
+
+| Automation | Runs when | Updates |
+| --- | --- | --- |
+| `sdk-releases` | An SDK repository changes | Changelogs, SDK guides, examples and program pages |
+| `program-releases` | An open-source program repository changes | Changelogs, program pages and product pages |
+| `invent` | `meteora-invent` changes | Invent and Agent Skill pages |
+| `audits` | `audits` changes | Audit pages |
+| `weekly-check` | Every Monday | The product that has gone longest without an update |
+
+To create them, install the Mintlify GitHub App on every repository the file names, then run:
+
+```bash
+mint login
+mint config set subdomain <your-subdomain>
+mint automations create --file .mintlify/automations/sdk-releases.yaml
 ```
+
+A change to a file here does not change the automation. Delete it with `mint automations delete <id>` and create it again.
