@@ -156,7 +156,7 @@ export const Dialog = ({ id = "dialog", width = 520, title, children }) => (
 const NAV = "whitespace-nowrap text-sm font-medium flex px-2.5 py-2.5 justify-center items-center gap-1";
 
 // The header, footer and toast that surround every page.
-export const App = ({ page, toast, dialog, balance = "24.16", swapOpen, children }) => (
+export const App = ({ page, toast, dialog, balance = "24.16", children }) => (
   <div className={tw("relative flex h-full flex-col bg-v2-base-3 text-v2-text-primary")}>
     <div className={tw("absolute inset-x-0 top-0 h-[320px] bg-cover")} style={{ backgroundImage: "url(/assets/replica/header.svg)" }} />
     <div className={tw("relative flex h-[50px] shrink-0 items-center justify-between gap-4 py-2 pl-5 pr-4")}>
@@ -204,7 +204,7 @@ export const App = ({ page, toast, dialog, balance = "24.16", swapOpen, children
     </div>
     <div className={tw("relative min-h-0 flex-1")}>{children}</div>
     <div className={tw("relative z-30 flex h-[33px] shrink-0 items-stretch border-t border-v2-border-tertiary bg-v2-base-0 text-xs leading-4")}>
-      <div data-r="footer-swap" className={tw("flex items-center gap-1 border-r border-v2-border-tertiary px-3 text-v2-text-primary")}>{swapOpen ? <>{Icon({ n: "chevronDown", w: 16 })}Close</> : <><img src="/assets/replica/jupiter.svg" alt="" className={tw("h-4 w-4 rounded-full")} />Swap</>}</div>
+      <div data-r="footer-swap" className={tw("flex items-center gap-1 border-r border-v2-border-tertiary px-3 text-v2-text-primary")}><img src="/assets/replica/jupiter.svg" alt="" className={tw("h-4 w-4 rounded-full")} />Swap</div>
       <div className={tw("flex-1")} />
       <div className={tw("flex items-center gap-1 border-l border-v2-border-tertiary px-2.5")}>
         <div className={tw("flex size-4 items-end gap-[2px] px-[3px] pb-[3px]")}>{[6, 8, 10].map((h) => <span key={h} className={tw("w-[2px] rounded-full bg-v2-success-primary shadow-[0_0_4px_rgba(36,201,141,0.8)]")} style={{ height: h }} />)}</div>

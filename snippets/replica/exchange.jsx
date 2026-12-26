@@ -1,4 +1,4 @@
-// The Exchange page and the swap widget.
+// The Exchange page.
 import { Icon } from "/snippets/replica/icons.jsx";
 import { Replica } from "/snippets/replica/player.jsx";
 import { App, Button, Token, num, tw, usd } from "/snippets/replica/ui.jsx";
@@ -562,8 +562,8 @@ const Orders = ({ s }) => (
 
 const Handle = ({ className }) => <span className={tw(`absolute z-20 flex items-center justify-center rounded-full border border-v2-border-secondary bg-v2-base-2 px-[2px] py-[10px] text-v2-text-secondary ${className}`)}><Icon n="chevronRight" w={6} h={10} /></span>;
 
-const Page = ({ s, children }) => (
-  <App page="Exchange" toast={s.toast} balance={num(balances(s).sol)} swapOpen={s.swapOpen}>
+const Page = ({ s }) => (
+  <App page="Exchange" toast={s.toast} balance={num(balances(s).sol)}>
     <div className={tw("relative flex h-full pl-[6px] pr-[6px] pb-[6px]")}>
       <div className={tw("flex h-full w-[280px] shrink-0 flex-col gap-1 mr-1")}>
         <Discovery s={s} />
@@ -592,7 +592,6 @@ const Page = ({ s, children }) => (
       <Handle className="left-[278px] top-[116px] rotate-180" />
       <Handle className="left-[862px] top-[155px]" />
     </div>
-    {children}
   </App>
 );
 
@@ -637,89 +636,3 @@ export const exchangeScene = {
 };
 
 export const Exchange = () => <Replica scene={exchangeScene} />;
-
-const WidgetInput = ({ t, value, worth, balance, presets, active, loading, id }) => (
-  <div data-r={id} className={tw(`flex flex-col overflow-hidden rounded-lg border bg-v2-base-1 ${active ? "border-v2-primary-500" : "border-v2-border-secondary"}`)}>
-    <div className={tw(`flex items-center gap-2 px-3 py-1.5 ${active ? "bg-v2-base-3" : ""}`)}>
-      <TokenName t={t} caret />
-      <div className={tw("flex min-w-0 flex-1 flex-col items-end gap-0.5")}>
-        {loading ? <span className={`${tw("my-1 h-3 w-24 rounded bg-v2-gray-300")} animate-pulse`} /> : <Value dim={!value}>{value || "0.00"}</Value>}
-        <Sub>{usd(worth)}</Sub>
-      </div>
-    </div>
-    <div className={tw("h-px bg-v2-border-secondary")} />
-    <div className={tw("flex w-full items-center justify-between gap-3 px-3 py-1")}>
-      <span className={tw("flex items-center gap-1.5 text-xs font-medium text-v2-text-secondary")}><Icon n="wallet" w={12} />{balance}</span>
-      {presets && (
-        <div className={tw("flex shrink-0 items-center gap-1")}>
-          {["25%", "50%"].map((p) => <Preset key={p}>{p}</Preset>)}
-          <span className={tw("ml-1 flex size-5 items-center justify-center text-v2-text-secondary")}><Icon n="pencil" w={12} /></span>
-        </div>
-      )}
-    </div>
-  </div>
-);
-
-const Widget = ({ s }) => {
-  const [from, to] = s.flipped ? ["SOL", "USDC"] : ["USDC", "SOL"];
-  const amount = parseFloat(s.amount) || 0;
-  const out = s.flipped ? amount * 59.91 : amount / 59.95;
-  const quoted = amount > 0 && !s.typing && !s.quoting;
-  const held = { SOL: s.done ? "22.66" : "24.16", USDC: s.done ? "1,329.865" : "1,240" };
-  return (
-    <div data-r="widget" className={`${tw("absolute bottom-[8px] left-[8px] z-40 flex min-h-[370px] w-[356px] flex-col rounded-xl border border-v2-border-secondary bg-v2-base-0 shadow-[0_0_8px_rgba(13,13,26,0.5)]")} replica-in`}>
-      <div className={tw("flex items-center justify-between py-3 px-3")}>
-        <div className={tw("flex items-center gap-1.5")}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="#565676">{[5, 12, 19].flatMap((y) => [9, 15].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.6" />))}</svg>
-          <span className={tw("text-sm font-semibold leading-5 text-v2-text-primary")}>Swap</span>
-        </div>
-        <div className={tw("flex items-center gap-2.5 text-v2-text-tertiary")} style={{ fill: "currentColor" }}><Icon n="refresh" w={14} /><Icon n="x" w={20} /></div>
-      </div>
-      <div className={tw("flex flex-1 flex-col gap-2 px-2.5 pb-2")}>
-        <div className={tw("relative flex flex-col gap-2")}>
-          <WidgetInput id="from" t={from} value={s.amount} worth={amount * (s.flipped ? SOL : 1)} balance={held[from]} presets active />
-          <WidgetInput id="to" t={to} value={quoted ? String(Number(out.toFixed(3))) : ""} worth={quoted ? out * (s.flipped ? 1 : SOL) : 0} balance={held[to]} loading={s.quoting} />
-          <span data-r="flip" className={tw("absolute left-1/2 top-1/2 z-10 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-v2-border-secondary bg-v2-base-1 shadow-lg")}><span className={tw("rotate-[90deg] text-v2-text-primary")}><Icon n="swap" w={14} /></span></span>
-        </div>
-        <div data-r="quote" className={tw("flex flex-col gap-1.5 px-1 pt-1")}>
-          <span className={tw("text-sm leading-5 text-v2-text-primary")}>Summary</span>
-          {[["Rate", quoted ? <>{s.flipped ? "1 SOL ≈ 59.91 USDC" : "1 USDC ≈ 0.01668 SOL"}<Icon n="swap" w={12} /></> : "-"], ["Price Impact", "-"], ["Swap via", <><img src="/assets/replica/jupiter.svg" alt="" className={tw("h-[14px] w-[14px] rounded-full")} />Jupiter</>]].map(([label, value]) => (
-            <div key={label} className={tw("flex items-center justify-between gap-2 text-xs leading-4")}><span className={tw("text-v2-text-tertiary")}>{label}</span><span className={tw("flex items-center gap-1 text-v2-text-primary")}>{value}</span></div>
-          ))}
-        </div>
-      </div>
-      <div className={tw("rounded-b-xl bg-v2-base-0 px-3 py-2")}>
-        <Button id="swap" variant={s.quoting || s.busy || !quoted ? "disabled" : "primary"} className="w-full">{s.quoting && <Spin />}{s.quoting ? "Getting swap quotes" : s.busy ? "Swapping..." : "Swap"}</Button>
-      </div>
-    </div>
-  );
-};
-
-export const swapWidgetScene = {
-  label: "Swapping from the footer on any page",
-  initial: { open: false, flipped: false, amount: "", typing: false, quoting: false, busy: false, done: false, toast: null },
-  steps: [
-    {
-      title: "Open",
-      caption: "Press Swap in the footer to open the swap window on any page. Cmd or Ctrl + E works too.",
-      actions: [{ cam: "all", wait: 1000 }, { to: "footer-swap", click: true, set: { open: true }, wait: 700 }, { cam: "widget", wait: 2400 }],
-    },
-    {
-      title: "Amount",
-      caption: "Pick the two tokens and type how much to swap. The quote updates on its own.",
-      actions: [{ cam: "widget", wait: 500 }, { to: "flip", click: true, set: { flipped: true }, wait: 700 }, { to: "from", click: true, set: { typing: true }, wait: 200 }, { type: ["amount", "1.50"], wait: 300 }, { set: { typing: false, quoting: true }, wait: 900 }, { set: { quoting: false }, wait: 1800 }],
-    },
-    {
-      title: "Swap",
-      caption: "Check the rate, press Swap and approve it in your wallet. Jupiter finds the route.",
-      actions: [{ cam: "widget", wait: 600 }, { to: "swap", click: true, set: { busy: true }, wait: 1400 }, { set: { busy: false, done: true, amount: "", toast: ["Swap successful", "Swapped 1.5 SOL for 89.865 USDC"] }, wait: 1600 }, { cam: "all", wait: 2000 }],
-    },
-  ],
-  render: (s) => (
-    <Page s={{ ...START, token: "NOVA", toast: s.toast, swapOpen: s.open }}>
-      {s.open && <Widget s={s} />}
-    </Page>
-  ),
-};
-
-export const SwapWidget = () => <Replica scene={swapWidgetScene} />;
