@@ -1,131 +1,795 @@
 ---
 title: "Presale Vault Program Instructions"
 sidebarTitle: "Instructions"
-description: "Explore Presale Vault instructions for presale initialization, escrow creation, deposits, withdrawals, claims, creator actions, metadata, and operators."
-llmsDescription: "Explains the Presale Vault program instruction surface for the public Meteora presale program. Covers fixed-price setup, initialize_presale, Merkle root configs, permissionless and permissioned escrow creation, operator management, deposits, withdrawals, claims, remaining quote refunds, unsold base token actions, creator withdrawals, escrow refresh and close flows, permissioned server metadata, creator fee collection, instruction accounts, mode restrictions, and Token 2022 remaining accounts."
+description: "Accounts, arguments, signers and failure rules for every Presale Vault instruction."
+llmsDescription: "Reference for the 21 instructions of the Presale Vault presale program (release 0.1.1). Groups them into sale creation, escrow and allowlist setup, buyer and creator flows with signers and SDK builders, then gives each instruction its arguments, accounts in IDL order with writable and signer flags and PDA seeds, remaining accounts, checks, effects, errors and events. Includes the Fixed Price params account, the Merkle leaf format, deposit capping by mode, close escrow conditions and Token 2022 transfer hook remaining account slices."
 ---
 
-The `presale` IDL exposes the instructions below. Integrators should use the TypeScript SDK for transaction construction or build through CPI.
+The `presale` program has 21 instructions. Build them with the [TypeScript SDK](/developer-guides/presale-vault/typescript-sdk/getting-started), or by [CPI](/developer-guides/presale-vault/rust-integration/cpi). Every instruction ends its account list with `event_authority` and `program`, used to emit [events](/developer-guides/presale-vault/program/events).
 
-## Presale Initialization
+## Sale Creation
 
-| Instruction | Use | Notes |
+| Instruction | Signers | SDK |
 | --- | --- | --- |
-| `initialize_fixed_price_presale_args` | Creates the fixed-price extra-args account. | Required before initializing a fixed-price presale. Stores `q_price`, owner, presale address, and `disable_withdraw`. |
-| `initialize_presale` | Creates the main `Presale` account and base and quote vaults, then transfers presale base tokens into the base vault. | Used for fixed-price, prorata, and FCFS modes. Accepts `InitializePresaleArgs` and `RemainingAccountsInfo`. |
-| `close_fixed_price_presale_args` | Closes the fixed-price extra-args account. | The account has `has_one = owner` and closes rent to `owner`. |
+| [`initialize_fixed_price_presale_args`](#initialize_fixed_price_presale_args) | Payer | `Presale.createFixedPricePresale` |
+| [`initialize_presale`](#initialize_presale) | `base`, payer | `Presale.createFixedPricePresale`, `createProrataPresale`, `createFcfsPresale` |
+| [`close_fixed_price_presale_args`](#close_fixed_price_presale_args) | Params owner | `Presale.closeFixedPricePresaleArgs` |
 
-### `initialize_presale` Inputs
+## Escrows and Allowlists
 
-| Input | Meaning |
-| --- | --- |
-| `presale_params` | Caps, timestamps, whitelist mode, presale mode, unsold-token action, and early-end flag. |
-| `locked_vesting_params` | Immediate release bps, lock duration, vest duration, and immediate release timestamp. Zeroed values mean no locked vesting. |
-| `presale_registries` | One to five registry configs. Multiple registries require a permissioned whitelist mode. |
-| `remaining_account_info` | Token 2022 transfer-hook slices for the base mint, when required. |
-
-### Mode-specific Initialization
-
-| Mode | Additional behavior |
-| --- | --- |
-| Fixed price | Requires the fixed-price extra-args account as the first remaining account. Validates `q_price`, buyer-cap ranges, supply coverage, and min/max cap gap. |
-| Prorata | Allows oversubscription. If permissioned, each initialized registry must use buyer min cap `1` and buyer max cap equal to `presale_maximum_cap`. |
-| FCFS | Does not allow withdrawals after deposit. If permissioned, each initialized registry must use buyer min cap `1` and buyer max cap equal to `presale_maximum_cap`. |
-
-## Whitelist And Escrow Setup
-
-| Instruction | Use | Availability |
+| Instruction | Signers | SDK |
 | --- | --- | --- |
-| `create_permissionless_escrow` | Creates an `Escrow` for a buyer in registry index `0`. | Only when `whitelist_mode` is `Permissionless`. |
-| `create_permissioned_escrow_with_merkle_proof` | Creates an `Escrow` after verifying a Merkle proof against `MerkleRootConfig`. | Only when `whitelist_mode` is `PermissionWithMerkleProof`. |
-| `create_permissioned_escrow_with_creator` | Creates an `Escrow` authorized by a creator operator. | Only when `whitelist_mode` is `PermissionWithAuthority`. |
-| `create_merkle_root_config` | Creates a Merkle root config for a presale and version. | Only for Merkle proof presales before the presale ends. |
-| `close_merkle_root_config` | Closes a Merkle root config. | Allowed when the presale is not ongoing. |
-| `create_operator` | Creates an operator permission account for a creator and operator owner. | Used by authority-permissioned launches. |
-| `revoke_operator` | Closes an operator account back to the creator. | Requires the operator account to have the creator. |
-| `create_permissioned_server_metadata` | Stores a URL for Merkle proofs or authority partial-signing. | Only for Merkle proof or authority permissioned presales before the presale ends. |
-| `close_permissioned_server_metadata` | Closes the permissioned metadata account. | Allowed in any presale progress state. |
+| [`create_permissionless_escrow`](#create_permissionless_escrow) | Payer | `createPermissionlessEscrow`, `deposit` |
+| [`create_permissioned_escrow_with_merkle_proof`](#create_permissioned_escrow_with_merkle_proof) | Payer | `createPermissionedEscrowWithMerkleProof`, `deposit` |
+| [`create_permissioned_escrow_with_creator`](#create_permissioned_escrow_with_creator) | Operator key, payer | `createPermissionedEscrowWithCreator` |
+| [`create_operator`](#create_operator) | Creator | `createOperator` |
+| [`revoke_operator`](#revoke_operator) | Creator | `Presale.revokeOperator` |
+| [`create_merkle_root_config`](#create_merkle_root_config) | Sale owner | `createMerkleRootConfig` |
+| [`close_merkle_root_config`](#close_merkle_root_config) | Sale owner | `closeMerkleRootConfig` |
+| [`create_permissioned_server_metadata`](#create_permissioned_server_metadata) | Sale owner | `createPermissionedServerMetadata` |
+| [`close_permissioned_server_metadata`](#close_permissioned_server_metadata) | Sale owner | `closePermissionedServerMetadata` |
 
-### Permissioned Merkle Leaf
+## Buyers
 
-The program verifies a leaf derived from:
-
-| Leaf component | Source |
-| --- | --- |
-| Owner | `owner` account passed to `create_permissioned_escrow_with_merkle_proof`. |
-| Registry index | `params.registry_index`. |
-| Deposit cap | `params.deposit_cap`. |
-
-The Merkle proof uses a leaf prefix and sorted pair hashing in the on-chain verifier.
-
-## Buyer Flows
-
-| Instruction | Use | Notes |
+| Instruction | Signers | SDK |
 | --- | --- | --- |
-| `deposit` | Deposits quote tokens into the presale quote vault and updates the buyer escrow. | Only while progress is `Ongoing`. The `max_amount` argument excludes transfer fees and deposit fees. |
-| `withdraw` | Withdraws quote tokens from an escrow during the presale. | Only while progress is `Ongoing`, and only when the mode allows withdrawals. FCFS does not allow withdrawals. Fixed price can disable withdrawals. |
-| `claim` | Claims bought base tokens after a successful presale. | Only when progress is `Completed`. It refreshes pending claim amount before transferring. |
-| `withdraw_remaining_quote` | Withdraws refundable quote tokens. | Allowed for failed presales and completed prorata presales with oversubscription. Each escrow can do this once. |
-| `refresh_escrow` | Updates `pending_claim_token` for an escrow. | If the presale is completed, it calculates claimable amount for the current timestamp. |
-| `close_escrow` | Closes an escrow and sends rent to `rent_receiver`. | Escrow must be empty for the current lifecycle state. |
+| [`deposit`](#deposit) | Payer | `deposit` |
+| [`withdraw`](#withdraw) | Escrow owner | `withdraw` |
+| [`claim`](#claim) | Escrow owner | `claim` |
+| [`withdraw_remaining_quote`](#withdraw_remaining_quote) | Escrow owner | `withdrawRemainingQuote` |
+| [`refresh_escrow`](#refresh_escrow) | None | `refreshEscrow` |
+| [`close_escrow`](#close_escrow) | Escrow owner | `closeEscrow` |
 
-## Creator Flows
+## Creator Settlement
 
-| Instruction | Use | Notes |
+| Instruction | Signers | SDK |
 | --- | --- | --- |
-| `creator_withdraw` | Withdraws creator funds after the presale ends. | If completed, withdraws raised quote up to `presale_maximum_cap`. If failed, withdraws base supply. Can run once. |
-| `creator_collect_fee` | Collects deposit fees after a successful presale. | Can run once when progress is `Completed`. Prorata excludes the fee share tied to refunded overflow quote. |
-| `perform_unsold_base_token_action` | Burns or refunds unsold base tokens after completion. | Only after `Completed`, only once, and only when unsold base tokens exist. |
+| [`creator_withdraw`](#creator_withdraw) | Sale owner | `creatorWithdraw` |
+| [`creator_collect_fee`](#creator_collect_fee) | Sale owner | `creatorCollectFee` |
+| [`perform_unsold_base_token_action`](#perform_unsold_base_token_action) | None | `performUnsoldBaseTokenAction` |
 
-## Lifecycle Conditions
+## Remaining Accounts
 
-| Flow | Required state |
+Token 2022 mints with a transfer hook need the hook program's extra accounts. `RemainingAccountsInfo` tells the program how many to take:
+
+| `accounts_type` | Value | Mint |
+| --- | --- | --- |
+| `TransferHookBase` | `0` | Base mint |
+| `TransferHookQuote` | `1` | Quote mint |
+
+Each instruction accepts one side only. A type from the other side, or a length longer than the accounts left, fails with `InvalidRemainingAccountSlice`, and a repeated type fails with `DuplicatedRemainingAccountTypes`. Accounts that the instruction itself needs, such as the Fixed Price params account or the vault of `creator_withdraw`, come before the hook accounts. Pass an empty `slices` list for mints without a hook.
+
+## Instruction Reference
+
+### initialize_fixed_price_presale_args
+
+Creates the account that holds the price of a Fixed Price sale. Send it before `initialize_presale`, in the same transaction, as the SDK does.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializeFixedPricePresaleExtraArgs` | Fixed Price settings. |
+| `params.presale` | `Pubkey` | Address of the sale these settings belong to. |
+| `params.disable_withdraw` | `u8` | `1` stops withdrawals during the sale, `0` allows them. |
+| `params.q_price` | `u128` | Quote smallest units per base smallest unit, times `2^64`. |
+| `params.padding1` | `[u64; 8]` | Reserved. Pass zeros. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `fixed_price_presale_params` | Yes | No | The params account, created here. PDA seeds: `"fixed_price_param"`, `params.presale`. |
+| `owner` | No | No | Recorded as the account's owner, who can close it. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- `q_price` must be above zero (`InvalidTokenPrice`) and `disable_withdraw` must be `0` or `1` (`InvalidType`).
+- The price is checked against the caps and supply later, by `initialize_presale`.
+- Emits `EvtFixedPricePresaleArgsCreate`.
+
+### initialize_presale
+
+Creates the sale and its two token vaults and moves the full token supply into the base vault.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializePresaleArgs` | Sale settings. |
+| `params.presale_params` | `PresaleArgs` | Caps, timing and modes. |
+| `params.presale_params.presale_maximum_cap` | `u64` | Most quote token the creator can raise, without fees. |
+| `params.presale_params.presale_minimum_cap` | `u64` | Net deposits needed for the sale to complete. |
+| `params.presale_params.presale_start_time` | `u64` | Unix seconds. A past value means now. |
+| `params.presale_params.presale_end_time` | `u64` | Unix seconds when deposits close. |
+| `params.presale_params.whitelist_mode` | `u8` | `0` permissionless, `1` Merkle proof, `2` authority. |
+| `params.presale_params.presale_mode` | `u8` | `0` Fixed Price, `1` Pro Rata, `2` FCFS. |
+| `params.presale_params.unsold_token_action` | `u8` | `0` refund to the creator, `1` burn. |
+| `params.presale_params.disable_earlier_presale_end_once_cap_reached` | `u8` | `1` keeps a Fixed Price or FCFS sale open after the maximum cap fills. `0` or `1`. |
+| `params.presale_params.padding` | `[u8; 30]` | Reserved. Pass zeros. |
+| `params.locked_vesting_params` | `LockedVestingArgs` | Unlock schedule. All zeros means none. |
+| `params.locked_vesting_params.immediately_release_bps` | `u16` | Share that skips lock and vesting, in basis points. |
+| `params.locked_vesting_params.lock_duration` | `u64` | Seconds after the sale end before vesting starts. |
+| `params.locked_vesting_params.vest_duration` | `u64` | Seconds of linear vesting. |
+| `params.locked_vesting_params.immediate_release_timestamp` | `u64` | When the immediate share unlocks. `0` means when the sale completes. |
+| `params.locked_vesting_params.padding` | `[u8; 24]` | Reserved. Pass zeros. |
+| `params.padding` | `[u8; 32]` | Reserved. Pass zeros. |
+| `params.presale_registries` | `Vec<PresaleRegistryArgs>` | 1 to 5 registries, in index order. |
+| `params.presale_registries.buyer_minimum_deposit_cap` | `u64` | Smallest deposit balance a buyer can hold. |
+| `params.presale_registries.buyer_maximum_deposit_cap` | `u64` | Largest deposit balance a buyer can hold. |
+| `params.presale_registries.presale_supply` | `u64` | Base tokens sold to this registry. |
+| `params.presale_registries.deposit_fee_bps` | `u16` | Deposit fee in basis points, up to `5000`. |
+| `params.presale_registries.padding` | `[u8; 32]` | Reserved. Pass zeros. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_account_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_account_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale_mint` | No | No | Base mint, the token being sold. |
+| `presale` | Yes | No | The sale, created here. PDA seeds: `"presale"`, `base`, `presale_mint`, `quote_token_mint`. |
+| `presale_authority` | No | No | Program address that owns both token vaults. Fixed address `4Xgt6XKZiowAGNdPWngVAwpYbSwAmbBnRBPtCFXhrypc`. |
+| `quote_token_mint` | No | No | Quote mint. |
+| `presale_vault` | Yes | No | Base token vault, created here. PDA seeds: `"base_vault"`, `presale`. |
+| `quote_token_vault` | Yes | No | Quote token vault, created here. PDA seeds: `"quote_vault"`, `presale`. |
+| `payer_presale_token` | Yes | No | `payer`'s base token account, which funds the vault. |
+| `creator` | No | No | Recorded as the sale's `owner`. |
+| `base` | No | Yes | A key that makes the sale address unique. |
+| `payer` | Yes | Yes | Pays rent and supplies the base tokens. |
+| `base_token_program` | No | No | Token program of the base mint. |
+| `quote_token_program` | No | No | Token program of the quote mint. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+1. For a Fixed Price sale, the params account.
+2. The base mint's transfer hook accounts, as a `TransferHookBase` slice, when it has a hook.
+
+#### Checks and Effects
+
+**Caps and timing** (`InvalidPresaleInfo`):
+
+- `presale_minimum_cap` is above zero and no greater than `presale_maximum_cap`.
+- The effective start, the later of `presale_start_time` and now, is at most 30 days ahead.
+- The end is after the effective start, and the duration is 60 seconds to 30 days.
+- `whitelist_mode` and `presale_mode` are known values.
+
+**Registries**:
+
+- There are 1 to 5 (`InvalidPresaleInfo`).
+- Each has a maximum deposit above zero, at least its minimum and at most the maximum cap, and a fee of at most `5000` (`InvalidPresaleInfo`).
+- Each has a supply above zero, and the total fits in a `u64` (`InvalidTokenSupply`).
+- More than one needs an allowlisted whitelist mode (`MultiplePresaleRegistriesNotAllowed`).
+- Allowlisted FCFS and Pro Rata sales need a minimum of `1` and a maximum equal to the maximum cap (`InvalidBuyerCapRange`).
+
+**Fixed Price**:
+
+- The params account belongs to this sale (`MissingPresaleExtraParams`).
+- Each registry's minimum and maximum deposit buy at least one base unit (`ZeroTokenAmount`) and at most `u64::MAX` (`InvalidTokenPrice`).
+- Allowlisted sales need a minimum equal to the quote for one base unit, rounded up, and a maximum equal to the maximum cap (`InvalidBuyerCapRange`).
+- The total supply covers the maximum cap at this price (`InvalidTokenPrice`).
+- The minimum and maximum caps buy different token amounts (`PresaleMinMaxCapGapTooSmall`).
+
+**Schedule** (`InvalidLockVestingInfo`): the rules in [Unlocks and Vesting](/helper-products/presale-vault/configuration-guide#unlocks-and-vesting).
+
+**Mints**: both pass the [Token 2022 rules](/helper-products/presale-vault/token-2022-support) (`UnsupportedToken2022MintOrExtension`).
+
+The vault receives the sum of the registry supplies. With a transfer fee, `payer` sends extra to cover it. Emits `EvtPresaleVaultCreate`.
+
+### close_fixed_price_presale_args
+
+Closes the Fixed Price params account and returns its rent. The sale keeps its own copy of the settings.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `fixed_price_presale_args` | Yes | No | The params account, closed here. |
+| `owner` | Yes | Yes | Its recorded owner. Receives the rent. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- `owner` must match the account.
+- Send it after `initialize_presale`, which reads the account.
+- Emits no event.
+
+### create_permissionless_escrow
+
+Opens a buyer's escrow in registry `0` of a permissionless sale.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `escrow` | Yes | No | The escrow, created here. The registry index seed is `0`. PDA seeds: `"escrow"`, presale, owner and the byte `0`. |
+| `owner` | No | No | The buyer. Does not sign. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- The sale is permissionless (`InvalidPresaleWhitelistMode`) and ongoing (`PresaleNotOpenForDeposit`).
+- The personal cap is set to the registry's maximum.
+- Fails if the escrow exists.
+- Emits `EvtEscrowCreate`.
+
+### create_permissioned_escrow_with_merkle_proof
+
+Opens an escrow for a wallet that proves it is on the allowlist.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `CreatePermissionedEscrowWithMerkleProofParams` | The buyer's leaf and proof. |
+| `params.proof` | `Vec<[u8; 32]>` | Sibling hashes from the leaf to the root. |
+| `params.registry_index` | `u8` | Registry from the leaf. |
+| `params.deposit_cap` | `u64` | Personal cap from the leaf. |
+| `params.padding` | `[u8; 32]` | Reserved. Pass zeros. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `escrow` | Yes | No | The escrow, created here. PDA seeds: `"escrow"`, `presale`, `owner`, `params.registry_index`. |
+| `owner` | No | No | The wallet named in the leaf. Does not sign. |
+| `merkle_root_config` | No | No | A root config of this sale. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+The leaf and the inner nodes use SHA-256:
+
+```text
+leaf = sha256(0x00 || sha256(owner || registry_index as u8 || deposit_cap as u64 little-endian))
+node = sha256(0x01 || smaller child || larger child)
+```
+
+A node without a sibling moves up unchanged.
+
+- The sale uses Merkle proofs (`InvalidPresaleWhitelistMode`) and is ongoing (`PresaleNotOpenForDeposit`).
+- The proof leads to the config's root (`InvalidMerkleProof`).
+- The registry exists (`InvalidPresaleRegistryIndex`).
+- The cap is above zero and within the registry's deposit range (`InvalidDepositCap`).
+- Emits `EvtEscrowCreate`.
+
+### create_permissioned_escrow_with_creator
+
+Opens an escrow that an operator of the creator approves.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `CreatePermissionedEscrowWithCreatorParams` | The buyer's tier and cap. |
+| `params.registry_index` | `u8` | Registry to join. |
+| `params.deposit_cap` | `u64` | Personal cap. |
+| `params.padding` | `[u8; 32]` | Reserved. Pass zeros. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `escrow` | Yes | No | The escrow, created here. PDA seeds: `"escrow"`, `presale`, `owner`, `params.registry_index`. |
+| `owner` | No | No | The buyer. Does not sign. |
+| `operator` | No | No | The operator account. |
+| `operator_owner` | No | Yes | The operator key. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- The sale uses authority mode (`InvalidPresaleWhitelistMode`) and is ongoing (`PresaleNotOpenForDeposit`).
+- The operator account names `operator_owner` as its key and the sale's owner as its creator (`InvalidOperator`).
+- The registry exists (`InvalidPresaleRegistryIndex`) and the cap is within its deposit range (`InvalidDepositCap`).
+- Emits `EvtEscrowCreate`.
+
+### create_operator
+
+Registers a key that can approve buyers for every authority-mode sale of this creator.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `operator` | Yes | No | The operator account, created here. PDA seeds: `"operator"`, `creator`, `operator_owner`. |
+| `operator_owner` | No | No | The operator key. Does not sign. |
+| `creator` | Yes | Yes | The creator. Pays the rent. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- Fails if this pair is already registered.
+- Emits `EvtOperatorCreate`.
+
+### revoke_operator
+
+Closes an operator account, so its key can no longer approve buyers. Existing escrows stay.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `operator` | Yes | No | The operator account, closed here. |
+| `creator` | Yes | Yes | The creator named on it. Receives the rent. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- `creator` must match the account.
+- Emits no event.
+
+### create_merkle_root_config
+
+Publishes one version of an allowlist root.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `CreateMerkleRootConfigParams` | The root. |
+| `params.root` | `[u8; 32]` | Merkle root. |
+| `params.version` | `u64` | Version number, part of the address. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | No | No | The sale. |
+| `merkle_root_config` | Yes | No | The root config, created here. PDA seeds: `"merkle_root"`, `presale`, `params.version`. |
+| `creator` | Yes | Yes | The sale's owner. Pays the rent. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- `creator` is the sale's owner (`InvalidCreatorAccount`).
+- The sale is not started or ongoing (`PresaleEnded`) and uses Merkle proofs (`InvalidPresaleWhitelistMode`).
+- The version is unused. Every existing version accepts proofs.
+- Emits `EvtMerkleRootConfigCreate`.
+
+### close_merkle_root_config
+
+Closes a root config, which stops it accepting proofs.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | No | No | The sale. |
+| `merkle_root_config` | Yes | No | The config, closed here. |
+| `rent_receiver` | Yes | No | Receives the rent. |
+| `creator` | No | Yes | The sale's owner. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- `creator` is the sale's owner (`InvalidCreatorAccount`).
+- The sale is not ongoing (`PresaleOngoing`).
+- Emits `EvtCloseMerkleRootConfig`.
+
+### create_permissioned_server_metadata
+
+Publishes the URL of the server that serves proofs or partly signed transactions.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `server_url` | `String` | Base URL. The account is sized to it. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | No | No | The sale. |
+| `permissioned_server_metadata` | Yes | No | The metadata account, created here. PDA seeds: `"server_metadata"`, `presale`. |
+| `owner` | Yes | Yes | The sale's owner. Pays the rent. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- `owner` is the sale's owner.
+- The sale is allowlisted (`InvalidPresaleWhitelistMode`) and not started or ongoing (`PresaleEnded`).
+- One per sale. To change the URL, close and create it again.
+- Emits `EvtPermissionedServerMetadataCreate`.
+
+### close_permissioned_server_metadata
+
+Closes the server URL account, in any sale state.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | No | No | The sale. |
+| `permissioned_server_metadata` | Yes | No | The metadata account, closed here. |
+| `rent_receiver` | Yes | No | Receives the rent. |
+| `owner` | No | Yes | The sale's owner. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- `owner` is the sale's owner.
+- Emits `EvtPermissionedServerMetadataClose`.
+
+### deposit
+
+Moves quote token into the vault and credits an escrow.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | Most to count toward the sale, without the deposit fee or transfer fee. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_account_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_account_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `quote_token_vault` | Yes | No | The sale's quote vault. |
+| `quote_mint` | No | No | The sale's quote mint. |
+| `escrow` | Yes | No | Escrow to credit. Its owner can withdraw and claim. |
+| `payer_quote_token` | Yes | No | Token account that pays. |
+| `payer` | No | Yes | Authority of that account. It does not have to be the escrow owner. |
+| `token_program` | No | No | Token program of the quote mint. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+The quote mint's transfer hook accounts, as a `TransferHookQuote` slice, when it has a hook.
+
+#### Checks and Effects
+
+The accepted amount is the smallest of `max_amount` and the room left under the caps:
+
+| Mode | Room left |
 | --- | --- |
-| Escrow creation | `Ongoing`. |
-| Deposit | `Ongoing`. |
-| Withdraw | `Ongoing` and mode permits withdrawal. |
-| Claim | `Completed`. |
-| Remaining quote refund | `Failed`, or `Completed` with prorata mode. |
-| Creator withdraw | `Completed` or `Failed`. |
-| Creator collect fee | `Completed` and fee not already collected. |
-| Unsold base token action | `Completed` and action not already performed. |
-| Close Merkle root config | Any state except `Ongoing`. |
+| Fixed Price | Maximum cap, personal and registry cap and the quote for the registry's unsold supply |
+| FCFS | Maximum cap, and personal and registry cap |
+| Pro Rata | Personal and registry cap |
 
-## Account Lists
+Fixed Price also rounds it down to the quote for a whole number of base units.
 
-Use generated clients for exact account ordering. The main business accounts for each instruction are:
+- The sale is ongoing (`PresaleNotOpenForDeposit`).
+- The accepted amount is above zero (`ZeroTokenAmount`).
+- The escrow's balance afterwards is within the registry's deposit range (`DepositAmountOutOfCap`).
+- The payer sends the amount, the deposit fee and any transfer fee.
+- A Fixed Price or FCFS deposit that fills the maximum cap ends the sale at once, unless early end is off.
+- Emits `EvtDeposit`.
 
-| Instruction | Main accounts |
+### withdraw
+
+Returns part or all of a deposit while the sale is ongoing.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `amount` | `u64` | Quote to take back, without any deposit fee. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_account_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_account_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `quote_token_vault` | Yes | No | The sale's quote vault. |
+| `quote_mint` | No | No | The sale's quote mint. |
+| `presale_authority` | No | No | Program address that owns both token vaults. Fixed address `4Xgt6XKZiowAGNdPWngVAwpYbSwAmbBnRBPtCFXhrypc`. |
+| `escrow` | Yes | No | The buyer's escrow. |
+| `owner_quote_token` | Yes | No | Receives the quote token. |
+| `owner` | No | Yes | Escrow owner. |
+| `token_program` | No | No | Token program of the quote mint. |
+| `memo_program` | No | No | Memo program, used when the destination requires a memo. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+The quote mint's transfer hook accounts, as a `TransferHookQuote` slice, when it has a hook.
+
+#### Checks and Effects
+
+- The sale is ongoing and its mode allows withdrawal (`PresaleNotOpenForWithdraw`).
+- `amount` is above zero (`ZeroTokenAmount`) and no more than the deposit (`InsufficientEscrowBalance`).
+- Fixed Price rounds a partial withdrawal down to whole base units (`ZeroTokenAmount` if nothing is left).
+- What remains is zero or within the registry's deposit range (`DepositAmountOutOfCap`).
+- The deposit fee stays on the escrow.
+- Emits `EvtWithdraw`.
+
+### claim
+
+Sends the tokens that have unlocked and not yet been claimed.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `base_token_vault` | Yes | No | The sale's base vault. |
+| `base_mint` | No | No | The sale's base mint. |
+| `presale_authority` | No | No | Program address that owns both token vaults. Fixed address `4Xgt6XKZiowAGNdPWngVAwpYbSwAmbBnRBPtCFXhrypc`. |
+| `escrow` | Yes | No | The buyer's escrow. |
+| `owner_base_token` | Yes | No | Receives the tokens. |
+| `owner` | No | Yes | Escrow owner. |
+| `token_program` | No | No | Token program of the base mint. |
+| `memo_program` | No | No | Memo program, used when the destination requires a memo. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+The base mint's transfer hook accounts, as a `TransferHookBase` slice, when it has a hook.
+
+#### Checks and Effects
+
+- The sale is completed (`PresaleNotOpenForClaim`).
+- It adds what has unlocked to `pending_claim_token`, then transfers it. With nothing unlocked, it succeeds and transfers nothing.
+- Emits `EvtClaim`.
+
+### withdraw_remaining_quote
+
+Refunds a failed sale in full, or returns a buyer's share of the excess in an oversubscribed Pro Rata sale.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `quote_token_vault` | Yes | No | The sale's quote vault. |
+| `quote_mint` | No | No | The sale's quote mint. |
+| `presale_authority` | No | No | Program address that owns both token vaults. Fixed address `4Xgt6XKZiowAGNdPWngVAwpYbSwAmbBnRBPtCFXhrypc`. |
+| `escrow` | Yes | No | The buyer's escrow. |
+| `owner_quote_token` | Yes | No | Receives the refund. |
+| `owner` | No | Yes | Escrow owner. |
+| `token_program` | No | No | Token program of the quote mint. |
+| `memo_program` | No | No | Memo program, used when the destination requires a memo. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+The quote mint's transfer hook accounts, as a `TransferHookQuote` slice, when it has a hook.
+
+#### Checks and Effects
+
+- The escrow has not done this before (`RemainingQuoteAlreadyWithdrawn`).
+- The sale failed, or is a completed Pro Rata sale (`PresaleNotOpenForWithdrawRemainingQuote`).
+- Failed: returns the deposit and the fee. Pro Rata: returns the [share of the excess](/helper-products/presale-vault/formulas#pro-rata-overflow) and of the fee.
+- A refund of zero still marks the escrow as done.
+- Emits `EvtWithdrawRemainingQuote`.
+
+### refresh_escrow
+
+Writes the unlocked, unclaimed amount to the escrow without moving tokens. Anyone can call it.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | No | No | The sale. |
+| `escrow` | Yes | No | Escrow to refresh. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+- In a completed sale it updates `pending_claim_token` and `last_refreshed_at`.
+- In other states it changes nothing.
+- Emits `EvtEscrowRefresh`.
+
+### close_escrow
+
+Closes a finished escrow and returns its rent.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `escrow` | Yes | No | The escrow, closed here. |
+| `owner` | No | Yes | Escrow owner. |
+| `rent_receiver` | Yes | No | Receives the rent. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Checks and Effects
+
+Fails with `EscrowNotEmpty` unless:
+
+| Sale state | Requirement |
 | --- | --- |
-| `initialize_fixed_price_presale_args` | `fixed_price_presale_params`, `owner`, `payer`, `system_program` |
-| `initialize_presale` | `presale_mint`, `presale`, `presale_authority`, `quote_token_mint`, `presale_vault`, `quote_token_vault`, `payer_presale_token`, `creator`, `base`, `payer`, `base_token_program`, `quote_token_program`, `system_program` |
-| `create_merkle_root_config` | `presale`, `merkle_root_config`, `creator`, `system_program` |
-| `close_merkle_root_config` | `presale`, `merkle_root_config`, `rent_receiver`, `creator` |
-| `create_permissionless_escrow` | `presale`, `escrow`, `owner`, `payer`, `system_program` |
-| `create_permissioned_escrow_with_merkle_proof` | `presale`, `escrow`, `owner`, `merkle_root_config`, `payer`, `system_program` |
-| `create_permissioned_escrow_with_creator` | `presale`, `escrow`, `owner`, `operator`, `operator_owner`, `payer`, `system_program` |
-| `create_operator` | `operator`, `operator_owner`, `creator`, `system_program` |
-| `revoke_operator` | `operator`, `creator` |
-| `deposit` | `presale`, `quote_token_vault`, `quote_mint`, `escrow`, `payer_quote_token`, `payer`, `token_program` |
-| `withdraw` | `presale`, `quote_token_vault`, `quote_mint`, `presale_authority`, `escrow`, `owner_quote_token`, `owner`, `token_program`, `memo_program` |
-| `claim` | `presale`, `base_token_vault`, `base_mint`, `presale_authority`, `escrow`, `owner_base_token`, `owner`, `token_program`, `memo_program` |
-| `withdraw_remaining_quote` | `presale`, `quote_token_vault`, `quote_mint`, `presale_authority`, `escrow`, `owner_quote_token`, `owner`, `token_program`, `memo_program` |
-| `perform_unsold_base_token_action` | `presale`, `base_token_vault`, `base_mint`, `presale_authority`, `creator_base_token`, `token_program`, `memo_program` |
-| `creator_withdraw` | `presale`, `presale_authority`, `owner_token`, `owner`, `token_program`, `memo_program`, plus mode-dependent vault and mint remaining accounts |
-| `creator_collect_fee` | `presale`, `presale_authority`, `quote_token_vault`, `quote_mint`, `fee_receiving_account`, `owner`, `token_program`, `memo_program` |
-| `refresh_escrow` | `presale`, `escrow` |
-| `close_escrow` | `presale`, `escrow`, `owner`, `rent_receiver` |
-| `create_permissioned_server_metadata` | `presale`, `permissioned_server_metadata`, `owner`, `system_program` |
-| `close_permissioned_server_metadata` | `presale`, `permissioned_server_metadata`, `rent_receiver`, `owner` |
-| `close_fixed_price_presale_args` | `fixed_price_presale_args`, `owner` |
+| Ongoing | Deposit and deposit fee are both zero |
+| Failed | The refund is taken, or deposit and fee are both zero |
+| Completed | Any Pro Rata refund is taken, and everything unlocked by the end of vesting is claimed |
 
-## Token 2022 Remaining Accounts
+Emits `EvtEscrowClose`.
 
-Transfer-hook mints require extra account metas. The program consumes them through `RemainingAccountsInfo.slices`.
+### creator_withdraw
 
-| Accounts type | Use |
-| --- | --- |
-| `TransferHookBase` | Base token transfers, including initialization base-token transfer, claims, creator failed-presale withdrawal, and unsold base token refund. |
-| `TransferHookQuote` | Quote token transfers, including deposits, withdrawals, remaining quote refunds, creator completed-presale withdrawal, and creator fee collection. |
+Pays the creator: the raise after a completed sale, or the token supply after a failed one.
 
-The SDK fetches transfer-hook extra account metas and passes the correct `slices` value for supported flows. Manual clients must ensure the slice length matches the remaining accounts that follow the instruction account list.
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `presale_authority` | No | No | Program address that owns both token vaults. Fixed address `4Xgt6XKZiowAGNdPWngVAwpYbSwAmbBnRBPtCFXhrypc`. |
+| `owner_token` | Yes | No | Receives the tokens. A quote account if completed, a base account if failed. |
+| `owner` | No | Yes | The sale's owner. |
+| `token_program` | No | No | Token program of the mint being withdrawn. |
+| `memo_program` | No | No | Memo program, used when the destination requires a memo. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+1. The vault, writable: quote vault if completed, base vault if failed.
+2. Its mint, read-only.
+3. That mint's transfer hook accounts, as a `TransferHookQuote` or `TransferHookBase` slice.
+
+#### Checks and Effects
+
+- The sale is completed or failed (`PresaleNotOpenForWithdraw`).
+- The creator has not withdrawn before (`CreatorAlreadyWithdrawn`).
+- The remaining accounts match the sale (`InvalidTokenVault`, `InvalidQuoteMint`, `InvalidBaseMint`).
+- Completed: withdraws the smaller of total deposits and the maximum cap. Failed: withdraws `presale_supply`.
+- Emits `EvtCreatorWithdraw`.
+
+### creator_collect_fee
+
+Sends the deposit fees of a completed sale to the creator.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `presale_authority` | No | No | Program address that owns both token vaults. Fixed address `4Xgt6XKZiowAGNdPWngVAwpYbSwAmbBnRBPtCFXhrypc`. |
+| `quote_token_vault` | Yes | No | The sale's quote vault. |
+| `quote_mint` | No | No | The sale's quote mint. |
+| `fee_receiving_account` | Yes | No | Receives the fees. |
+| `owner` | No | Yes | The sale's owner. |
+| `token_program` | No | No | Token program of the quote mint. |
+| `memo_program` | No | No | Memo program, used when the destination requires a memo. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+The quote mint's transfer hook accounts, as a `TransferHookQuote` slice, when it has a hook.
+
+#### Checks and Effects
+
+- The sale is completed and the fees are not yet collected (`PresaleNotOpenForCollectFee`).
+- Pro Rata keeps back the fees owed with excess refunds.
+- Emits `EvtCreatorCollectFee`.
+
+### perform_unsold_base_token_action
+
+Refunds or burns the unsold tokens of a completed sale, as set at creation. No signer is needed beyond the fee payer.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Lengths of the transfer hook slices in the remaining accounts. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One `{ accounts_type, length }` entry per slice. Empty without hooks. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | `0` `TransferHookBase` or `1` `TransferHookQuote`. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of hook accounts in the slice. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `presale` | Yes | No | The sale. |
+| `base_token_vault` | Yes | No | The sale's base vault. |
+| `base_mint` | Yes | No | The sale's base mint. |
+| `presale_authority` | No | No | Program address that owns both token vaults. Fixed address `4Xgt6XKZiowAGNdPWngVAwpYbSwAmbBnRBPtCFXhrypc`. |
+| `creator_base_token` | Yes | No | Associated token account of the sale's owner for the base mint. Required for a burn too. |
+| `token_program` | No | No | Token program of the base mint. |
+| `memo_program` | No | No | Memo program, used when the destination requires a memo. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event CPI authority. PDA seeds: `"__event_authority"`. |
+| `program` | No | No | The `presale` program. |
+
+#### Remaining Accounts
+
+The base mint's transfer hook accounts, as a `TransferHookBase` slice, when it has a hook. Only a refund uses it.
+
+#### Checks and Effects
+
+- The sale is completed (`PresaleNotCompleted`).
+- It has not run before (`UnsoldBaseTokenActionAlreadyPerformed`).
+- Something is unsold (`NoUnsoldBaseTokens`).
+- Emits `EvtPerformUnsoldBaseTokenAction`.

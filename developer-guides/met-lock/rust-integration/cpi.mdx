@@ -1,0 +1,246 @@
+---
+title: "Call Met Lock From Your Program"
+sidebarTitle: "CPI"
+description: "Create locks and claim them from your own Anchor program, with bindings generated from the public IDL."
+llmsDescription: "Rust CPI guide for the Met Lock locker program release 0.5.0. Covers generating bindings with Anchor declare_program from the SDK repository's IDL, a complete Anchor 0.31.1 program that locks team tokens with a 12 month cliff and 36 monthly unlocks and claims a lock to a treasury PDA with an ownership check on the destination, signing for a PDA base or sender, event CPI accounts, accounts per flow, batch lock IDL change for a writable base, Token 2022 transfer hook remaining accounts, the Dynamic Bonding Curve create_locker reference and common CPI failures."
+---
+
+Your program can create a lock, own one and claim from it. That fits a launchpad that vests creator tokens, or a treasury that pays itself on a schedule. For apps and scripts, use the [TypeScript SDK](/developer-guides/met-lock/typescript-sdk/getting-started).
+
+| Item | Value |
+| --- | --- |
+| Program ID (mainnet and devnet) | `LocpQgucEQHbqNABEYvBvwoxCPsSbG91A1QaQhQQqjn` |
+| Anchor version | `0.31.1` |
+| IDL | [`idl.json` in the SDK repository](https://github.com/MeteoraAg/met-lock-sdk/blob/main/src/idl/idl.json) |
+
+## Generate Bindings
+
+Copy the IDL to `idls/locker.json` at your workspace root and add the dependencies:
+
+```toml
+[dependencies]
+anchor-lang = "0.31.1"
+anchor-spl = "0.31.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+```
+
+`declare_program!(locker)` then generates `locker::cpi`, `locker::accounts`, `locker::types` and the program ID. `bytemuck` is needed for the zero-copy account types, and `anchor-spl` checks the token account in the claim.
+
+## Lock and Claim by CPI
+
+This program has two instructions. `lock_team_tokens` locks an amount with a 12 month cliff and 36 monthly unlocks. `claim_to_treasury` claims a lock whose recipient is a PDA of the program.
+
+```rust
+use anchor_lang::prelude::*;
+use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
+
+declare_id!("11111111111111111111111111111111");
+
+declare_program!(locker);
+
+use locker::{
+    cpi::accounts::{ClaimV2, CreateVestingEscrowV2},
+    program::Locker,
+    types::CreateVestingEscrowParameters,
+};
+
+const MONTH: u64 = 2_629_800; // a twelfth of a year, in seconds
+
+#[program]
+pub mod lock_cpi_example {
+    use super::*;
+
+    pub fn lock_team_tokens(ctx: Context<LockTeamTokens>, amount: u64) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp as u64;
+        let monthly = (amount - amount / 4) / 36;
+
+        let params = CreateVestingEscrowParameters {
+            vesting_start_time: now,
+            cliff_time: now + 12 * MONTH,
+            frequency: MONTH,
+            // a quarter, plus what the division leaves over
+            cliff_unlock_amount: amount - monthly * 36,
+            amount_per_period: monthly,
+            number_of_period: 36,
+            update_recipient_mode: 2, // the recipient can move the lock
+            cancel_mode: 0,           // nobody can cancel
+        };
+
+        let accounts = CreateVestingEscrowV2 {
+            base: ctx.accounts.base.to_account_info(),
+            escrow: ctx.accounts.escrow.to_account_info(),
+            token_mint: ctx.accounts.token_mint.to_account_info(),
+            escrow_token: ctx.accounts.escrow_token.to_account_info(),
+            sender: ctx.accounts.sender.to_account_info(),
+            sender_token: ctx.accounts.sender_token.to_account_info(),
+            recipient: ctx.accounts.recipient.to_account_info(),
+            token_program: ctx.accounts.token_program.to_account_info(),
+            system_program: ctx.accounts.system_program.to_account_info(),
+            event_authority: ctx.accounts.event_authority.to_account_info(),
+            program: ctx.accounts.locker_program.to_account_info(),
+        };
+
+        locker::cpi::create_vesting_escrow_v2(
+            CpiContext::new(ctx.accounts.locker_program.to_account_info(), accounts),
+            params,
+            None,
+        )
+    }
+
+    pub fn claim_to_treasury(ctx: Context<ClaimToTreasury>) -> Result<()> {
+        let accounts = ClaimV2 {
+            escrow: ctx.accounts.escrow.to_account_info(),
+            token_mint: ctx.accounts.token_mint.to_account_info(),
+            escrow_token: ctx.accounts.escrow_token.to_account_info(),
+            recipient: ctx.accounts.treasury.to_account_info(),
+            recipient_token: ctx.accounts.treasury_token.to_account_info(),
+            memo_program: ctx.accounts.memo_program.to_account_info(),
+            token_program: ctx.accounts.token_program.to_account_info(),
+            event_authority: ctx.accounts.event_authority.to_account_info(),
+            program: ctx.accounts.locker_program.to_account_info(),
+        };
+        let seeds: &[&[u8]] = &[b"treasury", &[ctx.bumps.treasury]];
+
+        locker::cpi::claim_v2(
+            CpiContext::new_with_signer(
+                ctx.accounts.locker_program.to_account_info(),
+                accounts,
+                &[seeds],
+            ),
+            u64::MAX, // everything that has unlocked
+            None,
+        )
+    }
+}
+
+#[derive(Accounts)]
+pub struct LockTeamTokens<'info> {
+    #[account(mut)]
+    pub base: Signer<'info>,
+    /// CHECK: checked by the locker program
+    #[account(mut)]
+    pub escrow: UncheckedAccount<'info>,
+    /// CHECK: checked by the locker program
+    pub token_mint: UncheckedAccount<'info>,
+    /// CHECK: checked by the locker program
+    #[account(mut)]
+    pub escrow_token: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub sender: Signer<'info>,
+    /// CHECK: checked by the locker program
+    #[account(mut)]
+    pub sender_token: UncheckedAccount<'info>,
+    /// CHECK: any wallet or PDA
+    pub recipient: UncheckedAccount<'info>,
+    /// CHECK: checked by the locker program
+    pub token_program: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    /// CHECK: checked by the locker program
+    pub event_authority: UncheckedAccount<'info>,
+    pub locker_program: Program<'info, Locker>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimToTreasury<'info> {
+    /// CHECK: checked by the locker program
+    #[account(mut)]
+    pub escrow: UncheckedAccount<'info>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
+    /// CHECK: checked by the locker program
+    #[account(mut)]
+    pub escrow_token: UncheckedAccount<'info>,
+    /// CHECK: recipient of the lock, signs the claim
+    #[account(mut, seeds = [b"treasury"], bump)]
+    pub treasury: UncheckedAccount<'info>,
+    // The locker program pays any token account, so check the owner here
+    #[account(
+        mut,
+        token::mint = token_mint,
+        token::authority = treasury,
+        token::token_program = token_program
+    )]
+    pub treasury_token: InterfaceAccount<'info, TokenAccount>,
+    /// CHECK: checked by the locker program
+    pub memo_program: UncheckedAccount<'info>,
+    pub token_program: Interface<'info, TokenInterface>,
+    /// CHECK: checked by the locker program
+    pub event_authority: UncheckedAccount<'info>,
+    pub locker_program: Program<'info, Locker>,
+}
+```
+
+Create `escrow_token`, the associated token account of `escrow`, before `lock_team_tokens`. The client can do it in the same transaction.
+
+### Claim to a PDA
+
+A lock can name any address as its recipient, and that address must sign the claim. Only your program can sign for its PDA, so a lock with a PDA recipient depends on your program having an instruction like `claim_to_treasury`.
+
+<Warning>
+  `claim_v2` pays whichever token account you pass, because the recipient's signature chooses the destination. When your program signs for the recipient, check that account yourself. Without the `token::authority` constraint above, anyone could call `claim_to_treasury` and send the tokens to their own wallet.
+</Warning>
+
+Deploy and test the claim before you lock tokens for a PDA. Without a working claim, nobody can take them out.
+
+## Sign With a PDA
+
+Use `CpiContext::new_with_signer` when an account that signs belongs to your program:
+
+- **`base`:** derive it from your own state, such as one lock per pool. The lock's address is then known in advance.
+- **`sender`:** your program's vault authority, when the tokens come from a vault. It also pays the rent of `escrow`, so it needs SOL.
+- **`recipient`:** as in `claim_to_treasury`.
+
+Dynamic Bonding Curve does both of the first two. Its open source [`create_locker`](https://github.com/MeteoraAg/dynamic-bonding-curve/blob/main/programs/dynamic-bonding-curve/src/instructions/migration/create_locker.rs) instruction locks team tokens from the pool's vault after a launch.
+
+## Event CPI Accounts
+
+Every instruction except `create_vesting_escrow_metadata` ends with `event_authority` and `program`. The generated account structs include both.
+
+| Account | Address |
+| --- | --- |
+| `event_authority` | `AqUDk3wybxjZujrNbKmjr2YTUZ8RA1a1nyGgs1zSmvTG` |
+| `program` | The `locker` program |
+
+## Plan the Accounts
+
+The full lists, in order, are in [Program Instructions](/developer-guides/met-lock/program/instructions).
+
+| Flow | Instruction | Watch for |
+| --- | --- | --- |
+| Create | `create_vesting_escrow_v2` | `base` and `sender` sign, and the escrow token account exists |
+| Claim | `claim_v2` | The recipient signs. Your program checks who owns `recipient_token`. |
+| Cancel | `cancel_vesting_escrow` | Both token accounts exist, and the signer fits `cancel_mode` |
+| Close | `close_vesting_escrow` | The creator signs, and the metadata address is passed even without metadata |
+| Open a batch lock | `create_vesting_escrow_from_root` | A writable `base` |
+
+For batch locks, set `"writable": true` on the `base` account of `create_vesting_escrow_from_root` in your copy of the IDL. The program creates that account, and the IDL in SDK `1.0.1` lists it as read-only.
+
+## Token 2022 Remaining Accounts
+
+For a mint with a transfer hook, pass the hook accounts through and describe them in one slice:
+
+```rust
+use locker::types::{AccountsType, RemainingAccountsInfo, RemainingAccountsSlice};
+
+let info = RemainingAccountsInfo {
+    slices: vec![RemainingAccountsSlice {
+        accounts_type: AccountsType::TransferHookEscrow,
+        length: ctx.remaining_accounts.len() as u8,
+    }],
+};
+```
+
+Add `.with_remaining_accounts(ctx.remaining_accounts.to_vec())` to the `CpiContext` and pass `Some(info)`. For a mint without a hook, pass `None`.
+
+## Common CPI Failures
+
+| Error or symptom | Likely cause |
+| --- | --- |
+| `AccountNotInitialized` on `escrow_token` | The escrow token account was not created, or the lock was cancelled |
+| `NotPermitToDoThisAction` | The signer does not fit the lock's permission mode |
+| `FrequencyIsZero` | Periodic unlocks with a `frequency` of 0 |
+| `InvalidVestingStartTime` | `cliff_time` is before `vesting_start_time` |
+| `UnsupportedMint` | A Token 2022 extension that Met Lock does not accept |
+| `NoTransferHookProgram` | Hook accounts were not forwarded, or were passed for a mint without a hook |
+| "writable privilege escalated" | A read-only `base` for a batch lock |
+
+All codes are in [Program Errors](/developer-guides/met-lock/program/errors).

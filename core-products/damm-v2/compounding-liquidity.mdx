@@ -1,59 +1,76 @@
 ---
 title: "DAMM v2 Compounding Liquidity"
 sidebarTitle: "Compounding Liquidity"
-description: "Learn how DAMM v2 compounding liquidity reinvests a share of LP fees into full-range pool reserves."
-llmsDescription: "Explains DAMM v2 compounding liquidity for cp-amm 0.2.5. Covers CollectFeeMode Compounding, full-range constant-product reserves, DEAD_LIQUIDITY, compounding_fee_bps from 0 to 10000, a zero compounding fee that leaves the LP fee claimable in token B, claimable versus compounded LP fees, and token B fee behavior."
+description: "Let part of every LP fee deepen your pool, with nothing to claim and redeposit."
+llmsDescription: "Explains DAMM v2 compounding liquidity: CollectFeeMode Compounding, full-range constant-product reserves, a worked example of pool growth from 1,000,000 USDC of volume, compounding_fee_bps from 0 to 10000, a zero compounding fee that leaves the LP fee claimable in token B, claimable versus compounded LP fees, token B fee handling, DEAD_LIQUIDITY, initial token amounts and when to use concentrated liquidity instead."
 ---
 
-DAMM v2 compounding liquidity is a pool mode where a share of LP fees is automatically reinvested back into the pool. Instead of every LP fee waiting to be claimed and manually compounded back, the pool can use part of those fees to grow reserves and deepen liquidity over time.
+A compounding pool gets deeper as people trade. Each LP fee is divided in two. One part is added to the pool's reserves, which increases the value of every position. The other part stays on the positions for their owners to claim. No one has to collect and redeposit fees for the pool to grow.
 
-This is useful for long-term pools where LPs want liquidity growth, fewer manual fee actions, and a simpler full-range market design.
-
-## How It Works
-
-Compounding liquidity uses `Compounding` collect fee mode. In this mode:
-
-- The pool behaves like a full-range constant-product AMM.
-- Fees are collected in token B.
-- A configurable share of the LP fee is added back into the pool's token B reserves.
-- The remaining LP fee stays claimable by position owners.
-
-```math
-\text{LP Fee} = \text{Compounding Fee} + \text{Claimable Fee}
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  swap["Swap pays the trading fee"] --> protocol["Protocol fee"]
+  swap --> lp["LP fee"]
+  lp -- "compounding share" --> pool["Pool reserves<br/>every position is worth more"]
+  lp -- "the rest" --> claim["Claimable fees<br/>paid in token B"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class pool accent
+  class claim violet
 ```
 
-The compounding share is controlled by `compounding_fee_bps`, in basis points.
+## How a Pool Grows From Fees
 
-| `compounding_fee_bps` | What happens to the LP fee |
+A pool holds 100,000 TOKEN and 100,000 USDC, with a 1% fee and 50% compounding. After 1,000,000 USDC of trading volume:
+
+| Part of the fee | Amount |
 | --- | --- |
-| `0` | Nothing is added to reserves. The whole LP fee stays claimable in token B. |
+| Total fee | 10,000 USDC |
+| Protocol, 20% | 2,000 USDC |
+| Added to the pool's reserves | 4,000 USDC |
+| Claimable by positions | 4,000 USDC |
+
+The pool is worth 204,000 USDC at the same price instead of 200,000, so it is 2% deeper. A position that owns 10% of the liquidity now has 400 USDC more value inside its liquidity and 400 USDC to claim. This assumes the price ends where it started and leaves out price changes of TOKEN.
+
+## Compounding Share
+
+`compounding_fee_bps` sets the share of the LP fee that compounds, in basis points:
+
+| `compounding_fee_bps` | LP Fee |
+| --- | --- |
+| `0` | 100% stays claimable in token B |
 | `2500` | 25% compounds, 75% stays claimable |
 | `5000` | 50% compounds, 50% stays claimable |
-| `10000` | 100% compounds. No LP fee stays claimable |
+| `10000` | 100% compounds |
 
-<Note>
-  On a compounding pool, `compounding_fee_bps` is `0` to `10000`. `0` is the same fee split as `OnlyB`: the trading fee is collected in token B and none of it is compounded. The pool is still compounding mode, so it stays full-range and still keeps `DEAD_LIQUIDITY`. `BothToken` and `OnlyB` pools must set this field to `0`. `update_pool_fees` can change a compounding pool to `0`.
-</Note>
+At `0`, fees are split as in an `OnlyB` pool, but the pool is still in compounding mode: full range, with the [dead liquidity](#first-deposit). `BothToken` and `OnlyB` pools must set this field to `0`. A Meteora operator can change the share of a compounding pool with `update_pool_fees`, including to `0`. The pool creator cannot.
 
-## Full-Range by Design
+## Pricing and Fees
 
-Compounding pools do not use custom concentrated price ranges. The program stores their range as `0` to `u128::MAX` and prices them from reserves:
+A compounding pool uses the `Compounding` collect fee mode, chosen at creation.
+
+- It behaves like a full-range constant-product AMM. It has no minimum or maximum price: the program stores the range as `0` to `u128::MAX` and prices the pool from its reserves.
+- Fees are always taken in token B. A sell (A to B) pays from the token B it receives. A buy (B to A) pays from the token B it sends. Token B is usually the quote token, such as SOL or USDC.
+- The protocol fee comes off first, then the LP fee is split.
 
 ```math
 \text{token A reserves} \times \text{token B reserves} = k
 ```
 
-This makes the pool easier to reason about: reserves grow as compounded fees are added back, and LPs benefit proportionally through their position liquidity.
+```math
+\text{LP Fee} = \text{Compounding Fee} + \text{Claimable Fee}
+```
 
-## Initial Liquidity
+The compounded part is token B only. It raises the token B reserve, and so the pool price, by a small amount until trades bring the price back to the market.
 
-Compounding pools have one special initialization rule: the requested initial liquidity must be greater than `DEAD_LIQUIDITY`, which is `100 << 64`. DAMM v2 subtracts this dead liquidity from the first position's liquidity while keeping it in the pool's total liquidity.
+## First Deposit
 
-<Info>
-  The dead-liquidity rule prevents the pool from starting at a fragile zero-liquidity edge. It also means the first position receives slightly less liquidity than the raw initialization liquidity.
-</Info>
+The first deposit of a compounding pool must be larger than `DEAD_LIQUIDITY`, which is `100 << 64`. The program subtracts it from the first position and keeps it in the pool's total liquidity, so the pool can never be emptied to zero. With two 6-decimal tokens at a price of 1, it is about 0.0001 of each.
 
-The initial token amounts are derived from the requested liquidity and initial square-root price:
+The share of claimable fees that belongs to the dead liquidity goes to the protocol. Its share of compounded fees stays in the reserves.
+
+The first token amounts come from the requested liquidity `L` and the opening square-root price:
 
 ```math
 \text{token A} = \left\lceil \frac{L}{\sqrt{P}} \right\rceil
@@ -63,52 +80,22 @@ The initial token amounts are derived from the requested liquidity and initial s
 \text{token B} = \left\lceil \frac{L \times \sqrt{P}}{2^{128}} \right\rceil
 ```
 
-The initial square-root price still must be inside DAMM v2's global price limits, even though the compounding pool itself has no custom range.
+The opening square-root price must be inside DAMM v2's global price limits, even though the pool has no range of its own. Later deposits and withdrawals are proportional to the reserves.
 
-## What LPs Experience
+## Comparison With Concentrated Pools
 
-In a non-compounding pool, LP fees accumulate as claimable balances on the position. In a compounding pool, the LP fee is split after the protocol fee is removed:
+A compounding pool is less deep around the current price than a concentrated pool of the same size, but it can never run out of range. It suits pools that are meant to run for years. For a launch range with a fixed minimum and maximum price, use [Concentrated Liquidity](/core-products/damm-v2/concentrated-liquidity).
 
-- **Compounded portion**: added to pool reserves, increasing pool depth.
-- **Claimable portion**: remains pending on the LP position and can be claimed later.
-
-This lets a pool balance two goals: grow liquidity over time and still provide claimable fee income.
-
-## Why Token B Matters
-
-In compounding mode, fees are always handled in token B. For an A-to-B swap, the fee is taken from token B output. For a B-to-A swap, the fee is taken from token B input. Token B is commonly the quote token, such as SOL or USDC.
-
-## Product Benefits
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Automatic Reserve Growth" icon="arrows-rotate" iconType="solid">
-    A share of LP fees goes directly back into the pool, increasing liquidity without a separate reinvest action.
+  <Card title="Concentrated Liquidity" icon="sliders" iconType="solid" href="/core-products/damm-v2/concentrated-liquidity">
+    How a price range increases depth.
   </Card>
-  <Card title="Simpler Full-Range Liquidity" icon="infinity" iconType="solid">
-    The pool follows the familiar constant-product model instead of a custom price range.
+  <Card title="Fees Overview" icon="percent" iconType="solid" href="/core-products/damm-v2/fees/overview">
+    Base fee modes, dynamic fees and collect fee modes.
   </Card>
-  <Card title="Flexible Fee Split" icon="scissors" iconType="solid">
-    Pool creators can choose how much LP fee compounds and how much remains claimable.
-  </Card>
-  <Card title="Long-Term LP Alignment" icon="handshake" iconType="solid">
-    LPs benefit from deeper pool reserves while still owning their position through an NFT.
+  <Card title="Create a Pool With the SDK" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples#create-a-customizable-pool">
+    Create a compounding pool with the SDK.
   </Card>
 </CardGroup>
-
-## Best Use Cases
-
-<AccordionGroup>
-  <Accordion title="Mature Trading Pairs">
-    Established markets can use compounding liquidity to grow depth as trading activity generates fees.
-  </Accordion>
-  <Accordion title="Passive LP Strategies">
-    LPs who prefer fewer manual actions can let part of their fee income automatically support the pool.
-  </Accordion>
-  <Accordion title="Treasury or Protocol-Owned Liquidity">
-    Projects can use compounding to reinforce long-term liquidity depth while keeping fee behavior transparent on-chain.
-  </Accordion>
-</AccordionGroup>
-
-## When Not to Use It
-
-Use concentrated liquidity instead if the pool needs a custom minimum and maximum price range. Compounding liquidity is intentionally full-range, so it is not the right fit for a tightly targeted launch range.

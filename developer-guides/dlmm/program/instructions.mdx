@@ -1,87 +1,1428 @@
 ---
 title: "DLMM Program Instructions"
 sidebarTitle: "Instructions"
-description: "Explore DLMM lb_clmm instructions for pool creation, swaps, liquidity, positions, rewards, operators, and limit orders."
-llmsDescription: "Explains the DLMM program instruction surface for lb_clmm. Covers pool initialization, liquidity and position instructions, swap and swap2 flows, bin array and bitmap setup, reward and fee instructions, operator controls, rebalance flows, limit order instructions such as place_limit_order, and when to use the TypeScript SDK or CPI guide to build complete account lists."
+description: "Every lb_clmm instruction, with arguments, account order, remaining accounts and failure rules for the ones you call to swap, provide liquidity and place orders."
+llmsDescription: "Reference for the 75 instructions of the DLMM lb_clmm program (release 0.13.1). Task-grouped index of pool creation, swap, bin array, position, liquidity, fee and reward, limit order, pool setting and admin and operator instructions, including older versions. Conventions, Token 2022 remaining accounts and RemainingAccountsInfo, then arguments, accounts, remaining accounts, checks, effects, errors, events and SDK methods for initialize_lb_pair2, initialize_customizable_permissionless_lb_pair2, initialize_position2, add_liquidity2, add_liquidity_by_strategy2, remove_liquidity2, rebalance_liquidity, swap2, swap_exact_out2, claim_fee2, place_limit_order and related instructions."
 ---
 
-The `lb_clmm` IDL exposes many instructions. Integrators can choose to either use the TypeScript SDK for transaction construction or build through CPI.
+The `lb_clmm` program has 75 instructions. This page shows which one to call and what it needs. To have the accounts built for you, use the [TypeScript SDK](/developer-guides/dlmm/typescript-sdk/getting-started).
+
+Where an instruction has several versions, call the one with the highest number. The version 2 instructions take Token 2022 mints and positions wider than 140 bins.
 
 ## Pool Creation
 
-| Instruction | Use |
+| Instruction | What it does |
 | --- | --- |
-| `initialize_lb_pair` | Legacy permissionless SPL Token pool creation. |
-| `initialize_lb_pair2` | Current permissionless v2 pool creation with Token-2022 support and `PresetParameter2`. |
-| `initialize_permission_lb_pair` | Operator-controlled pool creation for permissioned launches. |
-| `initialize_customizable_permissionless_lb_pair` | Legacy customizable permissionless pool creation for SPL Token pools. |
-| `initialize_customizable_permissionless_lb_pair2` | Current customizable permissionless pool creation with Token-2022 support. |
+| [`initialize_lb_pair2`](#initialize_lb_pair2) | Creates a pool from a `PresetParameter2`. Anyone can call it. |
+| [`initialize_customizable_permissionless_lb_pair2`](#initialize_customizable_permissionless_lb_pair2) | Creates a pool whose creator picks the fees and activation. |
+| `initialize_lb_pair` | Older version of `initialize_lb_pair2`: SPL Token mints only, legacy `PresetParameter`. Arguments `active_id` and `bin_step`. |
+| `initialize_customizable_permissionless_lb_pair` | Older version of the customizable instruction, for SPL Token mints only. |
+| `initialize_permission_lb_pair` | Creates a permissioned pool. Operator only. |
 
-From release 0.13.1, every pool creation instruction fails with `Deprecated` when the pool's function type is `LiquidityMining`, whether it comes from the preset parameter or from the instruction's parameters.
+## Swap
 
-## Bin Arrays
-
-| Instruction | Use |
+| Instruction | What it does |
 | --- | --- |
-| `initialize_bin_array` | Creates a bin array and initializes bin prices. |
-| `initialize_bin_array_bitmap_extension` | Creates the bitmap extension for far bin array indexes. |
+| [`swap2`](#swap2) | Spends an exact input. |
+| [`swap_exact_out2`](#swap_exact_out2) | Receives an exact output. |
+| [`swap_with_price_impact2`](#swap_with_price_impact2) | Spends an exact input and limits the price impact. |
+| `swap` | Older version of `swap2`, without transfer hook support. |
+| `swap_exact_out` | Older version of `swap_exact_out2`, without transfer hook support. |
+| `swap_with_price_impact` | Older version of `swap_with_price_impact2`, without transfer hook support. |
 
-`initialize_bin_array` is compute-heavy. If you construct it manually, add a compute budget instruction.
+## Bin Arrays, Oracle and Active Bin
+
+| Instruction | What it does |
+| --- | --- |
+| [`initialize_bin_array`](#initialize_bin_array) | Creates the account that holds 70 bins. |
+| [`initialize_bin_array_bitmap_extension`](#initialize_bin_array_bitmap_extension) | Creates the bitmap for bin arrays far from bin 0. |
+| [`go_to_a_bin`](#go_to_a_bin) | Moves the active bin across a range with no liquidity. |
+| [`increase_oracle_length`](#increase_oracle_length) | Adds observation slots to the pool oracle. |
 
 ## Positions
 
-| Instruction | Use |
+| Instruction | What it does |
 | --- | --- |
-| `initialize_position` | Legacy position initialization. |
-| `initialize_position2` | Current idempotent `PositionV2` initialization. |
-| `initialize_position_pda` | Initializes a position PDA. |
-| `initialize_position_by_operator` | Operator-driven position initialization. |
-| `increase_position_length` / `increase_position_length2` | Expands a dynamic position. |
-| `decrease_position_length` | Shrinks a dynamic position. |
-| `update_position_operator` | Changes the operator authority. |
-| `set_permissionless_operation_bits` | Enables selected permissionless position actions. |
-| `close_position`, `close_position2`, `close_position_if_empty` | Close position accounts when eligible. |
+| [`initialize_position2`](#initialize_position2) | Creates a position in a new account. |
+| [`initialize_position_pda`](#initialize_position_pda) | Creates a position at a PDA. |
+| [`initialize_position_by_operator`](#initialize_position_by_operator) | An operator creates a position for another owner before a pool opens. |
+| `initialize_position` | Older version of `initialize_position2`, with the same arguments. It fails if the account exists. |
+| [`increase_position_length2`](#increase_position_length2) | Grows the upper side to reach a bin. |
+| [`increase_position_length`](#increase_position_length) | Grows the lower or upper side by a number of bins. |
+| [`decrease_position_length`](#decrease_position_length) | Removes empty bins from one side. |
+| [`update_position_operator`](#update_position_operator) | Sets the operator of a position. |
+| [`set_permissionless_operation_bits`](#set_permissionless_operation_bits) | Lets anyone claim the swap fees of a position. |
+| [`close_position2`](#close_position2) | Closes an empty position. |
+| `close_position` | Older version of `close_position2`, which also takes the bin arrays. |
+| `close_position_if_empty` | Like `close_position2`, but succeeds without doing anything when the position is not empty. |
 
 ## Liquidity
 
-| Instruction family | Use |
+| Instruction | What it does |
 | --- | --- |
-| `add_liquidity*` | Adds liquidity by explicit bin amounts, strategy, weights, or one-sided parameters. |
-| `add_liquidity*2` | v2 liquidity flows with Token-2022 and dynamic-position support. |
-| `remove_liquidity*` | Removes liquidity by bin amounts, range, or all liquidity. |
-| `rebalance_liquidity` | Combines add, remove, claim, resize, and shrink behavior in one flow. |
+| [`add_liquidity_by_strategy2`](#add_liquidity_by_strategy2) | Deposits with a Spot, Curve or BidAsk shape. |
+| [`add_liquidity2`](#add_liquidity2) | Deposits with a share per bin. |
+| [`add_liquidity_by_weight2`](#add_liquidity_by_weight2) | Deposits with a weight per bin. |
+| [`add_liquidity_one_side_precise2`](#add_liquidity_one_side_precise2) | Deposits one token with an exact amount per bin. |
+| [`remove_liquidity_by_range2`](#remove_liquidity_by_range2) | Withdraws the same share from a range of bins. |
+| [`remove_liquidity2`](#remove_liquidity2) | Withdraws a share per bin. |
+| [`rebalance_liquidity`](#rebalance_liquidity) | Withdraws, deposits, claims and resizes in one instruction. |
+| `add_liquidity` | Older version of `add_liquidity2`. |
+| `add_liquidity_by_strategy` | Older version of `add_liquidity_by_strategy2`. |
+| `add_liquidity_by_strategy_one_side` | Older one-token version of `add_liquidity_by_strategy2`. |
+| `add_liquidity_by_weight` | Older version of `add_liquidity_by_weight2`. |
+| `add_liquidity_one_side` | Older one-token deposit by weight. |
+| `add_liquidity_one_side_precise` | Older version of `add_liquidity_one_side_precise2`. |
+| `remove_liquidity` | Older version of `remove_liquidity2`. |
+| `remove_liquidity_by_range` | Older version of `remove_liquidity_by_range2`. |
+| `remove_all_liquidity` | Older instruction that withdraws everything. |
 
-From release 0.13.1, a deposit or partial withdrawal must leave the position with either no shares or at least `MINIMUM_LIQUIDITY` (`2^64`) liquidity shares in each bin it changes, or it fails with `InvalidMinimumLiquidity`. A position can always withdraw its whole share of a bin.
+The older liquidity instructions accept SPL Token mints only, take `bin_array_lower` and `bin_array_upper` as named accounts and work on positions of up to 140 bins.
 
-## Swaps
+## Fees and Rewards
 
-| Instruction | Use |
+| Instruction | What it does |
 | --- | --- |
-| `swap` | Legacy exact-in swap. |
-| `swap2` | Current exact-in swap with Token-2022 account support. |
-| `swap_exact_out` / `swap_exact_out2` | Exact-out swap flows. |
-| `swap_with_price_impact` / `swap_with_price_impact2` | Swap with price-impact controls. |
+| [`claim_fee2`](#claim_fee2) | Claims the swap fees of a range of bins. |
+| [`claim_reward2`](#claim_reward2) | Claims one liquidity mining reward. |
+| [`update_fees_and_reward2`](#update_fees_and_reward2) | Refreshes the pending amounts stored on a position. |
+| `claim_fee` | Older version of `claim_fee2`. |
+| `claim_reward` | Older version of `claim_reward2`. |
+| `update_fees_and_rewards` | Older version of `update_fees_and_reward2`. |
+| `update_reward_funder` | Changes who may fund a reward. |
+| `withdraw_ineligible_reward` | Withdraws reward that no liquidity could earn. |
+| `initialize_reward` | Fails with `Deprecated`. |
+| `fund_reward` | Fails with `Deprecated`. |
+| `update_reward_duration` | Fails with `Deprecated`. |
 
-From release 0.13.1, every swap instruction emits `Swap3Evt` in addition to `Swap` and `Swap2Evt`. See [Swap Events](/developer-guides/dlmm/program/events#swap-events).
-
-## Fees And Rewards
-
-| Instruction | Use |
-| --- | --- |
-| `claim_fee` / `claim_fee2` | Claims swap fees for a position. |
-| `claim_reward` / `claim_reward2` | Claims one reward index for a position. |
-| `initialize_reward` | Initializes a reward mint for liquidity mining pools. Deprecated from release 0.13.1, where it fails with `Deprecated`. |
-| `fund_reward` | Funds reward emissions. Deprecated from release 0.13.1, where it fails with `Deprecated`. |
-| `update_reward_duration` | Updates reward duration. Deprecated from release 0.13.1, where it fails with `Deprecated`. |
-| `update_reward_funder` | Updates reward funder. |
-| `withdraw_ineligible_reward` | Withdraws undistributable rewards. |
-
-Release 0.13.1 deprecates liquidity mining. New pools and preset parameters cannot use the `LiquidityMining` function type, and existing liquidity mining pools keep `claim_reward`, `claim_reward2`, `update_reward_funder` and `withdraw_ineligible_reward`.
+Liquidity mining is deprecated from release 0.13.1: new pools and presets cannot use it. Existing liquidity mining pools keep `claim_reward2`, `update_reward_funder` and `withdraw_ineligible_reward`.
 
 ## Limit Orders
 
-| Instruction | Use |
+| Instruction | What it does |
 | --- | --- |
-| `place_limit_order` | Places an order at one or more bins. |
-| `cancel_limit_order` | Cancels an existing order. |
-| `close_limit_order_if_empty` | Closes the account after all order bins are empty. |
+| [`place_limit_order`](#place_limit_order) | Places an order on up to 50 bins. |
+| [`cancel_limit_order`](#cancel_limit_order) | Cancels bins and returns unfilled and filled amounts. |
+| [`close_limit_order_if_empty`](#close_limit_order_if_empty) | Closes an empty order account. |
+
+## Pool Settings for Creators
+
+| Instruction | What it does |
+| --- | --- |
+| [`set_pair_status_permissionless`](#set_pair_status_permissionless) | Disables or enables an eligible customizable pool. |
+| [`set_activation_point`](#set_activation_point) | Moves the activation of a permissioned pool. |
+| [`set_pre_activation_duration`](#set_pre_activation_duration) | Changes the early swap window of a permissioned pool. |
+| [`set_pre_activation_swap_address`](#set_pre_activation_swap_address) | Sets who may swap early in a permissioned pool. |
+
+## Admin and Operator
+
+Integrators do not call these. They are listed so that indexers and clients can recognize them.
+
+| Instruction | What it does |
+| --- | --- |
+| `create_operator_account`, `close_operator_account` | Manage operator accounts and their permissions. |
+| `close_claim_fee_operator_account` | Closes a claim fee operator account. |
+| `initialize_preset_parameter`, `close_preset_parameter`, `close_preset_parameter2` | Manage preset parameter accounts. |
+| `initialize_token_badge`, `close_token_badge` | Manage token badges. |
+| `set_pair_status` | Enables or disables a pool. |
+| `update_base_fee_parameters`, `update_dynamic_fee_parameters` | Change the fee settings of a pool. |
+| `claim_protocol_fee2` | Claims protocol fees. |
+| `patch_bin_array_bitmap_extension` | Maintains a bitmap extension account. |
+
+The IDL also lists `for_idl_type_generation_do_not_call`, which only exposes types to client generators.
+
+## Instruction Reference
+
+### Conventions
+
+- Amounts are in atoms, the smallest unit of the mint. Shares are in basis points, where 10000 is 100%.
+- A slot or timestamp follows the pool `activation_type`: `0` slot, `1` Unix seconds.
+- A bin array covers 70 bins. Its index is `floor(bin_id / 70)`.
+- An optional account you do not need is passed as the program ID.
+- Accounts are listed in IDL order. Builders from the IDL or the SDK keep that order for you.
+- Instructions with `event_authority` and `program` emit [events](/developer-guides/dlmm/program/events).
+- With a Token 2022 transfer fee, amounts you pay include the fee. Minimums you receive are checked after it.
+
+### Remaining Accounts
+
+Accounts that the IDL does not name go after the named ones, in this order:
+
+1. Token 2022 transfer hook accounts, one group per mint that has a hook.
+2. Accounts of the instruction itself, usually bin arrays.
+
+`remaining_accounts_info` tells the program how long each hook group is. Each slice has an `accounts_type` and a `length`:
+
+| `accounts_type` | Hook accounts for |
+| --- | --- |
+| `TransferHookX` | Token X transfers |
+| `TransferHookY` | Token Y transfers |
+| `TransferHookReward` | The reward transfer of `claim_reward2` |
+| `TransferHookMultiReward(index)` | The reward transfers of `rebalance_liquidity` |
+| `TransferHookReferral` | The host fee transfer of a swap |
+
+Errors here are `InvalidRemainingAccountSlice` (a type the instruction does not take), `DuplicatedRemainingAccountTypes`, `InsufficientRemainingAccounts` (the lengths exceed the accounts passed), `MissingRemainingAccountForTransferHook` and `NoTransferHookProgram`.
+
+Pass the bin arrays writable. Version 2 liquidity and claim instructions take them in ascending index order. Swaps take them in the order the price moves through them.
+
+## Pool Creation Instructions
+
+### initialize_lb_pair2
+
+Creates a pool from a `PresetParameter2`, along with its two reserves and its oracle. The pool address comes from the preset and the two mints, so each preset allows one pool per token pair. SDK: `DLMM.createLbPair2`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializeLbPair2Params` | Fields below. |
+| `params.active_id` | `i32` | Initial active bin, which sets the starting price. |
+| `params.padding` | `[u8; 96]` | Set to zero. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | New pool. Seeds `preset_parameter`, the smaller mint, the larger mint. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Pass it to create the bitmap extension with the pool. Required when the initial bin is outside the default bitmap range. |
+| `token_mint_x` | No | No | Mint of token X. |
+| `token_mint_y` | No | No | Mint of token Y. |
+| `reserve_x` | Yes | No | New reserve, seeds `lb_pair`, `token_mint_x`. |
+| `reserve_y` | Yes | No | New reserve, seeds `lb_pair`, `token_mint_y`. |
+| `oracle` | Yes | No | New oracle, seeds `"oracle"`, `lb_pair`. |
+| `preset_parameter` | No | No | `PresetParameter2` account that sets the fees and bin step. |
+| `funder` | Yes | Yes | Pays for the pool. Anyone can. |
+| `token_badge_x` (optional) | No | No | Token badge of the X mint, seeds `"token_badge"`, mint. Pass the program ID if the mint has none. |
+| `token_badge_y` (optional) | No | No | Token badge of the Y mint. Pass the program ID if the mint has none. |
+| `token_program_x` | No | No | Token program of the X mint. |
+| `token_program_y` | No | No | Token program of the Y mint. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Checks and Effects
+
+- The pool has pair type `PermissionlessV2`, takes its fees, bin step, function type and collect fee mode from the preset and uses slots as its activation type.
+- An SPL Token mint always passes. A Token 2022 mint passes with a token badge. Without one it must have no freeze authority, and its only extensions can be transfer fee, metadata pointer, token metadata and a transfer hook with neither a program nor an authority set. Errors: `UnsupportedTokenMint`, `UnsupportedMintExtension`, `UnsupportNativeMintToken2022`.
+- A preset with the liquidity mining function type fails with `Deprecated`.
+- `active_id` must be within the bin range of the bin step (`InvalidBinId`). Outside the default bitmap range, pass the bitmap extension (`BitmapExtensionAccountIsNotProvided`).
+- Emits [`LbPairCreate`](/developer-guides/dlmm/program/events#lbpaircreate).
+
+### initialize_customizable_permissionless_lb_pair2
+
+Creates a pool whose creator sets the bin step, base fee and activation. There is one such pool per token pair. SDK: `DLMM.createCustomizablePermissionlessLbPair2`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `CustomizableParams` | Fields below. |
+| `params.active_id` | `i32` | Initial active bin. |
+| `params.bin_step` | `u16` | Price step between bins in basis points, from 1 to 400. |
+| `params.base_factor` | `u16` | Sets the base fee together with `bin_step`. |
+| `params.activation_type` | `u8` | `0` slot, `1` timestamp. |
+| `params.has_alpha_vault` | `bool` | `true` lets the alpha vault of this pool swap before activation. |
+| `params.activation_point` | `Option<u64>` | Slot or timestamp at which swaps open. Empty means now. |
+| `params.creator_pool_on_off_control` | `bool` | `1` lets the creator disable and enable the pool before activation. |
+| `params.base_fee_power_factor` | `u8` | Power of ten applied to the base fee. |
+| `params.concrete_function_type` | `u8` | `0` limit order, `1` liquidity mining. Only `0` is accepted. |
+| `params.collect_fee_mode` | `u8` | `0` fee in the input token, `1` fee only in token Y. |
+| `params.padding` | `[u8; 60]` | Set to zero. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | New pool. One per token pair: the seeds are the base key `MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1`, the smaller mint and the larger mint. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Required when the initial bin is outside the default bitmap range. |
+| `token_mint_x` | No | No | Mint of token X. |
+| `token_mint_y` | No | No | Mint of token Y. |
+| `reserve_x` | Yes | No | New reserve, seeds `lb_pair`, `token_mint_x`. |
+| `reserve_y` | Yes | No | New reserve, seeds `lb_pair`, `token_mint_y`. |
+| `oracle` | Yes | No | New oracle, seeds `"oracle"`, `lb_pair`. |
+| `user_token_x` | No | No | Funder token account for token X. Must hold a balance. |
+| `funder` | Yes | Yes | Creator of the pool. Pays the rent. |
+| `token_badge_x` (optional) | No | No | Token badge of the X mint, seeds `"token_badge"`, mint. Pass the program ID if the mint has none. |
+| `token_badge_y` (optional) | No | No | Token badge of the Y mint. Pass the program ID if the mint has none. |
+| `token_program_x` | No | No | Token program of the X mint. |
+| `token_program_y` | No | No | Token program of the Y mint. |
+| `system_program` | No | No | System program. |
+| `user_token_y` | No | No | Funder token account for token Y. Must hold a balance. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Checks and Effects
+
+- The funder must hold a balance of both tokens (`MissingTokenAmountAsTokenLaunchProof`).
+- `bin_step` is from 1 to 400, and above 10 it must be 16 or a multiple of 5 (`InvalidInput`, `InvalidBinStep`). The base fee is from 0.01% to 10% (`InvalidBaseFee`) in steps of 0.01% (`InvalidBaseFeeMantissa`).
+- The mint rules are those of [`initialize_lb_pair2`](#initialize_lb_pair2).
+- `activation_point` cannot be in the past (`AlreadyPassActivationPoint`) or more than 31 days ahead (`InvalidActivationDuration`).
+- With `has_alpha_vault`, the vault of this funder and pool becomes the pre-activation swap address. The activation must then be far enough ahead for the vault: the 1 hour early swap window plus two 5 minute buffers (`InvalidActivationDuration`).
+- The protocol share is 20% of the trading fee. The dynamic fee starts with filter period 10, decay period 120, reduction factor 5000, variable fee control 50000 and maximum volatility accumulator 150000.
+- `LiquidityMining` as `concrete_function_type` fails with `Deprecated`.
+- Emits [`LbPairCreate`](/developer-guides/dlmm/program/events#lbpaircreate).
+
+## Bin Array, Oracle and Active Bin Instructions
+
+### initialize_bin_array
+
+Creates the account for 70 bins and computes their prices. Deposits and limit orders need the bin arrays to exist. SDK: `pool.initializeBinArrays`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `index` | `i64` | Bin array index, `floor(bin_id / 70)`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | No | No | The pool. |
+| `bin_array` | Yes | No | Bin array to create, seeds `"bin_array"`, `lb_pair`, `index`. |
+| `funder` | Yes | Yes | Pays the rent. Anyone can. |
+| `system_program` | No | No | System program. |
+
+#### Checks and Effects
+
+- Succeeds without changes when the bin array already exists.
+- On a permissionless pool that is disabled it fails with `UnauthorizedAccess`.
+- It is compute-heavy. Raise the compute unit limit of the transaction.
+
+### initialize_bin_array_bitmap_extension
+
+Creates the extension that records which bin arrays outside indexes -512 to 511 hold liquidity. SDK methods add it when they need it. To build it yourself, use `getInitializeBinArrayBitmapExtensionInstruction`.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | No | No | The pool. |
+| `bin_array_bitmap_extension` | Yes | No | Account to create, seeds `"bitmap"`, `lb_pair`. |
+| `funder` | Yes | Yes | Pays the rent. Anyone can. |
+| `system_program` | No | No | System program. |
+| `rent` | No | No | Rent sysvar. |
+
+Succeeds without changes when the account already exists.
+
+### go_to_a_bin
+
+Moves the active bin to `bin_id` without a swap. Use it when the pool price is away from the market and no liquidity sits in between. SDK: `pool.syncWithMarketPrice`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `bin_id` | `i32` | Target active bin. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | No | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `from_bin_array` (optional) | No | No | Bin array of the current active bin, if it exists. Otherwise pass the program ID. |
+| `to_bin_array` (optional) | No | No | Bin array of the target bin, if it exists. Otherwise pass the program ID. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Checks and Effects
+
+- No signer is needed on an enabled permissionless pool, or on an enabled permissioned or customizable pool after activation. Otherwise it needs an operator, and fails with `PoolDisabled` for anyone else.
+- No bin with liquidity can sit between the two bins (`BinRangeIsNotEmpty`). A bin array that exists for either end must be passed (`BinArrayNotFound`).
+- Moving to the current active bin does nothing.
+- Emits [`GoToABin`](/developer-guides/dlmm/program/events#gotoabin).
+
+### increase_oracle_length
+
+Grows the oracle, which starts with 100 observation slots, so that it keeps a longer price history. SDK: `pool.increaseOracleLength`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `length_to_add` | `u64` | Observation slots to add. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `oracle` | Yes | No | The oracle to grow. |
+| `funder` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The total cannot exceed 500 (`ExceededMaxOracleLength`). Emits [`IncreaseObservation`](/developer-guides/dlmm/program/events#increaseobservation).
+
+## Position Instructions
+
+### initialize_position2
+
+Creates a position of up to 70 bins. Grow it afterwards for a wider range. The SDK method `initializeMultiplePositionAndAddLiquidityByStrategy2` uses this instruction. `createEmptyPosition` and `initializePositionAndAddLiquidityByStrategy` use `initialize_position`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `lower_bin_id` | `i32` | First bin of the position. |
+| `width` | `i32` | Number of bins, from 1 to 70. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `payer` | Yes | Yes | Pays the rent. |
+| `position` | Yes | Yes | New account for the position, usually a fresh keypair. |
+| `lb_pair` | No | No | The pool. |
+| `owner` | No | Yes | Owner of the new position. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Checks and Effects
+
+- `width` is from 1 to 70 (`InvalidPositionWidth`) and every bin is within the pool range (`BinIdOutOfBound`).
+- The pool must be enabled (`PoolDisabled`).
+- If the account is already a position of the same owner and pool, the instruction succeeds without changes. Another owner fails with `InvalidPositionOwner`, another pool with `InvalidPoolAddress`.
+- Emits [`PositionCreate`](/developer-guides/dlmm/program/events#positioncreate).
+
+### initialize_position_pda
+
+Creates a position at an address you can derive, which suits programs that manage positions.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `lower_bin_id` | `i32` | First bin of the position. |
+| `width` | `i32` | Number of bins, from 1 to 70. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `payer` | Yes | Yes | Pays the rent. |
+| `base` | No | Yes | Part of the position seeds. |
+| `position` | Yes | No | PDA with seeds `"position"`, `lb_pair`, `base`, `lower_bin_id` (i32, little-endian), `width` (i32, little-endian). |
+| `lb_pair` | No | No | The pool. |
+| `owner` | No | Yes | Owner of the new position. |
+| `system_program` | No | No | System program. |
+| `rent` | No | No | Rent sysvar. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+Width, bin range and pool status rules are those of [`initialize_position2`](#initialize_position2). Emits `PositionCreate`.
+
+### initialize_position_by_operator
+
+Lets a launch operator create a position for another owner, with a fee owner and a lock. SDK: `pool.initializePositionByOperator`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `lower_bin_id` | `i32` | First bin of the position. |
+| `width` | `i32` | Number of bins, from 1 to 70. |
+| `fee_owner` | `Pubkey` | Account that receives the swap fees. The default key means the owner. |
+| `lock_release_point` | `u64` | Slot or timestamp before which liquidity cannot be removed. `0` means no lock. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `payer` | Yes | Yes | Pays the rent. |
+| `base` | No | Yes | Part of the position seeds. |
+| `position` | Yes | No | PDA with seeds `"position"`, `lb_pair`, `base`, `lower_bin_id`, `width`. |
+| `lb_pair` | No | No | The pool. |
+| `owner` | No | No | Owner of the new position. Does not sign. |
+| `operator` | No | Yes | Signs and becomes the position operator. |
+| `operator_token_x` | No | No | Operator token account for token X. Must hold a balance. |
+| `owner_token_x` | No | No | Owner token account for token X. Must hold a balance. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Checks and Effects
+
+- Only permissioned and customizable pools, before their activation point (`UnauthorizedAccess`).
+- Both token accounts must hold token X (`MissingTokenAmountAsTokenLaunchProof`).
+- Emits `PositionCreate`.
+
+### increase_position_length2
+
+Extends the upper side of a position until it covers `minimum_upper_bin_id`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `minimum_upper_bin_id` | `i32` | Grow the upper side until the position covers at least this bin. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `funder` | Yes | Yes | Pays the extra rent. |
+| `lb_pair` | No | No | The pool. |
+| `position` | Yes | No | The position. |
+| `owner` | No | Yes | Position owner. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Checks and Effects
+
+- The owner signs. The funder pays the rent.
+- Does nothing when the position already reaches the bin.
+- A position holds at most 1400 bins (`InvalidPositionWidth`) and grows by at most 91 bins per instruction beyond 70 (`InvalidResizeLength`).
+- Emits [`IncreasePositionLength`](/developer-guides/dlmm/program/events#increasepositionlength).
+
+### increase_position_length
+
+Extends one side by `length_to_add` bins. SDK: `pool.increasePositionLength`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `length_to_add` | `u16` | Bins to add. |
+| `side` | `u8` | `0` lower side, `1` upper side. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `funder` | Yes | Yes | Pays the extra rent. |
+| `lb_pair` | No | No | The pool. |
+| `position` | Yes | No | The position. |
+| `owner` | No | Yes | Position owner. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Checks and Effects
+
+- `length_to_add` is above 0 and at most 91 new bins beyond 70 per instruction (`InvalidResizeLength`).
+- The position holds at most 1400 bins (`InvalidPositionWidth`) within the pool range (`InvalidBinId`). `side` must be `0` or `1` (`InvalidSide`).
+- Emits `IncreasePositionLength`.
+
+### decrease_position_length
+
+Removes bins from one side and returns their rent. SDK: `pool.decreasePositionLength`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `length_to_remove` | `u16` | Bins to remove. |
+| `side` | `u8` | `0` lower side, `1` upper side. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `rent_receiver` | Yes | No | Receives the freed rent. |
+| `position` | Yes | No | The position. |
+| `owner` | No | Yes | Position owner. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The owner signs. At least one bin must remain (`InvalidResizeLength`), and the removed bins must hold nothing (`NonEmptyPosition`). Emits [`DecreasePositionLength`](/developer-guides/dlmm/program/events#decreasepositionlength).
+
+### update_position_operator
+
+Sets the operator, an account that can manage the liquidity of a position for its owner.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `operator` | `Pubkey` | New operator. The default key removes it. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `owner` | No | Yes | Position owner. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The owner signs, and the new operator must differ from the current one (`OperatorsAreTheSame`). Emits [`UpdatePositionOperator`](/developer-guides/dlmm/program/events#updatepositionoperator).
+
+### set_permissionless_operation_bits
+
+Lets anyone trigger the fee claim of a position. SDK: `pool.enablePositionPermissionlessClaimFee`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `bits` | `u8` | Bitmask. Bit 0 lets anyone claim the swap fees. Other bits must be `0`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `owner` | No | Yes | Position owner. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The owner signs. Only bit 0 is accepted, and the value must change (`InvalidInput`). Emits [`SetPositionPermissionlessOperationBitsEvt`](/developer-guides/dlmm/program/events#setpositionpermissionlessoperationbitsevt).
+
+### close_position2
+
+Closes an empty position and returns its rent. SDK: `pool.closePosition`.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `sender` | No | Yes | Position owner or operator. |
+| `rent_receiver` | Yes | No | Receives the rent. Must be the owner when the sender is not the owner. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The position must hold no liquidity, fees or rewards (`NonEmptyPosition`). When the sender is not the owner, the rent goes to the owner (`WrongRentReceiver`). Emits [`PositionClose`](/developer-guides/dlmm/program/events#positionclose).
+
+## Liquidity Instructions
+
+### Deposit Rules
+
+These apply to every deposit instruction:
+
+- The position owner or operator signs.
+- The pool must be enabled (`PoolDisabled`). On a permissioned or customizable pool, token Y goes into the active bin only from the activation point (`PoolDisabled`).
+- Every bin is inside the position (`InvalidBinId`).
+- Token X goes into the active bin or above, token Y into the active bin or below (`CompositionFactorFlawed`).
+- A deposit into the active bin that changes its token mix pays a composition fee, emitted as `CompositionFee`.
+- Each bin the deposit changes must give the position at least `MINIMUM_LIQUIDITY` (`2^64`) shares (`InvalidMinimumLiquidity`), and no deposit can round to zero shares (`ZeroLiquidity`).
+- Bin arrays outside the default range need the bitmap extension (`BitmapExtensionAccountIsNotProvided`).
+- Emits [`AddLiquidity`](/developer-guides/dlmm/program/events#addliquidity).
+
+### add_liquidity_by_strategy2
+
+The usual way to deposit: you give totals, a range and a shape, and the program splits the amounts into bins. SDK: `pool.addLiquidityByStrategy`.
+
+The `strategy_type` values are `SpotOneSide`, `CurveOneSide`, `BidAskOneSide`, `SpotBalanced` (3), `CurveBalanced` (4), `BidAskBalanced` (5), `SpotImBalanced` (6), `CurveImBalanced` (7) and `BidAskImBalanced` (8). This instruction takes values 3 to 8 (`InvalidStrategyParameters`).
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `liquidity_parameter` | `LiquidityParameterByStrategy` | Fields below. |
+| `liquidity_parameter.amount_x` | `u64` | Total token X to deposit, in atoms. |
+| `liquidity_parameter.amount_y` | `u64` | Total token Y to deposit, in atoms. |
+| `liquidity_parameter.active_id` | `i32` | Active bin you quoted against. |
+| `liquidity_parameter.max_active_bin_slippage` | `i32` | Largest accepted distance, in bins, between that and the real active bin. |
+| `liquidity_parameter.strategy_parameters` | `StrategyParameters` | Fields below. |
+| `liquidity_parameter.strategy_parameters.min_bin_id` | `i32` | First bin of the deposit. |
+| `liquidity_parameter.strategy_parameters.max_bin_id` | `i32` | Last bin of the deposit. |
+| `liquidity_parameter.strategy_parameters.strategy_type` | `StrategyType` | Shape of the deposit. See the values above. |
+| `liquidity_parameter.strategy_parameters.parameteres` | `[u8; 64]` | The first byte chooses which side the active bin belongs to: `0` favors the bid side (token Y). The other bytes are zero. The name is spelled this way in the IDL. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `user_token_x` | Yes | No | Sender token account for token X. |
+| `user_token_y` | Yes | No | Sender token account for token Y. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `sender` | No | Yes | Position owner or position operator. Pays the tokens in. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X and Y, then the bin arrays that cover the range.
+
+#### Checks and Effects
+
+- The real active bin is within `max_active_bin_slippage` of `active_id` (`ExceededBinSlippageTolerance`).
+- `amount_x` and `amount_y` include any transfer fee.
+- The [deposit rules](#deposit-rules) apply.
+
+### add_liquidity2
+
+Deposits with your own split: each bin gets a share of each total.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `liquidity_parameter` | `LiquidityParameter` | Fields below. |
+| `liquidity_parameter.amount_x` | `u64` | Total token X to deposit, in atoms. |
+| `liquidity_parameter.amount_y` | `u64` | Total token Y to deposit, in atoms. |
+| `liquidity_parameter.bin_liquidity_dist` | `Vec<BinLiquidityDistribution>` | One entry per bin, in ascending bin order. |
+| `liquidity_parameter.bin_liquidity_dist.bin_id` | `i32` | Bin ID. |
+| `liquidity_parameter.bin_liquidity_dist.distribution_x` | `u16` | Share of `amount_x` for this bin, in basis points. |
+| `liquidity_parameter.bin_liquidity_dist.distribution_y` | `u16` | Share of `amount_y` for this bin, in basis points. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `user_token_x` | Yes | No | Sender token account for token X. |
+| `user_token_y` | Yes | No | Sender token account for token Y. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `sender` | No | Yes | Position owner or position operator. Pays the tokens in. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X and Y, then the bin arrays that cover the listed bins.
+
+#### Checks and Effects
+
+- The list is not empty, has no more entries than the position has bins and is in ascending bin order. Each of the two distribution columns adds up to exactly 10000 (`InvalidInput`).
+- The [deposit rules](#deposit-rules) apply.
+
+### add_liquidity_by_weight2
+
+Deposits with a weight per bin. The program turns the weights into amounts around the active bin. SDK: `pool.addLiquidityByWeight2`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `liquidity_parameter` | `LiquidityParameterByWeight` | Fields below. |
+| `liquidity_parameter.amount_x` | `u64` | Total token X to deposit, in atoms. |
+| `liquidity_parameter.amount_y` | `u64` | Total token Y to deposit, in atoms. |
+| `liquidity_parameter.active_id` | `i32` | Active bin you quoted against. |
+| `liquidity_parameter.max_active_bin_slippage` | `i32` | Largest accepted distance from the real active bin, in bins. |
+| `liquidity_parameter.bin_liquidity_dist` | `Vec<BinLiquidityDistributionByWeight>` | One entry per bin, in ascending bin order. |
+| `liquidity_parameter.bin_liquidity_dist.bin_id` | `i32` | Bin ID. |
+| `liquidity_parameter.bin_liquidity_dist.weight` | `u16` | Weight of the bin. Must not be `0`. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `user_token_x` | Yes | No | Sender token account for token X. |
+| `user_token_y` | Yes | No | Sender token account for token Y. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `sender` | No | Yes | Position owner or position operator. Pays the tokens in. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X and Y, then the bin arrays.
+
+#### Checks and Effects
+
+- Weights are not zero and bins are ascending. If all bins are above the active bin, `amount_x` must not be zero. If all are below, `amount_y` must not be zero (`InvalidInput`).
+- The active bin is within the slippage (`ExceededBinSlippageTolerance`).
+- The [deposit rules](#deposit-rules) apply.
+
+### add_liquidity_one_side_precise2
+
+Deposits one token with an exact amount in each bin. Amounts are compressed to fit many bins in one transaction.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `liquidity_parameter` | `AddLiquiditySingleSidePreciseParameter2` | Fields below. |
+| `liquidity_parameter.bins` | `Vec<CompressedBinDepositAmount>` | One entry per bin. |
+| `liquidity_parameter.bins.bin_id` | `i32` | Bin ID. |
+| `liquidity_parameter.bins.amount` | `u32` | Compressed amount for the bin. |
+| `liquidity_parameter.decompress_multiplier` | `u64` | Each bin receives `amount * decompress_multiplier` atoms. |
+| `liquidity_parameter.max_amount` | `u64` | Largest total the sender may pay, transfer fee included. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `user_token` | Yes | No | Sender token account of the token being deposited. |
+| `reserve` | Yes | No | Pool reserve of that token. |
+| `token_mint` | No | No | Mint of that token. |
+| `sender` | No | Yes | Position owner or position operator. Pays the tokens in. |
+| `token_program` | No | No | Token program of the mint. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts of the deposited mint (`TransferHookX` or `TransferHookY`), then the bin arrays.
+
+#### Checks and Effects
+
+- The mint, token account and reserve belong to the same side (`InvalidAccountForSingleDeposit`).
+- Every bin gets an amount above zero (`ZeroLiquidity`). The total with transfer fee is at most `max_amount` (`ExceededAmountSlippageTolerance`).
+- The [deposit rules](#deposit-rules) apply.
+
+### remove_liquidity_by_range2
+
+Withdraws the same share from every bin of a range. SDK: `pool.removeLiquidity`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `from_bin_id` | `i32` | First bin of the range. |
+| `to_bin_id` | `i32` | Last bin of the range. |
+| `bps_to_remove` | `u16` | Share to withdraw from every bin in the range, in basis points. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `user_token_x` | Yes | No | Sender token account for token X. |
+| `user_token_y` | Yes | No | Sender token account for token Y. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `sender` | No | Yes | Position owner or position operator. Pays the tokens in. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X and Y, then the bin arrays that cover the range.
+
+#### Checks and Effects
+
+- `from_bin_id` is at most `to_bin_id`, both inside the position (`InvalidPosition`), and `bps_to_remove` is at most 10000 (`InvalidBps`).
+- The [withdrawal rules](#withdrawal-rules) apply.
+
+### remove_liquidity2
+
+Withdraws a different share from each bin.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `bin_liquidity_removal` | `Vec<BinLiquidityReduction>` | One entry per bin, in ascending bin order. |
+| `bin_liquidity_removal.bin_id` | `i32` | Bin ID. |
+| `bin_liquidity_removal.bps_to_remove` | `u16` | Share of the position in this bin to withdraw, in basis points. `10000` withdraws all of it. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `user_token_x` | Yes | No | Receiving token account for token X. |
+| `user_token_y` | Yes | No | Receiving token account for token Y. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `sender` | No | Yes | Position owner or operator. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X and Y, then the bin arrays that cover the listed bins.
+
+#### Checks and Effects
+
+- The list is not empty and in ascending bin order (`InvalidInput`). Each share is at most 10000 (`InvalidBps`).
+- The [withdrawal rules](#withdrawal-rules) apply.
+
+### Withdrawal Rules
+
+- The position owner or operator signs. An operator can only send the tokens to the associated token accounts of the owner (`WithdrawToWrongTokenAccount`).
+- A position with a lock cannot withdraw before `lock_release_point` (`LiquidityLocked`). On a customizable pool, token X can be withdrawn only after the activation point (`LiquidityLocked`).
+- A partial withdrawal leaves at least `MINIMUM_LIQUIDITY` shares in the bin (`InvalidMinimumLiquidity`). Withdrawing the whole share is always allowed.
+- Withdrawals work while a pool is disabled.
+- Swap fees stay in the position. Claim them with [`claim_fee2`](#claim_fee2).
+- Emits [`RemoveLiquidity`](/developer-guides/dlmm/program/events#removeliquidity).
+
+### rebalance_liquidity
+
+Changes a position in one step: it withdraws ranges, deposits new ones, claims if asked and resizes the position. Only the net difference of each token moves. SDK: `pool.simulateRebalancePosition` and `pool.rebalancePosition`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `RebalanceLiquidityParams` | Fields below. |
+| `params.active_id` | `i32` | Active bin you computed the rebalance against. |
+| `params.max_active_bin_slippage` | `u16` | Largest accepted distance from the real active bin. |
+| `params.should_claim_fee` | `bool` | Claim the swap fees and count them in the net transfer. |
+| `params.should_claim_reward` | `bool` | Claim the liquidity mining rewards. |
+| `params.min_withdraw_x_amount` | `u64` | Smallest net token X the owner accepts to receive, after the transfer fee. |
+| `params.max_deposit_x_amount` | `u64` | Largest net token X the owner accepts to pay, transfer fee included. |
+| `params.min_withdraw_y_amount` | `u64` | Same for token Y. |
+| `params.max_deposit_y_amount` | `u64` | Same for token Y. |
+| `params.shrink_mode` | `u8` | Which sides may shrink: `0` both, `1` not the lower side, `2` not the upper side, `3` neither. |
+| `params.padding` | `[u8; 31]` | Set to zero. |
+| `params.removes` | `Vec<RemoveLiquidityParams>` | Ranges to withdraw from. |
+| `params.removes.min_bin_id` | `Option<i32>` | First bin of the range. Empty means the active bin. |
+| `params.removes.max_bin_id` | `Option<i32>` | Last bin of the range. Empty means the active bin. |
+| `params.removes.bps` | `u16` | Share to withdraw, from 1 to 10000. |
+| `params.removes.padding` | `[u8; 16]` | Set to zero. |
+| `params.adds` | `Vec<AddLiquidityParams>` | Ranges to deposit into. |
+| `params.adds.min_delta_id` | `i32` | First bin, as an offset from the active bin. |
+| `params.adds.max_delta_id` | `i32` | Last bin, as an offset from the active bin. |
+| `params.adds.x0` | `u64` | Token X parameter at the active bin. |
+| `params.adds.y0` | `u64` | Token Y parameter at the active bin. |
+| `params.adds.delta_x` | `u64` | Change of the token X parameter per bin. |
+| `params.adds.delta_y` | `u64` | Change of the token Y amount per bin. |
+| `params.adds.bit_flag` | `u8` | Signs: `1` `x0` is negative, `2` `y0` is negative, `4` `delta_x` is negative, `8` `delta_y` is negative. |
+| `params.adds.favor_x_in_active_id` | `bool` | `true` puts the active bin on the ask side (token X), `false` on the bid side (token Y). |
+| `params.adds.padding` | `[u8; 16]` | Set to zero. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `user_token_x` | Yes | No | Owner token account for token X. |
+| `user_token_y` | Yes | No | Owner token account for token Y. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `owner` | No | Yes | Position owner. An operator cannot rebalance. |
+| `rent_payer` | Yes | Yes | Pays rent when the position grows and receives it when it shrinks. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The amounts of an `adds` entry follow a line across its bins. On the bid side, the token Y in a bin is `y0 + delta_y * (active_id - bin_id)`. On the ask side, the value `x0 + delta_x * (bin_id - active_id)` is multiplied by the inverse bin price to give the token X amount. The SDK helper `buildLiquidityStrategyParameters` computes these for Spot, Curve and BidAsk shapes.
+
+#### Remaining Accounts
+
+1. Transfer hook accounts for X, Y and each reward (`TransferHookMultiReward`).
+2. The bin arrays.
+3. The DLMM program ID, as a separator.
+4. When `should_claim_reward` is set, for each initialized reward: the reward vault, the owner token account, the reward mint and its token program. Then the DLMM program ID again.
+
+#### Checks and Effects
+
+- `removes` and `adds` are not both empty. `removes` ranges sit inside the position, ascend without overlap and take 1 to 10000 basis points. `adds` ranges ascend without overlap and may reach outside the position. A one-sided `adds` entry has zeros for the other side (`InvalidRebalanceParameters`).
+- A negative result for a bin fails with `AmountXIsNegative` or `AmountYIsNegative`.
+- The active bin is within the slippage (`ExceededBinSlippageTolerance`).
+- For each token, a net payment out is at least the minimum withdraw amount after the transfer fee, and a net payment in is at most the maximum deposit amount with it (`ExceededAmountSlippageTolerance`). When nothing comes back for a token, its minimum withdraw amount must be 0.
+- `should_claim_fee` must be `false` when the position has a fee owner other than the owner (`InvalidRebalanceParameters`).
+- The new position holds at most 1400 bins (`InvalidPositionWidth`), stays inside the pool range (`InvalidBinId`) and grows by at most 10240 bytes per instruction (`ReallocExceedMaxLengthPerInstruction`).
+- The lock and activation rules of [withdrawals](#withdrawal-rules) apply to `removes`, and the [deposit rules](#deposit-rules) to `adds`.
+- Rewards are paid out and are not deposited again.
+- Emits [`Rebalancing`](/developer-guides/dlmm/program/events#rebalancing), plus `CompositionFee` when one is charged.
+
+## Swap Instructions
+
+### swap2
+
+Spends `amount_in` of one token for at least `min_amount_out` of the other. The direction comes from the two user token accounts. SDK: `pool.swap`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `amount_in` | `u64` | Input amount, token transfer fee included. |
+| `min_amount_out` | `u64` | Smallest output the user must receive, after the transfer fee. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `user_token_in` | Yes | No | User token account for the input token. |
+| `user_token_out` | Yes | No | User token account for the output token. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `oracle` | Yes | No | Pool oracle, seeds `"oracle"`, `lb_pair`. |
+| `host_fee_in` (optional) | Yes | No | Token account that receives the host fee, of the token the swap fee is taken in. Pass the program ID to skip it. |
+| `user` | No | Yes | Owner of the input tokens. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X, Y and the referral, then the bin arrays in swap direction, starting with the one that holds the active bin.
+
+#### Checks and Effects
+
+- The pool must be enabled. A permissioned or customizable pool opens at its activation point, earlier only for the pre-activation swap address (`PoolDisabled`).
+- `amount_in` is above 0 (`InvalidInput`) and the pool fills all of it (`PairInsufficientLiquidity`). There is no partial fill.
+- The user receives at least `min_amount_out` (`ExceededAmountSlippageTolerance`) and more than nothing (`InsufficientOutAmount`).
+- The token accounts match the pool mints (`InvalidTokenMint`).
+- The host fee account receives 20% of the protocol fee, in the token the swap fee is taken in: the input token, or token Y on a pool that collects fees only in token Y.
+- Emits [`Swap`, `Swap2Evt` and `Swap3Evt`](/developer-guides/dlmm/program/events#swap-events).
+
+### swap_exact_out2
+
+Receives exactly `out_amount` and pays at most `max_in_amount`. SDK: `pool.swapExactOut`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_in_amount` | `u64` | Largest input the user pays, transfer fee included. |
+| `out_amount` | `u64` | Exact output the user receives, after the transfer fee. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `user_token_in` | Yes | No | User token account for the input token. |
+| `user_token_out` | Yes | No | User token account for the output token. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `oracle` | Yes | No | Pool oracle, seeds `"oracle"`, `lb_pair`. |
+| `host_fee_in` (optional) | Yes | No | Token account that receives the host fee, of the token the swap fee is taken in. Pass the program ID to skip it. |
+| `user` | No | Yes | Owner of the input tokens. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The remaining accounts, access rules and events are those of [`swap2`](#swap2). The user receives exactly `out_amount` (`NotExactAmountOut`) and pays at most `max_in_amount` with transfer fee (`ExceededAmountSlippageTolerance`).
+
+### swap_with_price_impact2
+
+Spends an exact input and fails if the price moves too far, so you do not need a quoted minimum. SDK: `pool.swapWithPriceImpact`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `amount_in` | `u64` | Input amount, token transfer fee included. |
+| `active_id` | `Option<i32>` | Bin whose price the impact is measured from. Empty means the active bin at execution. |
+| `max_price_impact_bps` | `u16` | Largest accepted price impact, in basis points. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `user_token_in` | Yes | No | User token account for the input token. |
+| `user_token_out` | Yes | No | User token account for the output token. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `oracle` | Yes | No | Pool oracle, seeds `"oracle"`, `lb_pair`. |
+| `host_fee_in` (optional) | Yes | No | Token account that receives the host fee, of the token the swap fee is taken in. Pass the program ID to skip it. |
+| `user` | No | Yes | Owner of the input tokens. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The program derives the minimum output from the price at `active_id` moved by `max_price_impact_bps`, and fails with `ExceededAmountSlippageTolerance` below it. Everything else matches [`swap2`](#swap2).
+
+## Fee and Reward Instructions
+
+### claim_fee2
+
+Claims the swap fees a position earned in a range of bins. SDK: `pool.claimSwapFee`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `min_bin_id` | `i32` | First bin to process. |
+| `max_bin_id` | `i32` | Last bin to process. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `position` | Yes | No | The position. |
+| `sender` | No | Yes | Who claims. See Checks and Effects. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `user_token_x` | Yes | No | Receiving token account for token X. |
+| `user_token_y` | Yes | No | Receiving token account for token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `token_program_x` | No | No | Token program of the X mint. |
+| `token_program_y` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X and Y, then one bin array for each index from `min_bin_id` to `max_bin_id`, in order.
+
+#### Checks and Effects
+
+- `min_bin_id` is at most `max_bin_id` (`InvalidInput`).
+- The owner, the operator or the fee owner can claim. When the permission bit is set, anyone can.
+- With a fee owner, the fees go to the associated token accounts of the fee owner. Otherwise a sender who is not the owner can only send them to those of the owner (`WithdrawToWrongTokenAccount`).
+- Emits [`ClaimFee` and `ClaimFee2`](/developer-guides/dlmm/program/events#claimfee2).
+
+### claim_reward2
+
+Claims one reward of a liquidity mining pool. SDK: `pool.claimLMReward`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u64` | Reward slot, `0` or `1`. |
+| `min_bin_id` | `i32` | First bin to process. |
+| `max_bin_id` | `i32` | Last bin to process. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `position` | Yes | No | The position. |
+| `sender` | No | Yes | Position owner or operator. |
+| `reward_vault` | Yes | No | Reward vault of the pool, seeds `lb_pair`, `reward_index`. |
+| `reward_mint` | No | No | Reward token mint. |
+| `user_token_account` | Yes | No | Receiving token account. |
+| `token_program` | No | No | Token program of the mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts of the reward mint (`TransferHookReward`), then the bin arrays of the range.
+
+#### Checks and Effects
+
+- `reward_index` is 0 or 1 (`InvalidRewardIndex`) and the reward exists (`RewardUninitialized`) with a matching vault (`InvalidRewardVault`).
+- The pool is a liquidity mining pool (`InvalidFunctionType`).
+- The owner or operator signs. An operator sends to the associated token account of the owner.
+- Emits [`ClaimReward` and `ClaimReward2`](/developer-guides/dlmm/program/events#claimreward2).
+
+### update_fees_and_reward2
+
+Writes the pending fees and rewards of a range onto the position without moving tokens. Call it before reading the pending amounts on-chain.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `min_bin_id` | `i32` | First bin to process. |
+| `max_bin_id` | `i32` | Last bin to process. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `lb_pair` | Yes | No | The pool. |
+| `owner` | No | Yes | Position owner or operator. |
+
+Pass the bin arrays of the range as remaining accounts.
+
+## Limit Order Instructions
+
+A limit order needs a pool whose function type allows limit orders (`InvalidFunctionType`). See [limit orders](/core-products/dlmm/limit-order) for how fills work.
+
+### place_limit_order
+
+Deposits one token into bins away from the current price. An ask sells token X at or above the active bin. A bid buys token X at or below it. SDK: `pool.placeLimitOrder`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `PlaceLimitOrderParams` | Fields below. |
+| `params.is_ask_side` | `bool` | `true` deposits token X to sell it. `false` deposits token Y to buy token X. |
+| `params.padding` | `[u8; 16]` | Set to zero. |
+| `params.relative_bin` | `Option<RelativeBin>` | Set it to give bins as offsets from the active bin. |
+| `params.relative_bin.active_id` | `i32` | Active bin you expect. |
+| `params.relative_bin.max_active_bin_slippage` | `i32` | Largest accepted distance from the real active bin. |
+| `params.bins` | `Vec<BinLimitOrderAmount>` | 1 to 50 entries, in ascending order. |
+| `params.bins.id` | `i32` | Bin ID, or offset from the active bin. |
+| `params.bins.amount` | `u64` | Amount for the bin, in atoms. Must not be `0`. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `reserve` | Yes | No | Reserve of the deposited token: X for an ask, Y for a bid. |
+| `token_mint` | No | No | Mint of the deposited token. |
+| `limit_order` | Yes | Yes | New account for the order, usually a fresh keypair. |
+| `payer` | Yes | Yes | Pays the rent of the order account. |
+| `owner` | No | No | Owner of the order. Does not need to sign. |
+| `user_token` | Yes | No | Sender token account. |
+| `sender` | No | Yes | Provides the tokens. |
+| `token_program` | No | No | Token program of the mint. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts of the deposited mint, then the bin arrays of the order.
+
+#### Checks and Effects
+
+- 1 to 50 bins, in ascending order, each with an amount above 0 (`InvalidPlaceLimitOrderParameters`), inside the pool range.
+- Ask bins are at or above the active bin and bid bins at or below it.
+- With `relative_bin`, the real active bin is within the slippage (`ExceededBinSlippageTolerance`).
+- The pool is enabled, and a bid into the active bin waits for activation (`PoolDisabled`).
+- With a transfer fee, the sender pays the fee on top, so the bins receive the full amounts.
+- Emits [`PlaceLimitOrderEvt`](/developer-guides/dlmm/program/events#placelimitorderevt).
+
+### cancel_limit_order
+
+Removes bins from an order and returns what they hold: the unfilled deposit, the filled proceeds and the share of fees. It is also how you collect a filled order. SDK: `pool.cancelLimitOrder`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `bins` | `Vec<i32>` | Bin IDs to cancel, in ascending order. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
+| `reserve_x` | Yes | No | Pool reserve of token X. |
+| `reserve_y` | Yes | No | Pool reserve of token Y. |
+| `token_x_mint` | No | No | Mint of token X. |
+| `token_y_mint` | No | No | Mint of token Y. |
+| `limit_order` | Yes | No | The order. |
+| `owner_token_x` | Yes | No | Owner token account for token X. |
+| `owner_token_y` | Yes | No | Owner token account for token Y. |
+| `owner` | No | Yes | Owner of the order. |
+| `token_x_program` | No | No | Token program of the X mint. |
+| `token_y_program` | No | No | Token program of the Y mint. |
+| `memo_program` | No | No | Memo program. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+#### Remaining Accounts
+
+Transfer hook accounts for X and Y, then the bin arrays of the cancelled bins.
+
+#### Checks and Effects
+
+- The owner signs (`InvalidLimitOrderOwner`).
+- The bins are in ascending order and not empty as a list (`InvalidCancelLimitOrderParameters`), each one part of the order (`CannotFindLimitOrderByBinId`) and not already cancelled (`CancelNonEmptyLimitOrder`).
+- On a customizable pool, cancelling an ask order follows the [withdrawal rules](#withdrawal-rules) for token X.
+- Works while the pool is disabled.
+- Emits [`CancelLimitOrderEvt`](/developer-guides/dlmm/program/events#cancellimitorderevt).
+
+### close_limit_order_if_empty
+
+Returns the rent of an order with nothing left in it. It succeeds without doing anything when the order is not empty.
+
+No arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `limit_order` | Yes | No | The order. |
+| `owner` | No | Yes | Owner of the order. |
+| `rent_receiver` | Yes | No | Receives the rent. |
+| `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
+| `program` | No | No | The DLMM program. |
+
+The owner signs. Emits [`CloseLimitOrderEvt`](/developer-guides/dlmm/program/events#closelimitorderevt) when the account closes.
+
+## Pool Setting Instructions
+
+The pool creator signs all four.
+
+### set_pair_status_permissionless
+
+Disables or enables a pool. SDK: `pool.setPairStatusPermissionless`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `status` | `u8` | `0` enabled, `1` disabled. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `signer` | No | Yes | Pool creator. |
+
+#### Checks and Effects
+
+- The signer is the pool creator (`InvalidPoolCreator`).
+- The pool is a customizable pool created with `creator_pool_on_off_control` and without a pre-activation swap address (`InvalidPoolType`).
+- The status must change (`InvalidInput`). After activation the creator can only enable (`InvalidInput`).
+
+### set_activation_point
+
+Moves the activation of a permissioned pool. Other pool types fail with `UnauthorizedAccess`. SDK: `pool.setActivationPoint`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `activation_point` | `u64` | New slot or timestamp at which the pool opens. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `signer` | No | Yes | Pool creator. |
+
+The pool must not be activated yet (`AlreadyPassActivationPoint`) and the new point must be more than 1 hour ahead (`InvalidInput`). With a pre-activation swap address, its early window must not have started (`AlreadyPassPreActivationSwapPoint`) and the new point must leave time for the vault (`InvalidActivationDuration`).
+
+### set_pre_activation_duration
+
+Sets how long before activation the pre-activation address may swap, on a permissioned pool.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `pre_activation_duration` | `u64` | Slots or seconds before activation during which the pre-activation address may swap. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `signer` | No | Yes | Pool creator. |
+
+The pool needs a pre-activation swap address (`UnauthorizedAccess`), the early window must not have started (`AlreadyPassPreActivationSwapPoint`) and the duration is at least 1 hour (`InvalidPreActivationDuration`).
+
+### set_pre_activation_swap_address
+
+Sets the address that may swap before activation, on a permissioned pool.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `pre_activation_swap_address` | `Pubkey` | Address allowed to swap before activation. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `lb_pair` | Yes | No | The pool. |
+| `signer` | No | Yes | Pool creator. |
+
+The early window must not have started (`InvalidInput`). Other pool types fail with `UnauthorizedAccess`.

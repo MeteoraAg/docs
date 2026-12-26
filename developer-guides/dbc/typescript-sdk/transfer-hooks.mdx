@@ -1,11 +1,11 @@
 ---
 title: "DBC TS SDK Transfer Hooks"
 sidebarTitle: "Transfer Hooks"
-description: "Build Token 2022 transfer-hook DBC integrations with @meteora-ag/dynamic-bonding-curve-sdk."
-llmsDescription: "TypeScript SDK integration for DBC Token 2022 transfer-hook pools on SDK 2.0. Covers createConfigWithTransferHook, the rejection of quote mints with a non-zero transfer fee or a live transfer fee config authority, createPoolWithTransferHook, swap2WithTransferHook, claimPartnerTradingFee2, claimCreatorTradingFee2, and TransferHookAccountsInfo. createConfig2 sets a base transfer fee and does not take a transfer hook program."
+description: "Create a transfer hook config and pool, then swap and claim fees with the DBC SDK."
+llmsDescription: "TypeScript SDK integration for DBC Token 2022 transfer-hook pools on SDK 3 with @solana/kit. Covers a setup block with a send helper, reading pool state, createConfigWithTransferHook, the rejection of quote mints with a non-zero transfer fee or a live transfer fee config authority, createPoolWithTransferHook, swap2WithTransferHook, claimPartnerTradingFee2, claimCreatorTradingFee2, and TransferHookAccountsInfo. createConfig2 sets a base transfer fee and does not take a transfer hook program."
 ---
 
-The SDK supports Token 2022 transfer-hook DBC pools through dedicated config, pool, swap, and fee-claim builders.
+Launch a token that runs your Token 2022 transfer hook on every transfer while it trades on the curve. The SDK has dedicated config, pool, swap and fee claim builders for these pools.
 
 Use this page for the TypeScript integration surface. For product behavior, see [DBC Transfer Hook Pools](/core-products/dbc/transfer-hook-pools).
 
@@ -26,48 +26,89 @@ Use this page for the TypeScript integration surface. For product behavior, see 
 | Claim creator trading fee | `client.creator.claimCreatorTradingFee2` |
 
 <Note>
-  In SDK `1.5.8+`, `claimPartnerTradingFee2` and `claimCreatorTradingFee2` are transfer-hook fee claim builders. For standard pools with explicit receivers, use `claimPartnerTradingFeeToReceiver` and `claimCreatorTradingFeeToReceiver`.
+  `claimPartnerTradingFee2` and `claimCreatorTradingFee2` are transfer-hook fee claim builders. For standard pools with explicit receivers, use `claimPartnerTradingFeeToReceiver` and `claimCreatorTradingFeeToReceiver`.
 </Note>
 
-## State Reads
+## Setup
 
-SDK `1.5.9` fetches both standard and transfer-hook account variants through the same state methods.
-
-```typescript
-const configState = await client.state.getPoolConfig(config);
-const poolState = await client.state.getPool(pool);
-
-if (!configState || !poolState) {
-  throw new Error("DBC account not found");
-}
-
-const configAddress = poolState.poolState.config;
-const baseMint = poolState.poolState.baseMint;
-```
-
-Raw Anchor account fetchers still use different account names: `poolConfig` versus `configWithTransferHook`, and `virtualPool` versus `transferHookPool`.
-
-## Create A Transfer-Hook Config
-
-Transfer-hook configs require `TokenType.Token2022` and a valid executable transfer-hook program.
+Run this first. Every later block uses the names it declares.
 
 ```typescript
+import { readFileSync } from "node:fs";
 import {
+  address,
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  estimateResourceLimitsFactory,
+  generateKeyPairSigner,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+import {
+  ActivationType,
+  BaseFeeMode,
   buildCurveWithMarketCap,
+  CollectFeeMode,
+  DammV2DynamicFeeMode,
   DynamicBondingCurveClient,
+  MigratedCollectFeeMode,
+  MigrationFeeOption,
+  MigrationOption,
+  NATIVE_MINT,
   SwapMode,
   TokenAuthorityOption,
   TokenDecimal,
   TokenType,
+  getCurrentPoint,
+  deriveDbcPoolAddress,
 } from "@meteora-ag/dynamic-bonding-curve-sdk";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { NATIVE_MINT } from "@solana/spl-token";
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const client = new DynamicBondingCurveClient(rpc);
+const payer = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(readFileSync("keypair.json", "utf-8"))),
+);
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const client = new DynamicBondingCurveClient(connection, "confirmed");
+const sendAndConfirm = sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions });
+const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
 
-const payer = Keypair.generate();
-const config = Keypair.generate();
+// Signs with every signer attached to the instructions, then confirms
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const { computeUnitLimit } = await estimateResourceLimits(message);
+  const transaction = await signTransactionMessageWithSigners(
+    setTransactionMessageComputeUnitLimit(
+      Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
+      message,
+    ),
+  );
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
+```
+
+## Create a Transfer-Hook Config
+
+Transfer hook configs require `TokenType.Token2022` and an executable transfer hook program.
+
+```typescript
+const config = await generateKeyPairSigner();
 
 const configParams = buildCurveWithMarketCap({
   token: {
@@ -78,84 +119,162 @@ const configParams = buildCurveWithMarketCap({
     totalTokenSupply: 1_000_000_000,
     leftover: 0,
   },
-  fee,
-  migration,
-  liquidityDistribution,
-  lockedVesting,
-  activationType,
-  initialMarketCap,
-  migrationMarketCap,
+  fee: {
+    baseFeeParams: {
+      baseFeeMode: BaseFeeMode.FeeSchedulerLinear,
+      feeSchedulerParam: {
+        startingFeeBps: 100,
+        endingFeeBps: 100,
+        numberOfPeriod: 0,
+        totalDuration: 0,
+      },
+    },
+    dynamicFeeEnabled: true,
+    collectFeeMode: CollectFeeMode.QuoteToken,
+    creatorTradingFeePercentage: 0,
+    poolCreationFee: 0,
+    enableFirstSwapWithMinFee: false,
+  },
+  migration: {
+    migrationOption: MigrationOption.MET_DAMM_V2,
+    migrationFeeOption: MigrationFeeOption.FixedBps100,
+    migrationFee: { feePercentage: 0, creatorFeePercentage: 0 },
+    migratedPoolFee: {
+      collectFeeMode: MigratedCollectFeeMode.QuoteToken,
+      dynamicFee: DammV2DynamicFeeMode.Enabled,
+      poolFeeBps: 100,
+    },
+  },
+  liquidityDistribution: {
+    partnerLiquidityPercentage: 0,
+    partnerPermanentLockedLiquidityPercentage: 100,
+    creatorLiquidityPercentage: 0,
+    creatorPermanentLockedLiquidityPercentage: 0,
+  },
+  lockedVesting: {
+    totalLockedVestingAmount: 0,
+    numberOfVestingPeriod: 0,
+    cliffUnlockAmount: 0,
+    totalVestingDuration: 0,
+    cliffDurationFromMigrationTime: 0,
+  },
+  activationType: ActivationType.Timestamp,
+  initialMarketCap: 20,
+  migrationMarketCap: 500,
 });
 
-const createConfigTx = await client.partner.createConfigWithTransferHook({
-  ...configParams,
-  config: config.publicKey,
-  feeClaimer: payer.publicKey,
-  leftoverReceiver: payer.publicKey,
-  payer: payer.publicKey,
-  quoteMint: NATIVE_MINT,
-  transferHookProgram: new PublicKey("TRANSFER_HOOK_PROGRAM"),
-});
+const { instructions: createConfigInstructions } =
+  await client.partner.createConfigWithTransferHook({
+    ...configParams,
+    config,
+    feeClaimer: payer.address,
+    leftoverReceiver: payer.address,
+    payer,
+    quoteMint: NATIVE_MINT,
+    transferHookProgram: address("TRANSFER_HOOK_PROGRAM"),
+  });
+
+await send(createConfigInstructions, payer);
 ```
 
 `CreatorUpdateAndMintAuthority` and `PartnerUpdateAndMintAuthority` are only valid for transfer-hook configs. Standard configs reject mint-authority options.
 
-## Create A Transfer-Hook Pool
+## Create a Transfer-Hook Pool
 
 ```typescript
-const baseMint = Keypair.generate();
+const newBaseMint = await generateKeyPairSigner();
 
-const createPoolTx = await client.creator.createPoolWithTransferHook({
-  baseMint: baseMint.publicKey,
-  config: config.publicKey,
-  name: "TEST",
-  symbol: "TEST",
-  uri: "https://example.com/token.json",
-  payer: payer.publicKey,
-  poolCreator: payer.publicKey,
-  transferHookProgram: new PublicKey("TRANSFER_HOOK_PROGRAM"),
-});
+const { instructions: createPoolInstructions } =
+  await client.creator.createPoolWithTransferHook({
+    baseMint: newBaseMint,
+    config: config.address,
+    name: "TEST",
+    symbol: "TEST",
+    uri: "https://example.com/token.json",
+    payer,
+    poolCreator: payer,
+  });
+
+await send(createPoolInstructions, payer);
 ```
 
-The SDK derives the pool and vault accounts inside the transaction builder. If you need the pool address, use `deriveDbcPoolAddress(quoteMint, baseMint, config)`.
+`transferHookProgram` defaults to the config's. The SDK derives the pool and vault accounts inside the builder. Derive the pool address for the steps below:
 
-Transfer-hook first-buy builders also use the transfer-hook swap path. They attempt to resolve the base mint's hook remaining accounts automatically. If the hook cannot be resolved while bundling pool initialization with the first buy, pass `transferHookAccountsInfo` and `transferHookAccounts` on the first-buy params.
+```typescript
+const pool = await deriveDbcPoolAddress(
+  NATIVE_MINT,
+  newBaseMint.address,
+  config.address,
+);
+```
 
-## Swap A Transfer-Hook Pool
+Transfer-hook first-buy builders also use the transfer-hook swap path. The base mint does not exist yet when they build, so pass `transferHookAccountsInfo` and `transferHookAccounts` on each first-buy param.
+
+## Read Pool State
+
+The same state methods read both standard and transfer hook accounts.
+
+```typescript
+const poolState = await client.state.getPool(pool);
+if (!poolState) {
+  throw new Error("Pool not found");
+}
+const configState = await client.state.getPoolConfig(poolState.poolState.config);
+if (!configState) {
+  throw new Error("Config not found");
+}
+```
+
+The generated fetchers use different names: `fetchPoolConfig` versus `fetchConfigWithTransferHook`, and `fetchVirtualPool` versus `fetchTransferHookPool`.
+
+## Swap a Transfer-Hook Pool
 
 `swap2WithTransferHook` uses the same `SwapMode` variants as `swap2`. The SDK resolves transfer-hook extra accounts from the base mint and passes `TransferHookAccountsInfo` for you.
 
 ```typescript
+const amountIn = 100_000_000n; // 0.1 SOL
+const currentPoint = await getCurrentPoint(rpc, configState.activationType);
+
 const quote = client.pool.swapQuote2({
   virtualPool: poolState,
   config: configState,
   swapBaseForQuote: false,
-  hasReferral: false,
-  eligibleForFirstSwapWithMinFee: false,
   currentPoint,
   swapMode: SwapMode.ExactIn,
   amountIn,
   slippageBps: 100,
 });
 
-const swapTx = await client.pool.swap2WithTransferHook({
-  owner,
-  payer,
-  pool,
-  swapBaseForQuote: false,
-  referralTokenAccount: null,
-  swapMode: SwapMode.ExactIn,
-  amountIn,
-  minimumAmountOut: quote.minimumAmountOut!,
-});
+const { instructions: swapInstructions } =
+  await client.pool.swap2WithTransferHook({
+    owner: payer,
+    pool,
+    swapBaseForQuote: false,
+    referralTokenAccount: null,
+    swapMode: SwapMode.ExactIn,
+    amountIn,
+    minimumAmountOut: quote.minimumAmountOut,
+  });
+
+await send(swapInstructions, payer);
 ```
 
 When a referral account is present and the referral fee is paid in base tokens, the SDK includes both `AccountsType.TransferHookBase` and `AccountsType.TransferHookBaseReferral` slices.
 
 ## Claim Trading Fees
 
+`payer` here is also the partner and the creator. Fees accrue with trades, and passing the largest `u64` claims all of them.
+
 ```typescript
-const partnerClaimTx = await client.partner.claimPartnerTradingFee2({
+const U64_MAX = 18_446_744_073_709_551_615n;
+const feeClaimer = payer;
+const creator = payer;
+const feeReceiver = payer.address;
+const creatorReceiver = payer.address;
+const maxBaseAmount = U64_MAX;
+const maxQuoteAmount = U64_MAX;
+
+const partnerClaim = await client.partner.claimPartnerTradingFee2({
   feeClaimer,
   payer,
   pool,
@@ -164,7 +283,7 @@ const partnerClaimTx = await client.partner.claimPartnerTradingFee2({
   maxQuoteAmount,
 });
 
-const creatorClaimTx = await client.creator.claimCreatorTradingFee2({
+const creatorClaim = await client.creator.claimCreatorTradingFee2({
   creator,
   payer,
   pool,
@@ -172,15 +291,18 @@ const creatorClaimTx = await client.creator.claimCreatorTradingFee2({
   maxBaseAmount,
   maxQuoteAmount,
 });
+
+await send(partnerClaim.instructions, payer);
+await send(creatorClaim.instructions, payer);
 ```
 
 For standard pools, use the non-transfer-hook claim methods:
 
 | Standard Pool Claim | SDK Method |
 | --- | --- |
-| Partner claim with optional receiver and temporary wSOL account | `client.partner.claimPartnerTradingFee` |
+| Partner claim with optional receiver | `client.partner.claimPartnerTradingFee` |
 | Partner claim to explicit receiver | `client.partner.claimPartnerTradingFeeToReceiver` |
-| Creator claim with optional receiver and temporary wSOL account | `client.creator.claimCreatorTradingFee` |
+| Creator claim with optional receiver | `client.creator.claimCreatorTradingFee` |
 | Creator claim to explicit receiver | `client.creator.claimCreatorTradingFeeToReceiver` |
 
 ## Completion
@@ -188,10 +310,19 @@ For standard pools, use the non-transfer-hook claim methods:
 When the transfer-hook pool completes its bonding curve, DBC revokes the base mint's transfer-hook program id and transfer-hook authority. After completion, use the normal DAMM v2 migration methods:
 
 ```typescript
-const { transaction, firstPositionNftKeypair, secondPositionNftKeypair } =
-  await client.migration.migrateToDammV2({
-    payer,
-    pool,
-    dammConfig,
-  });
+const { instructions } = await client.migration.migrateToDammV2({
+  payer,
+  pool,
+});
 ```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Transfer Hook Pools" icon="book-open" iconType="solid" href="/core-products/dbc/transfer-hook-pools">
+    How these pools behave.
+  </Card>
+  <Card title="Instructions" icon="list" iconType="solid" href="/developer-guides/dbc/program/instructions">
+    Accounts and checks behind each builder.
+  </Card>
+</CardGroup>

@@ -1,177 +1,145 @@
 ---
 title: "Alpha Vault Formulas"
 sidebarTitle: "Formulas"
-description: "Review Alpha Vault allocation, swappable amount, refund, vesting, cap, and Token 2022 transfer-fee formulas."
-llmsDescription: "Alpha Vault formulas for max swappable amount, swappable amount per fill, user token claim, linear vesting, Pro Rata overflow refund, final remaining quote refund, FCFS accepted deposit, permissioned remaining quota, and Token 2022 transfer-fee accounting. Notes integer division and rounding down."
+description: "The integer math behind deposits, fills, vesting, claims and refunds, with one depositor's vesting worked through."
+llmsDescription: "Alpha Vault formulas with a worked vesting schedule: max swappable amount, swappable amount per fill, deposit share, linear vesting with inclusive endpoints, user claimable token, Pro Rata overflow refund, final remaining quote refund, FCFS accepted deposit, permissioned remaining quota and Token 2022 transfer fee accounting. All division rounds down."
 ---
 
-Alpha Vault accounting is proportional: the vault buys as one account, then users receive token claims and quote refunds based on their escrow deposit share.
+The vault buys as one account. Each depositor's tokens and refunds are a share of the total, based on the size of the deposit. All values are whole numbers of a token's smallest unit, and division rounds down.
 
-All on-chain arithmetic uses integer token amounts. Division rounds down.
+## Vesting Over Time
 
-## Key Terms
+A depositor put in 2,000 USDC of 400,000 USDC, a share of 0.5%. The vault bought 4,000,000 tokens (with 6 decimals), so the depositor's total is 20,000 tokens. Vesting runs for 7 days.
+
+| Time since vesting started | Claimable in total | New since the row above |
+| --- | --- | --- |
+| Start | 0.033068 | 0.033068 |
+| 1 day | 2,857.171201 | 2,857.138133 |
+| 2 days | 5,714.309334 | 2,857.138133 |
+| 3.5 days | 10,000.016534 | 4,285.707200 |
+| 5 days | 14,285.723733 | 4,285.707199 |
+| 7 days | 20,000 | 5,714.276267 |
+
+Unlocking is continuous. A claim can be sent at any time and pays what has unlocked minus what was already claimed.
+
+## Terms
 
 | Term | Meaning |
 | --- | --- |
-| `total_deposit` | Total net quote amount recorded across all escrows. |
-| `escrow.total_deposit` | Net quote amount recorded for one escrow. |
-| `max_buying_cap` | Pro Rata quote amount cap for vault fills. |
-| `max_depositing_cap` | FCFS total accepted deposit cap. |
-| `swapped_amount` | Total quote amount already used by vault fills. |
-| `bought_token` | Total launch token bought by the vault. |
-| `claimed_token` | Launch token already claimed by an escrow. |
-| `withdrawn_deposit_overflow` | Pro Rata overflow quote already withdrawn by an escrow. |
+| `total_deposit` | All quote recorded across escrows, after transfer fees |
+| `escrow.total_deposit` | The quote recorded for one escrow |
+| `max_buying_cap` | The most a Pro Rata vault may spend |
+| `max_depositing_cap` | The most an FCFS vault accepts |
+| `swapped_amount` | Quote already spent by fills |
+| `bought_token` | Launch tokens bought so far |
+| `claimed_token` | Launch tokens one escrow has claimed |
+| `withdrawn_deposit_overflow` | Pro Rata excess one escrow has already withdrawn |
 
-## Max Swappable Amount
-
-The max swappable amount is mode-dependent.
+## Amount the Vault Can Spend
 
 ```math
-\text{Pro Rata Max Swappable} =
-\min(\text{total\_deposit}, \text{max\_buying\_cap})
+\text{Pro Rata Max Swappable} = \min(\text{total\_deposit}, \text{max\_buying\_cap})
 ```
 
 ```math
-\text{FCFS Max Swappable} =
-\text{total\_deposit}
+\text{FCFS Max Swappable} = \text{total\_deposit}
 ```
 
-Each fill instruction also takes a `max_amount`, so the actual amount for that fill is:
+Each fill also takes a `max_amount`:
 
 ```math
-\text{Fill Swappable Amount} =
-\min(\text{Max Swappable Amount} - \text{swapped\_amount}, \text{max\_amount})
+\text{Fill Amount} = \min(\text{Max Swappable} - \text{swapped\_amount}, \text{max\_amount})
 ```
 
-## User Deposit Share
+## Vesting
 
-Most user-facing amounts use the escrow's share of total vault deposits.
-
-```math
-\text{User Share} =
-\frac{\text{escrow.total\_deposit}}{\text{total\_deposit}}
-```
-
-Because this is integer math on-chain, the program multiplies before dividing and rounds down.
-
-## Linear Vesting
-
-The program treats both endpoints as inclusive by adding `1` to the numerator and denominator.
+Both endpoints count, so one is added above and below. Before `start_vesting_point` nothing can be claimed.
 
 ```math
-\text{Vesting Duration} =
-\text{end\_vesting\_point} - \text{start\_vesting\_point} + 1
+\text{Vesting Duration} = \text{end\_vesting\_point} - \text{start\_vesting\_point} + 1
 ```
 
 ```math
-\text{Elapsed Duration} =
-\min(\text{current\_point}, \text{end\_vesting\_point})
-- \text{start\_vesting\_point} + 1
+\text{Elapsed Duration} = \min(\text{current\_point}, \text{end\_vesting\_point}) - \text{start\_vesting\_point} + 1
 ```
 
 ```math
-\text{Total Claimable Token} =
-\text{bought\_token}
-\times
-\frac{\text{Elapsed Duration}}{\text{Vesting Duration}}
+\text{Unlocked Token} = \left\lfloor \frac{\text{bought\_token} \times \text{Elapsed Duration}}{\text{Vesting Duration}} \right\rfloor
 ```
 
-Claims are not allowed before `start_vesting_point`.
-
-## User Claimable Token
+## Claimable Token
 
 ```math
-\text{Escrow Dripped Token} =
-\text{Total Claimable Token}
-\times
-\frac{\text{escrow.total\_deposit}}{\text{total\_deposit}}
+\text{Escrow Unlocked} = \left\lfloor \frac{\text{Unlocked Token} \times \text{escrow.total\_deposit}}{\text{total\_deposit}} \right\rfloor
 ```
 
 ```math
-\text{User Claimable Token} =
-\text{Escrow Dripped Token} - \text{escrow.claimed\_token}
+\text{Claimable} = \text{Escrow Unlocked} - \text{escrow.claimed\_token}
 ```
 
-After a claim, the program increments both the escrow's `claimed_token` and the vault's `total_claimed_token`.
+A claim adds the amount to the escrow's `claimed_token` and to the vault's `total_claimed_token`.
 
-## Pro Rata Overflow Refund
+## Pro Rata Excess Refund
 
-Overflow is the part of total deposits that cannot be included in max swappable amount.
+The excess is the part of all deposits that the vault will never spend. It can be withdrawn after `last_join_point` and up to `last_buying_point`.
 
 ```math
-\text{Deposit Overflow} =
-\text{total\_deposit} - \text{Max Swappable Amount}
+\text{Deposit Overflow} = \text{total\_deposit} - \text{Max Swappable}
 ```
 
 ```math
-\text{Escrow Overflow Refund} =
-\text{Deposit Overflow}
-\times
-\frac{\text{escrow.total\_deposit}}{\text{total\_deposit}}
+\text{Escrow Overflow} = \left\lfloor \frac{\text{Deposit Overflow} \times \text{escrow.total\_deposit}}{\text{total\_deposit}} \right\rfloor
 ```
 
-An escrow can withdraw this overflow after `last_join_point` and through `last_buying_point`. The program tracks `withdrawn_deposit_overflow` so repeated withdrawals only receive the remaining overflow amount.
+The escrow tracks `withdrawn_deposit_overflow`, so a second withdrawal pays only what is left.
 
-## Final Remaining Quote Refund
+## Final Refund
 
-After the pool's `last_buying_point`, an escrow can withdraw its share of quote left in the vault.
+After `last_buying_point`, each escrow can withdraw its share of everything not spent, once.
 
 ```math
-\text{Remaining Quote} =
-\text{total\_deposit} - \text{swapped\_amount}
+\text{Remaining Quote} = \text{total\_deposit} - \text{swapped\_amount}
 ```
 
 ```math
-\text{Escrow Total Refund Quote} =
-\text{Remaining Quote}
-\times
-\frac{\text{escrow.total\_deposit}}{\text{total\_deposit}}
+\text{Escrow Refund} = \left\lfloor \frac{\text{Remaining Quote} \times \text{escrow.total\_deposit}}{\text{total\_deposit}} \right\rfloor - \text{escrow.withdrawn\_deposit\_overflow}
+```
+
+## Accepted Deposit
+
+```math
+\text{User Quota Left} = \text{User Cap} - \text{escrow.total\_deposit}
+```
+
+The user cap is `individual_depositing_cap` on a permissionless FCFS vault, the escrow's `max_cap` on a whitelisted vault and unlimited on a permissionless Pro Rata vault.
+
+```math
+\text{Pro Rata Accepted} = \min(\text{requested net amount}, \text{User Quota Left})
 ```
 
 ```math
-\text{Final Refund Transfer} =
-\text{Escrow Total Refund Quote}
-- \text{escrow.withdrawn\_deposit\_overflow}
+\text{FCFS Accepted} = \min(\text{requested net amount}, \text{max\_depositing\_cap} - \text{total\_deposit}, \text{User Quota Left})
 ```
 
-The escrow is then marked as refunded so the final remaining quote path cannot be used twice.
-
-## FCFS Accepted Deposit
-
-In FCFS mode, the program limits the accepted deposit amount before transfer.
-
-```math
-\text{Remaining Vault Capacity} =
-\text{max\_depositing\_cap} - \text{total\_deposit}
-```
-
-```math
-\text{Remaining User Quota} =
-\text{User Cap} - \text{escrow.total\_deposit}
-```
-
-```math
-\text{Accepted Deposit} =
-\min(
-\text{requested net amount},
-\text{Remaining Vault Capacity},
-\text{Remaining User Quota}
-)
-```
-
-If the accepted amount is `0`, the deposit fails.
+If the accepted amount is 0, the deposit fails.
 
 ## Token 2022 Transfer Fees
 
-When the quote mint has a Token 2022 transfer fee, the vault records the fee-excluded amount as the deposit. It transfers the fee-included amount from the user so that the vault receives the intended net amount.
+`max_amount` is what leaves the depositor's wallet, including the fee. The vault takes the fee off first, applies the caps, records that net amount and then transfers enough for it to arrive in full.
 
 ```math
-\text{Recorded Deposit} =
-\text{Transfer Amount} - \text{Transfer Fee}
+\text{requested net amount} = \text{max\_amount} - \text{Transfer Fee}
 ```
 
-For outbound claims and refunds, emitted event amounts are fee-excluded when a transfer fee applies.
+Refunds and claims are sent in full from the vault, so the receiver gets the amount minus the mint's transfer fee. Events report the amount received.
 
-<Warning>
-  Formula examples describe the accounting path. Actual token balances can also be affected by Token 2022 transfer fees and transfer-memo requirements on destination accounts.
-</Warning>
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Vault Modes" icon="sliders" iconType="solid" href="/helper-products/alpha-vault/vault-modes">
+    The same math as worked examples for each mode.
+  </Card>
+  <Card title="Events" icon="bell" iconType="solid" href="/developer-guides/alpha-vault/program/events">
+    Track deposits, fills, refunds and claims.
+  </Card>
+</CardGroup>

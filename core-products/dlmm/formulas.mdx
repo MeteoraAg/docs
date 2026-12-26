@@ -1,17 +1,13 @@
 ---
 title: "DLMM Formulas"
 sidebarTitle: "Formulas"
-description: "Understand the math behind DLMM bin prices, swap amounts, liquidity shares, dynamic fees, protocol fees, composition fees, and liquidity mining rewards."
-llmsDescription: "Explanation of DLMM formulas based on the lb_clmm program, covering Q64.64 bin prices, bin step, constant-sum bin liquidity, amount-in and amount-out swap formulas, active bin movement, base fee, variable fee, volatility accumulator, total fee cap, included and excluded fee amount formulas, collect fee mode, fee splitting, protocol share, liquidity shares, withdrawal amounts, composition fees for active-bin deposits, and liquidity mining reward-per-token accounting."
+description: "The formulas behind bin prices, swap amounts, trading fees, fee splits, liquidity shares and withdrawals, each with a worked example."
+llmsDescription: "DLMM formulas based on the lb_clmm program, with worked examples: units, Q64.64 bin prices and decimal adjustment, constant-sum bin liquidity, amount-in and amount-out swap formulas, base fee, variable fee, volatility accumulator, total fee cap, included and excluded fee amounts, collect fee mode, fee split between protocol, LPs, limit orders and referral host, liquidity shares, the 2^64 minimum liquidity, withdrawal amounts, pending fees and rewards with wrapping accumulators, composition fee for active-bin deposits, liquidity mining reward accounting (deprecated) and the price impact guard."
 ---
 
-DLMM's math is built around a simple product idea: each pool is a ladder of price bins, and each bin behaves like its own tiny market at a fixed price.
-
-<Note>The program performs integer arithmetic with fixed-point values and explicit rounding. This page shows the conceptual formula first, then calls out the important rounding or unit behavior where it matters.</Note>
+The DLMM program computes prices, fees and shares with integer arithmetic on fixed-point values. The formulas below show the rounding direction where it matters. All inputs come from the pool, bin and position [accounts](/developer-guides/dlmm/program/accounts).
 
 ## Units
-
-DLMM uses a few important units:
 
 | Value | Program Meaning |
 |---|---|
@@ -24,7 +20,7 @@ DLMM uses a few important units:
 
 ## Bin Price
 
-Every DLMM pool has a **bin step**, measured in basis points. The bin step defines the percentage difference between one bin and the next.
+The **bin step** is the percentage difference between one bin and the next, in basis points.
 
 ```math
 P_i = \left(1 + \frac{\text{bin step}}{10{,}000}\right)^i
@@ -38,7 +34,13 @@ Where:
 
 The program computes this as `get_price_from_id(bin_id, bin_step)` and returns the result in Q64.64 fixed-point form.
 
-**Example:** if the bin step is `25` basis points, each neighboring bin is approximately `0.25%` apart. Moving from bin `0` to bin `1` multiplies the price by `1.0025`.
+`P_i` is a price in smallest units of token Y per smallest unit of token X. For a price in whole tokens, adjust for decimals:
+
+```math
+\text{price} = P_i \times 10^{\text{decimals X} - \text{decimals Y}}
+```
+
+**Example:** with a bin step of `25`, each bin is `1.0025` times the one below. In a SOL (9 decimals) and USDC (6 decimals) pool, bin `-760` is `1.0025^-760 × 1,000`, about `149.92` USDC per SOL, and bin `-759` is about `150.30`.
 
 ## Bin Liquidity
 
@@ -63,7 +65,9 @@ Where:
 - `x` is the amount of token X
 - `y` is the amount of token Y
 
-This fixed-price bin design is what creates zero price impact inside a single bin. Price changes when the available output liquidity in the active bin is consumed and the swap moves to another bin.
+**Example:** at a price of 150, a bin with 10 SOL and 500 USDC is worth `150 × 10 + 500 = 2,000` USDC.
+
+Because the price of a bin is fixed, a swap that stays inside one bin has no price impact. The price changes when a swap consumes the output token of the active bin and moves to the next one.
 
 ## Swap Amounts
 
@@ -89,9 +93,11 @@ The inverse formulas are used when the program needs to know the required input 
 \text{amount in}_Y = \left\lceil \text{amount out}_X \cdot P \right\rceil
 ```
 
-The program rounds output amounts down and rounds required input amounts according to the swap path. This protects the pool from giving out more token than the bin can support.
+Output amounts round down and required input amounts round up, so a bin never pays out more than its input covers.
 
-From release 0.13.1, when the input needed to fill a whole bin is larger than `u64::MAX`, which can happen in very low-price bins, an exact-in swap fills that bin partially with the input it has left.
+**Example:** in a bin priced at 150, 2 SOL in gives 300 USDC before fees, and taking 10 SOL out needs 1,500 USDC.
+
+In very low-price bins, the input needed to fill a whole bin can be larger than `u64::MAX`. An exact-in swap then fills that bin partially with the input it has left.
 
 ## Total Trading Fee
 
@@ -120,11 +126,11 @@ The base fee is configured through pool fee parameters:
 
 This value is stored in `1e9` precision.
 
-**Product intuition:** a larger bin step often pairs with a larger base fee because each bin represents a larger price movement. A smaller bin step is usually used for tighter markets where LPs expect smaller price changes.
+**Example:** a `base factor` of `10,000`, a bin step of `25` and a power factor of `0` give `10,000 × 25 × 10 = 2,500,000`, or `0.25%`.
 
 ## Variable Fee
 
-The variable fee is DLMM's volatility-aware fee. In the program, it is calculated as:
+The variable fee grows with the square of recent bin movement:
 
 ```math
 \text{variable fee rate}
@@ -161,11 +167,19 @@ The volatility reference decays based on elapsed time:
 | Between `filter_period` and `decay_period` | `volatility reference = volatility accumulator × reduction factor / 10,000` |
 | Greater than or equal to `decay_period` | `volatility reference = 0` |
 
-This lets fees increase when swaps move across bins and cool down after quieter periods.
+`last update` is the last swap that crossed a bin. When the filter period has passed, the index reference also moves to the current active bin.
+
+**Example:** a public preset for bin step `25` has a base fee of `0.25%`, a variable fee control of `15,000` and a maximum volatility accumulator of `350,000`. Starting from a quiet market:
+
+| Bins Moved | Volatility Accumulator | Variable Fee | Total Fee |
+|---:|---:|---:|---:|
+| 0 | 0 | 0% | 0.25% |
+| 4 | 40,000 | 0.015% | 0.265% |
+| 8 | 80,000 | 0.06% | 0.31% |
+| 20 | 200,000 | 0.375% | 0.625% |
+| 35 or more | 350,000 | about 1.148% | about 1.398% |
 
 ## Fee Amounts
-
-The program supports two common fee calculations.
 
 When the fee is part of the amount already provided by the trader:
 
@@ -203,31 +217,36 @@ When the fee must be added on top of an amount that does not include fees:
 \text{amount excluding fee} + \text{fee amount}
 ```
 
-Which form is used depends on the swap direction and the pool's [Collect Fee Mode](/core-products/dlmm/collect-fee-mode).
+Which form is used depends on whether the swap is exact in or exact out, the swap direction and the pool's [Collect Fee Mode](/core-products/dlmm/collect-fee-mode). When the fee is taken from the output, the first form applies to the output amount.
+
+**Example:** at `0.25%`, 1,000 USDC that includes the fee holds a fee of 2.50 USDC. To swap exactly 1,000 USDC after the fee, you add `1,000 × 0.0025 / 0.9975`, about 2.506266 USDC.
 
 ## Fee Split
 
 How a bin's **trading fee** is distributed depends on the pool's [function mode](/core-products/dlmm/what-is-dlmm#pool-function-modes):
 
-| Pool mode | Liquidity sources | Limit-order fee path |
+| Pool mode | Liquidity sources | Limit order fee split |
 |---|---|---|
-| Liquidity mining | MM positions only | No |
-| Limit order | MM positions and/or limit orders | Yes |
+| Liquidity mining | LP positions | No |
+| Limit order | LP positions, limit orders or both | Yes |
 
-Both modes use the same `protocol share` for MM liquidity and the same referral **host fee** rule. Limit-order pools add an extra split when limit-order liquidity contributes to the fill.
+Both modes use the same `protocol share` for LP positions and the same referral **host fee** rule. Limit order pools add a split when limit orders contribute to the fill. The program calls LP position liquidity **MM** (market making) liquidity, and the formulas below use that name.
 
-<Note>These rates apply to how the **trading fee** is shared among recipients. They are separate from the pool's base fee, variable fee, and total fee cap.</Note>
+<Note>These rates apply to how the **trading fee** is shared among recipients. They are separate from the pool's base fee, variable fee and total fee cap.</Note>
 
-From release 0.13.1, in a bin where the trading fee takes the whole input, so no input is left to swap, the protocol takes the whole trading fee. The LP fee, the limit order participant fee and the host fee are `0` for that bin.
+In a bin where the trading fee takes the whole input, no input is left to swap and the protocol takes the whole trading fee. The LP fee, the limit order participant fee and the host fee are `0` for that bin.
 
-### MM protocol and LP shares
+### MM Protocol and LP Shares
 
-For any fill that comes from MM positions, the MM slice of the trading fee is split by the pool's `protocol share`:
+For any fill that comes from LP positions, the MM slice of the trading fee is split by the pool's `protocol share`:
 
 | Pool type | Protocol | LP |
 |---|---|---|
-| Standard pool | `10%` (`protocol share` = `1,000` bps) | `90%` |
+| Pool created from a preset | `10%` (`protocol share` = `1,000` bps) | `90%` |
 | Launch Pool | `20%` (`ILM_PROTOCOL_SHARE` = `2,000` bps) | `80%` |
+| Permissioned pool | `5%` (`PROTOCOL_SHARE` = `500` bps) | `95%` |
+
+These are the shares set at creation. The pool account stores the current `protocol share`.
 
 ```math
 \text{protocol fee}
@@ -245,7 +264,7 @@ For any fill that comes from MM positions, the MM slice of the trading fee is sp
 
 On limit-order pools, replace `trading fee` with `total MM fee` when the fill also includes limit-order liquidity (see below).
 
-### Referral host fee
+### Referral Host Fee
 
 When a swap passes a **referral account**, the host receives `20%` of the applicable protocol fee (`HOST_FEE_BPS` = `2,000` bps). The rest stays as protocol treasury fee.
 
@@ -267,9 +286,9 @@ Without a referral account, `host fee = 0` and `protocol fee remainder = protoco
 
 On limit-order pools with mixed fills, host fee can also include a capped share from the limit-order protocol slice (see below).
 
-### Liquidity mining pools
+### Liquidity Mining Pools
 
-Liquidity mining pools do not support limit orders. Every swap fill is MM liquidity, so the entire trading fee uses the MM formulas above with no liquidity-source split. Liquidity mining is deprecated from release 0.13.1, so this applies to existing liquidity mining pools only.
+Liquidity mining pools do not support limit orders. Every swap fill is MM liquidity, so the entire trading fee uses the MM formulas above with no liquidity-source split. This applies to existing liquidity mining pools only.
 
 ```math
 \text{trading fee}
@@ -281,9 +300,9 @@ Liquidity mining pools do not support limit orders. Every swap fill is MM liquid
 \text{host fee}
 ```
 
-### Limit-order pools
+### Limit-Order Pools
 
-Limit-order pools can fill from MM positions, limit orders, or both in the same bin. The program first assigns the trading fee by **liquidity source**, then applies the recipient splits above.
+Limit order pools can fill from LP positions, limit orders or both in the same bin. The program first assigns the trading fee by **liquidity source**, then applies the recipient splits above.
 
 **By liquidity source** (rounding favors MM):
 
@@ -303,7 +322,7 @@ Limit-order pools can fill from MM positions, limit orders, or both in the same 
 \text{trading fee} - \text{total MM fee}
 ```
 
-**MM slice** — split with `protocol share` as in the table above:
+**MM slice:** split with `protocol share` as in the table above:
 
 ```math
 \text{MM protocol fee}
@@ -319,7 +338,7 @@ Limit-order pools can fill from MM positions, limit orders, or both in the same 
 \text{total MM fee} - \text{MM protocol fee}
 ```
 
-**Limit-order slice** — always `50%` / `50%` via `LIMIT_ORDER_FEE_SHARE` (`5,000` bps), independent of pool type:
+**Limit-order slice:** always `50%` / `50%` via `LIMIT_ORDER_FEE_SHARE` (`5,000` bps), independent of pool type:
 
 ```math
 \text{limit order participant fee}
@@ -335,7 +354,7 @@ Limit-order pools can fill from MM positions, limit orders, or both in the same 
 \text{total limit order fee} - \text{limit order participant fee}
 ```
 
-**Referral host fee** — `20%` of `MM protocol fee`, plus a capped share from the limit-order protocol slice:
+**Referral host fee:** `20%` of `MM protocol fee`, plus a capped share from the limit-order protocol slice:
 
 ```math
 \text{host fee on limit order}
@@ -376,7 +395,7 @@ Limit-order pools can fill from MM positions, limit orders, or both in the same 
 \text{host fee}
 ```
 
-When a swap fills only MM liquidity, `total limit order fee = 0` and the limit-order paths above are zero — the result matches a liquidity mining pool.
+When a swap fills only MM liquidity, `total limit order fee = 0` and the limit order paths above are zero, so the result matches a liquidity mining pool.
 
 ```math
 \text{trading fee}
@@ -390,19 +409,16 @@ When a swap fills only MM liquidity, `total limit order fee = 0` and the limit-o
 \text{host fee}
 ```
 
-From release 0.13.1, in a bin where the swap fills no limit order, the protocol takes the whole limit-order slice, and no host fee is charged on it. The MM slice is split as above.
+**Example:** a preset pool (`protocol share` `10%`) collects a fee of `3` USDC in one bin. LP liquidity took two thirds of the input, limit orders took one third and the swap passed a referral account:
 
-```math
-\text{limit order participant fee} = 0
-```
+| Recipient | Amount |
+|---|---:|
+| Liquidity providers | 1.80 USDC |
+| Limit order owners | 0.50 USDC |
+| Referral host | 0.06 USDC |
+| Protocol | 0.64 USDC |
 
-```math
-\text{limit order protocol fee} = \text{total limit order fee}
-```
-
-```math
-\text{host fee on limit order} = 0
-```
+In a bin where the swap fills no limit order, the protocol takes the whole limit order slice and no host fee is charged on it. The MM slice is split as above.
 
 ## Liquidity Shares
 
@@ -438,11 +454,13 @@ Where:
 - `L_bin` is the existing liquidity value of the bin before the deposit
 - `existing liquidity supply` is the bin's current share supply
 
-Those shares determine the position's proportional claim on bin liquidity, fees, and eligible rewards.
+Those shares determine the position's proportional claim on bin liquidity, fees and eligible rewards.
+
+**Example:** a bin's value is 100 USDC. You deposit 25 USDC. Your new shares equal `25 / 100` of the old supply, which is `25 / 125 = 20%` of the new supply.
 
 ### Minimum Liquidity per Position
 
-From release 0.13.1, a position's liquidity share in each bin must be either `0` or at least `MINIMUM_LIQUIDITY`:
+A position's liquidity share in each bin must be either `0` or at least `MINIMUM_LIQUIDITY`:
 
 ```math
 \text{MINIMUM\_LIQUIDITY} = 2^{64}
@@ -480,6 +498,8 @@ When liquidity is removed from a bin, token amounts are returned pro rata:
 \right\rfloor
 ```
 
+**Example:** if you own 20% of a bin that holds 600 USDC and 2 SOL, removing all your shares returns 120 USDC and 0.4 SOL.
+
 ## Pending Fees and Rewards
 
 Each bin keeps a fee per token accumulator for token X and for token Y, and one reward per token accumulator for each reward. When a swap pays an LP fee into a bin, the bin's accumulator for that token grows by:
@@ -508,7 +528,9 @@ A position stores each bin's accumulator value at its last update as a checkpoin
 
 Pending rewards use the same formula with the reward per token accumulator.
 
-From release 0.13.1, the fee and reward per token accumulators wrap around at `u128::MAX`, and the program subtracts the checkpoint with wrapping subtraction, which is the `mod 2^128` above. Off-chain code that computes pending fees or rewards from bin and position accounts should use wrapping subtraction too.
+The fee and reward per token accumulators wrap around at `u128::MAX`, and the program subtracts the checkpoint with wrapping subtraction, which is the `mod 2^128` above. Off-chain code that computes pending fees or rewards from bin and position accounts should use wrapping subtraction too.
+
+**Example:** you hold 20% of a bin's supply and swaps pay 10 USDC of LP fees into it. Your pending fee grows by 2 USDC.
 
 ## Composition Fee
 
@@ -544,6 +566,8 @@ The protocol share is then taken from the composition fee using the same protoco
 
 No composition fee is charged when depositing into an empty bin or a non-active bin.
 
+**Example:** the active bin is at price `1` and holds 600 X and 400 Y. You deposit only 100 Y, which gives you `100 / 1,100` of the bin, or about 54.55 X and 45.45 Y. In effect you swapped about 54.55 Y for X. At a total fee of `0.25%`, the composition fee is about `0.1367` Y, and at a `protocol share` of `10%` the protocol keeps about `0.0137` Y of it.
+
 ## Liquidity Mining Rewards
 
 <Note>
@@ -552,7 +576,7 @@ No composition fee is charged when depositing into an empty bin or a non-active 
 
 For reward-enabled pools, rewards are tracked per token of liquidity for eligible bins.
 
-The reward emission rate is funded over a reward duration. If a reward is funded while a previous reward period is still active, the program includes the remaining unvested reward amount in the new rate calculation:
+The reward rate comes from the amount funded and the reward duration. A reward funded while an earlier period was still running included the unvested remainder:
 
 ```math
 \text{reward rate}
@@ -560,7 +584,7 @@ The reward emission rate is funded over a reward duration. If a reward is funded
 \frac{\text{new funded amount} + \text{remaining reward amount}}{\text{reward duration}}
 ```
 
-If the funder chooses to carry forward ineligible rewards from empty-liquidity time, that carry-forward amount is also included in the new funded amount. In the program, `reward_rate` is stored in fixed-point precision. On active-bin reward updates, the per-token reward increment is:
+Ineligible rewards that the funder chose to carry forward were also part of the funded amount. In the program, `reward_rate` is stored in fixed-point precision. On active-bin reward updates, the per-token reward increment is:
 
 ```math
 \Delta \text{reward per token}
@@ -574,7 +598,9 @@ If the funder chooses to carry forward ineligible rewards from empty-liquidity t
 \right\rfloor
 ```
 
-If the active bin has no liquidity, the program records the elapsed empty-liquidity time instead of assigning rewards to LPs. During v2 swaps, accumulated rewards can also be split across crossed bins with liquidity, up to the program's reward-bin split limit.
+If the active bin has no liquidity, the program records the elapsed empty-liquidity time instead of assigning rewards to LPs. During a swap, accumulated rewards are divided equally among the crossed bins with liquidity, up to the first `15`.
+
+**Example:** 50,000 USDC over four weeks is about 1,785.71 USDC a day. An LP with 5% of the active bin earns about 89.29 USDC for a day there.
 
 ## Price Impact Guard
 
@@ -600,4 +626,17 @@ P_\text{active}
 \frac{10{,}000}{10{,}000 - \text{max price impact bps}}
 ```
 
-This protects users from swaps that would move too far from their expected active-bin price.
+The guard applies to the average price of the whole swap: the minimum output is the input converted at the guard price.
+
+**Example:** at an active price of 150 and a maximum price impact of `50` basis points, selling 10 SOL must return at least `10 × 149.25 = 1,492.50` USDC.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Fee Collection Modes" icon="percent" iconType="solid" href="/core-products/dlmm/collect-fee-mode">
+    Which token each swap pays its fee in.
+  </Card>
+  <Card title="Program Accounts" icon="table-cells" iconType="solid" href="/developer-guides/dlmm/program/accounts">
+    Where each input of these formulas is stored.
+  </Card>
+</CardGroup>

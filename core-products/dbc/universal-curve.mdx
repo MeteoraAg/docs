@@ -1,126 +1,161 @@
 ---
 title: "DBC Universal Curve"
 sidebarTitle: "Universal Curve"
-description: "Learn how DBC's universal curve lets launch teams design single-segment or multi-segment bonding curves for flexible on-chain price discovery."
-llmsDescription: "Explains DBC universal curve design, including starting price, curve points, single-segment curves, multi-segment curves, liquidity distribution, curve steepness, migration price, launch strategy examples, increasing price requirements, positive liquidity requirements, reachable migration threshold, and the 16 curve point limit."
+description: "Design how your token's price climbs, how much it raises and how many tokens it sells."
+llmsDescription: "Explains DBC universal curve design, including a worked two segment launch from a 30 SOL to a 300 SOL market cap with prices, SOL raised and tokens sold, starting price, curve points, single-segment curves, multi-segment curves, liquidity distribution, curve steepness, the last buy and partial fill, migration price, launch strategy examples, a buildCurveWithTwoSegments example, increasing price requirements, positive liquidity requirements, reachable migration threshold, price bounds and the 16 curve point limit."
 ---
 
-The DBC Universal Curve is the pricing engine behind a DBC launch. It lets a launch team decide how price should move as traders buy the token, from the first trade through migration.
+import { BondingCurve } from "/snippets/widgets/bonding-curve.jsx";
 
-The same product can support a simple curve for a straightforward launch or a more deliberate multi-segment curve for teams that want finer control over distribution and price movement.
+The universal curve is the price path of a DBC launch, and you draw it. It is built from up to 16 segments, each with its own liquidity, so a launch can move quickly at one price level and slowly at another. The whole curve is stored on-chain, where traders and integrators can read it before the first trade.
 
-## What the Curve Controls
+## A Curve From 30 to 300 SOL
 
-The curve answers three product questions:
+A token with a supply of 1 billion opens at a 30 SOL market cap and graduates at 300 SOL, on two segments:
 
-- What price should the token start at?
-- How quickly should price move as buyers enter?
-- At what price and quote reserve should the token graduate?
+<BondingCurve />
 
-DBC represents the curve as a starting price plus up to 16 curve points. Each point defines an upper price boundary and the virtual liquidity for that segment.
+| SOL raised | Price per token | Market cap | Tokens sold |
+| --- | --- | --- | --- |
+| 0 | 0.00000003 SOL | 30 SOL | 0 |
+| 6.12 | 0.000000037 SOL | 37.0 SOL | 183.8 million |
+| 15.31 | 0.000000049 SOL | 48.9 SOL | 399.8 million |
+| 18.49, where segment 2 starts | 0.000000053 SOL | 53.3 SOL | 462.2 million |
+| 30.61 | 0.000000103 SOL | 102.9 SOL | 625.8 million |
+| 45.92 | 0.000000189 SOL | 188.6 SOL | 735.6 million |
+| 61.22, graduation | 0.0000003 SOL | 300 SOL | 800 million |
 
-```text
-Start price -> Segment 1 -> Segment 2 -> ... -> Migration price
+The first segment is deep: 18.49 SOL of buying moves the market cap from 30 to 53 SOL, while 462 million tokens change hands. The second segment has less liquidity, so the remaining 42.73 SOL moves it from 53 to 300 SOL.
+
+## Segments and Liquidity
+
+A curve is a starting price plus up to 16 **curve points**. Each point gives the upper price of a segment and the **virtual liquidity** between the previous point and this one. Inside a segment, the pool behaves like a constant-product range.
+
+The liquidity of a segment sets how fast the price moves through it:
+
+| Segment liquidity | Effect |
+| --- | --- |
+| Lower | The price moves more for each SOL bought. |
+| Higher | The price moves less, and more SOL is needed to cross the range. |
+
+## Curve Shapes
+
+| Shape | Price Path |
+| --- | --- |
+| One segment | A single continuous curve that is easy to explain. Common in launchpad templates. |
+| Low liquidity first, higher liquidity after | Fast early price discovery, then a steadier path into migration. |
+| High liquidity first, lower liquidity after | More tokens sold near the opening price, then a faster rise. The example above has this shape. |
+| Low liquidity on every segment | A price that moves quickly all the way, with fewer tokens sold at each level. |
+| Three or more segments | Separate phases, such as discovery, distribution and a final rise. |
+
+The same 30 to 300 SOL launch on **one segment** raises 72.42 SOL and sells 763 million tokens before it graduates. The two segment curve above raises 61.22 SOL and sells 800 million. The shape therefore changes the amount raised and the tokens sold as well as the price path.
+
+## Graduation Price
+
+The graduation price is derived, not set directly. The config stores a **migration quote threshold**, the SOL amount to raise, and DBC derives the price the curve has at that point. The DAMM v2 pool opens there, so trading continues from the last curve price. The one exception is a [transfer fee launch](/core-products/dbc/migration-and-liquidity#transfer-fee-migration), which can open slightly below it.
+
+Buys cannot go past that price. An exact-in or exact-out swap that needs more than the curve has left fails, and a **partial fill** swap takes what fits and leaves the rest with the buyer. Apps should use partial fill for a buy that may complete the curve.
+
+## SDK Example
+
+The SDK converts market caps into curve points. This is the launch from the table:
+
+```typescript
+import {
+  ActivationType,
+  BaseFeeMode,
+  buildCurveWithTwoSegments,
+  CollectFeeMode,
+  MigrationFeeOption,
+  MigrationOption,
+  TokenAuthorityOption,
+  TokenDecimal,
+  TokenType,
+} from "@meteora-ag/dynamic-bonding-curve-sdk";
+
+const configParameters = buildCurveWithTwoSegments({
+  token: {
+    tokenType: TokenType.SPLToken,
+    tokenBaseDecimal: TokenDecimal.SIX,
+    tokenQuoteDecimal: 9, // SOL
+    tokenAuthorityOption: TokenAuthorityOption.Immutable,
+    totalTokenSupply: 1_000_000_000,
+    leftover: 10_000,
+  },
+  fee: {
+    baseFeeParams: {
+      baseFeeMode: BaseFeeMode.FeeSchedulerExponential,
+      feeSchedulerParam: {
+        startingFeeBps: 5000, // 50%
+        endingFeeBps: 100, // 1%
+        numberOfPeriod: 60,
+        totalDuration: 3600,
+      },
+    },
+    dynamicFeeEnabled: false,
+    collectFeeMode: CollectFeeMode.QuoteToken,
+    creatorTradingFeePercentage: 50,
+    poolCreationFee: 0,
+    enableFirstSwapWithMinFee: false,
+  },
+  migration: {
+    migrationOption: MigrationOption.MET_DAMM_V2,
+    migrationFeeOption: MigrationFeeOption.FixedBps100,
+    migrationFee: { feePercentage: 2, creatorFeePercentage: 50 },
+  },
+  liquidityDistribution: {
+    partnerLiquidityPercentage: 30,
+    partnerPermanentLockedLiquidityPercentage: 10,
+    creatorLiquidityPercentage: 30,
+    creatorPermanentLockedLiquidityPercentage: 10,
+    creatorLiquidityVestingInfoParams: {
+      vestingPercentage: 20,
+      bpsPerPeriod: 1000,
+      numberOfPeriods: 10,
+      cliffDurationFromMigrationTime: 0,
+      totalDuration: 300 * 86_400, // 300 days
+    },
+  },
+  lockedVesting: {
+    totalLockedVestingAmount: 0,
+    numberOfVestingPeriod: 0,
+    cliffUnlockAmount: 0,
+    totalVestingDuration: 0,
+    cliffDurationFromMigrationTime: 0,
+  },
+  activationType: ActivationType.Timestamp,
+  initialMarketCap: 30,
+  migrationMarketCap: 300,
+  percentageSupplyOnMigration: 20,
+});
 ```
 
-<Note>
-  Each curve segment is a constant-product price range, with a lower and upper price, and a liquidity value.
-</Note>
+Pass `configParameters` when you create the config. The other builders, such as one segment from market caps, liquidity weights or your own price points, are in [Build Curve Functions](/developer-guides/dbc/typescript-sdk/reference/build-curve-functions).
 
-## Single-Segment Curves
+## Curve Rules
 
-A single-segment curve uses one liquidity setting from the starting price to the migration price.
+| Rule | Limit |
+| --- | --- |
+| Number of curve points | 1 to 16 |
+| Prices | Each point is above the one before it, and the first is above the starting price. |
+| Liquidity | Every segment has liquidity above zero. |
+| Raise target | The curve holds enough liquidity to reach the migration quote threshold. |
+| Starting square-root price | At least `4295048016` and below `79226673521066979257578248091` |
+| Curve points | At most `79226673521066979257578248091` |
+| Derived migration square-root price | Below `79226673521066979257578248091` |
 
-This is the simplest launch design. It is easier to explain, easier to model, and useful when the team wants one consistent price behavior from start to finish.
+When the config is created, the program derives the migration square-root price from `migration_quote_threshold`, `sqrt_start_price` and the curve points. It also derives `swap_base_amount`, the number of tokens sold on the way there.
+
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Best For" icon="circle-check" iconType="solid">
-    Simple launches, easy public communication, fast launchpad templates, and teams that do not need multiple pricing phases.
+  <Card title="Fees Overview" icon="percent" iconType="solid" href="/core-products/dbc/fees/overview">
+    What buyers pay on the curve and who receives it.
   </Card>
-  <Card title="Tradeoff" icon="scale-balanced" iconType="solid">
-    A single segment has less room to shape different launch phases, such as early discovery, wider distribution, and final migration.
+  <Card title="Launch Configuration" icon="gear" iconType="solid" href="/core-products/dbc/launch-configurations">
+    Token, supply, migration and liquidity settings around the curve.
   </Card>
-</CardGroup>
-
-## Multi-Segment Curves
-
-A multi-segment curve uses different liquidity settings across different price ranges.
-
-This lets a launch team design distinct phases:
-
-- An early discovery phase.
-- A broader distribution phase.
-- A steep final migration phase.
-
-Each segment can feel different to traders because each segment can require a different amount of quote token to move price.
-
-```text
-Lower liquidity segment  = price moves faster
-Higher liquidity segment = price moves slower
-```
-
-## How Liquidity Shapes Price Movement
-
-Virtual liquidity is the main curve-shaping lever.
-
-| Segment Liquidity | Product Effect |
-| --- | --- |
-| Lower liquidity | Price moves faster for each unit of quote demand. |
-| Higher liquidity | Price moves slower and requires more quote demand to move through the range. |
-
-This does not mean one is always better than the other. A launch may intentionally use low liquidity early for faster price discovery, then higher liquidity later for a more measured path into migration.
-
-## Example Curve Shapes
-
-<AccordionGroup>
-  <Accordion title="Simple Fair Launch Curve">
-    A single segment or evenly weighted segments can create a straightforward curve. This is useful when the launch wants easy messaging and fewer moving parts.
-  </Accordion>
-  <Accordion title="Early Discovery, Later Depth">
-    A curve can start with lower liquidity so early demand moves price faster, then move into higher liquidity to create a more stable path toward migration.
-  </Accordion>
-  <Accordion title="Gentler Distribution Curve">
-    A launch can use higher liquidity earlier so price moves more gradually while more buyers participate before migration.
-  </Accordion>
-  <Accordion title="Aggressive Launch Curve">
-    A curve with lower liquidity across multiple segments moves price quickly. This can create strong upside movement but may be less friendly for broad distribution.
-  </Accordion>
-</AccordionGroup>
-
-## Migration Price
-
-The migration price is not manually chosen after the launch. It is derived from the curve and the migration quote threshold.
-
-As quote tokens enter the virtual pool, the price moves through the curve. When the quote reserve reaches the threshold, the current curve price becomes the migration price used to initialize the graduated pool.
-
-**This is one of DBC's most important product properties: the DAMM pool starts from the price discovered during the bonding phase.**
-
-## Curve Constraints
-
-| Constraint | Product Meaning |
-| --- | --- |
-| Up to 16 curve points | The launch can use one segment or multiple segments, up to 16 segments. |
-| Prices must increase | Each curve point must be above the previous price. |
-| Liquidity must be positive | Every segment needs liquidity so trades can move through it. |
-| Migration threshold must be reachable | The curve needs enough liquidity to reach the configured migration quote threshold. |
-| Start price bounds | The start square-root price must be at least `4295048016` and below `79226673521066979257578248091`. |
-| Migration price bounds | The derived migration square-root price must stay below `79226673521066979257578248091`. |
-
-During config creation, the program derives the migration square-root price from `migration_quote_threshold`, `sqrt_start_price`, and the active curve points. It also calculates `swap_base_amount`, the amount of base token available for buys until migration, from that derived migration price.
-
-## Choosing a Curve
-
-Use the simplest curve that matches the launch strategy.
-
-<CardGroup cols={2}>
-  <Card title="Use a Single Segment" icon="chart-line" iconType="solid">
-    Choose this when simplicity, speed, and clear user communication matter most.
-  </Card>
-  <Card title="Use Multiple Segments" icon="chart-simple" iconType="solid">
-    Choose this when the launch has distinct phases and needs more control over how price moves.
+  <Card title="Formulas" icon="calculator" iconType="solid" href="/core-products/dbc/formulas">
+    Segment amounts and prices in integer math.
   </Card>
 </CardGroup>
-
-<Warning>
-  A more complex curve is not automatically a better curve. The best curve is one that matches the launch goal and can be clearly communicated to traders and creators.
-</Warning>

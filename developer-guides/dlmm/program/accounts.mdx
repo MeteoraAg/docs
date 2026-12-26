@@ -1,309 +1,374 @@
 ---
 title: "DLMM Program Accounts"
 sidebarTitle: "Accounts"
-description: "Understand DLMM lb_clmm accounts, including pools, bin arrays, positions, limit orders, oracles, presets, and PDA seeds."
-llmsDescription: "Explains the DLMM program account model from the lb_clmm source. Covers LbPair pools, BinArray and bitmap accounts, PositionV2 and dynamic positions, limit order accounts, oracle accounts, preset parameter accounts, token reserves, PDA seeds, nested structs, dynamic account layouts, ownership fields, and which accounts transactions must include."
+description: "Find any DLMM account address from its seeds and read every field of pools, bins, positions, limit orders, oracles and presets."
+llmsDescription: "Reference for the accounts of the DLMM lb_clmm program. PDA seeds and SDK derive helpers, how to fetch and decode an account, constants, then every field of LbPair with StaticParameters, VariableParameters and RewardInfo, pool status and function type, BinArray and Bin, BinArrayBitmapExtension, PositionV2 with per-bin fee and reward state and the dynamic extension for wide positions, LimitOrder and its per-bin data, Oracle and Observation, PresetParameter, PresetParameter2, TokenBadge, Operator and ClaimFeeOperator."
 ---
 
-<Note>
-This page summarizes the account model used by `lb_clmm`. For exact layouts, use the IDL and generated TypeScript types exported by `@meteora-ag/dlmm`.
-</Note>
+The `lb_clmm` program keeps each pool in an `LbPair` account, its liquidity in bin arrays and each user position and limit order in its own account. Use this page to find those accounts and read them.
+
+## Reading Accounts
+
+The SDK exports a `fetch<Name>` and a `decode<Name>` function for every account. They do not check the owner of the account, so check that it is the DLMM program when the address comes from someone else.
+
+```typescript
+import { address, createSolanaRpc } from "@solana/kit";
+import { fetchLbPair } from "@meteora-ag/dlmm";
+
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+
+const pool = await fetchLbPair(rpc, address("ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq"));
+
+console.log(pool.programAddress, pool.data.activeId, pool.data.binStep);
+```
+
+Every account starts with an 8-byte discriminator. The fields below follow it in this order.
 
 ## PDA Map
 
-Pool and reserve PDAs sort the two mint public keys lexicographically.
+The two mints are sorted by their bytes before they go into a seed. Numbers are little-endian.
 
 | Account | SDK helper | Seeds |
 | --- | --- | --- |
-| Permissionless `LbPair` (v1) | `deriveLbPair` | sorted mints, `bin_step` |
-| Permissionless `LbPair` (v2) | `deriveLbPair2` | sorted mints, `bin_step`, `base_factor` |
-| `LbPair` from `PresetParameter2` | `deriveLbPairWithPresetParamWithIndexKey` | `preset_parameter` pubkey, sorted mints |
-| Customizable permissionless `LbPair` | `deriveCustomizablePermissionlessLbPair` | `ILM_BASE`, sorted mints |
-| Permission `LbPair` | `derivePermissionLbPair` | `base_key`, sorted mints, `bin_step` |
-| Reserve vault | `deriveReserve` | `lb_pair`, mint |
-| `BinArray` | `deriveBinArray` | `bin_array`, `lb_pair`, bin array index |
-| `BinArrayBitmapExtension` | `deriveBinArrayBitmapExtension` | `bitmap`, `lb_pair` |
-| `Oracle` | `deriveOracle` | `oracle`, `lb_pair` |
-| `Position` / `PositionV2` | `derivePosition` | `position`, `lb_pair`, base pubkey, `lower_bin_id`, `width` |
-| Reward vault | `deriveRewardVault` | `lb_pair`, reward index |
-| `PresetParameter` (legacy) | `derivePresetParameter` | `preset_parameter`, `bin_step` |
-| `PresetParameter2` | `derivePresetParameterWithIndex` | `preset_parameter2`, index |
-| `TokenBadge` | `deriveTokenBadge` | `token_badge`, mint |
+| `LbPair` from `PresetParameter2` | `deriveLbPairWithPresetParamWithIndexKey` | `preset_parameter` address, sorted mints |
+| `LbPair`, customizable permissionless | `deriveCustomizablePermissionlessLbPair` | `MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1`, sorted mints |
+| `LbPair`, permissioned | `derivePermissionLbPair` | `base_key`, sorted mints, `bin_step` (u16) |
+| `LbPair`, older permissionless | `deriveLbPair2` | sorted mints, `bin_step` (u16), `base_factor` (u16) |
+| `LbPair`, oldest permissionless | `deriveLbPair` | sorted mints, `bin_step` (u16) |
+| Reserve | `deriveReserve` | `lb_pair`, mint |
+| Reward vault | `deriveRewardVault` | `lb_pair`, reward index (u64) |
+| `BinArray` | `deriveBinArray` | `"bin_array"`, `lb_pair`, index (i64) |
+| `BinArrayBitmapExtension` | `deriveBinArrayBitmapExtension` | `"bitmap"`, `lb_pair` |
+| `Oracle` | `deriveOracle` | `"oracle"`, `lb_pair` |
+| `PositionV2` at a PDA | `derivePosition` | `"position"`, `lb_pair`, `base`, `lower_bin_id` (i32), `width` (i32) |
+| `PresetParameter2` | `derivePresetParameterWithIndex` | `"preset_parameter2"`, index (u16) |
+| `PresetParameter`, legacy | `derivePresetParameter2` | `"preset_parameter"`, `bin_step` (u16), `base_factor` (u16) |
+| `PresetParameter`, oldest | `derivePresetParameter` | `"preset_parameter"`, `bin_step` (u16) |
+| `TokenBadge` | `deriveTokenBadge` | `"token_badge"`, mint |
+| `Operator` | `deriveOperator` | `"operator"`, signer |
+| Event authority | `deriveEventAuthority` | `"__event_authority"` |
+
+A position created by `initialize_position` or `initialize_position2` is not a PDA. It lives at the address of the signer that created it.
 
 ## Constants
 
-| Constant | Value | Use |
+| Constant | Value | Meaning |
 | --- | --- | --- |
 | `MAX_BIN_PER_ARRAY` | 70 | Bins per `BinArray` |
-| `DEFAULT_BIN_PER_POSITION` | 70 | Bins stored inline in `PositionV2` before extension |
-| `MAX_BIN_PER_LIMIT_ORDER` | 50 | Max bins per limit order account |
-| `BIN_ARRAY_BITMAP_SIZE` | 512 | Default bitmap covers bin array indexes −512…511 |
-| `DEFAULT_OBSERVATION_LENGTH` | 100 | Default oracle sample capacity |
-| `NUM_REWARDS` | 2 | Reward slots per pool and position |
-| `MINIMUM_LIQUIDITY` | `2^64` | Minimum liquidity share a position keeps in each bin where it has liquidity, from release 0.13.1. |
+| `DEFAULT_BIN_PER_POSITION` | 70 | Bins stored in the base `PositionV2` |
+| `POSITION_MAX_LENGTH` | 1400 | Widest position |
+| `MAX_RESIZE_LENGTH` | 91 | Most bins a position can gain in one instruction |
+| `MAX_BIN_PER_LIMIT_ORDER` | 50 | Most bins in one limit order |
+| `NUM_REWARDS` | 2 | Reward slots per pool |
+| `MINIMUM_LIQUIDITY` | `2^64` | Smallest share a position can hold in a bin, other than zero |
 
-Bin array index for a bin ID: `floor(bin_id / 70)`, with extra adjustment for negative remainders. Each bin array covers 70 consecutive bin IDs.
+A bin ID belongs to bin array `floor(bin_id / 70)`. Round down for negative IDs too: bin `-1` is in array `-1`.
 
 ## LbPair
 
-`LbPair` is the root pool account.
-
-### Fee parameters
+The pool. It is 904 bytes with the discriminator.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `parameters` | `StaticParameters` | Base fee, dynamic fee config, bin ID bounds, protocol share, function type, collect fee mode |
-| `v_parameters` | `VariableParameters` | Runtime volatility accumulator, reference bin, last update timestamp |
-| `protocol_fee` | `ProtocolFee` | Uncollected protocol fees (`amount_x`, `amount_y`) |
-| `last_updated_at` |  | Last fee-parameter update (rate-limited) |
+| `parameters` | `StaticParameters` | Fee settings and bin range. See below. |
+| `v_parameters` | `VariableParameters` | Changing fee state. See below. |
+| `bump_seed` | `[u8; 1]` | Bump of the pool PDA. |
+| `bin_step_seed` | `[u8; 2]` | Bin step bytes used in the PDA seeds. |
+| `pair_type` | `u8` | `0` permissionless, `1` permissioned, `2` customizable permissionless, `3` permissionless v2. |
+| `active_id` | `i32` | Bin that trades now. It sets the pool price. |
+| `bin_step` | `u16` | Price step between two bins, in basis points. |
+| `status` | `u8` | `0` enabled, `1` disabled. See [Pool Status](#pool-status). |
+| `require_base_factor_seed` | `u8` | `1` when the base factor is part of the PDA seeds. |
+| `base_factor_seed` | `[u8; 2]` | Base factor bytes used in the PDA seeds. |
+| `activation_type` | `u8` | `0` slot, `1` Unix timestamp. |
+| `creator_pool_on_off_control` | `u8` | `1` lets the creator disable and enable a customizable pool. |
+| `token_x_mint` | `Pubkey` | Mint of token X. |
+| `token_y_mint` | `Pubkey` | Mint of token Y. |
+| `reserve_x` | `Pubkey` | Token account that holds the pool token X. |
+| `reserve_y` | `Pubkey` | Token account that holds the pool token Y. |
+| `protocol_fee` | `ProtocolFee` | Protocol fees not yet claimed, as `amount_x` and `amount_y`. |
+| `reward_infos` | `[RewardInfo; 2]` | Two liquidity mining reward slots. See below. |
+| `oracle` | `Pubkey` | Oracle account of the pool. |
+| `bin_array_bitmap` | `[u64; 16]` | One bit per bin array from index -512 to 511, set when it holds liquidity. |
+| `last_updated_at` | `i64` | Unix time of the last fee setting update by an operator. |
+| `pre_activation_swap_address` | `Pubkey` | Address that may swap before activation. |
+| `base_key` | `Pubkey` | Extra signer used in the address of a permissioned pool. |
+| `activation_point` | `u64` | Slot or timestamp at which the pool opens. Used by permissioned and customizable pools. |
+| `pre_activation_duration` | `u64` | Length of the early swap window before activation, in slots or seconds. |
+| `creator` | `Pubkey` | Pool creator. |
+| `token_mint_x_program_flag` | `u8` | `0` SPL Token, `1` Token 2022. |
+| `token_mint_y_program_flag` | `u8` | `0` SPL Token, `1` Token 2022. |
+| `version` | `u8` | Account layout version. |
+| `_padding_1`, `_padding_2`, `_padding_3`, `_padding_4`, `_reserved` | | Padding and reserved space. |
 
-`StaticParameters` fields:
+### Fee Settings
 
-| Field | Meaning |
+`parameters` is a `StaticParameters` struct:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `base_factor` | `u16` | Sets the base fee together with `bin_step`. |
+| `filter_period` | `u16` | Seconds. A swap sooner than this after the last one keeps the volatility reference. |
+| `decay_period` | `u16` | Seconds. After this long without a swap the volatility reference resets to 0. |
+| `reduction_factor` | `u16` | Share of the volatility kept between the two periods, in basis points. |
+| `variable_fee_control` | `u32` | Scales the variable fee. `0` turns it off. |
+| `max_volatility_accumulator` | `u32` | Cap of the volatility accumulator. |
+| `min_bin_id` | `i32` | Lowest bin ID, fixed by the bin step. |
+| `max_bin_id` | `i32` | Highest bin ID, fixed by the bin step. |
+| `protocol_share` | `u16` | Protocol share of the trading fee, in basis points. |
+| `base_fee_power_factor` | `u8` | Power of ten applied to the base fee. |
+| `function_type` | `u8` | `0` undetermined, `1` liquidity mining, `2` limit order. See [Function Type](#function-type). |
+| `collect_fee_mode` | `u8` | `0` fee in the input token, `1` fee only in token Y. |
+| `_padding` | | Padding and reserved space. |
+
+The base fee rate is `base_factor * bin_step * 10 * 10^base_fee_power_factor`, where 1,000,000,000 is 100%. For `base_factor` 10000, `bin_step` 10 and power 0, that is 1,000,000, or 0.1%. See [DLMM formulas](/core-products/dlmm/formulas) for the variable fee.
+
+`v_parameters` is a `VariableParameters` struct:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `volatility_accumulator` | `u32` | Current volatility measure, in bins crossed times 10000. Drives the variable fee. |
+| `volatility_reference` | `u32` | Decayed accumulator that new movement is added to. |
+| `index_reference` | `i32` | Bin that movement is measured from. |
+| `last_update_timestamp` | `i64` | Unix time of the last swap that crossed a bin. |
+| `_padding`, `_padding_1` | | Padding and reserved space. |
+
+### Pool Status
+
+| `status` | Effect |
 | --- | --- |
-| `base_factor`, `base_fee_power_factor`, `bin_step` | Base fee rate = `base_factor × bin_step × 10 × 10^base_fee_power_factor` (1e9 units) |
-| `filter_period`, `decay_period`, `reduction_factor` | Dynamic fee time windows and decay |
-| `variable_fee_control`, `max_volatility_accumulator` | Variable fee scaling and cap |
-| `min_bin_id`, `max_bin_id` | Supported bin ID range for this pool |
-| `protocol_share` | Protocol portion of swap fees (basis points) |
-| `function_type` | `0` undetermined, `1` liquidity mining, `2` limit order. New pools cannot use `1` from release 0.13.1. |
-| `collect_fee_mode` | `0` input only, `1` only token Y |
+| `0` Enabled | Everything is allowed. |
+| `1` Disabled | Swaps, deposits, new positions, new bin arrays and new limit orders are stopped. Withdrawals and claims still work. |
 
-`VariableParameters` tracks `volatility_accumulator`, `volatility_reference`, `index_reference`, and `last_update_timestamp` for dynamic fees.
+A permissioned or customizable pool also waits for its activation point before it accepts swaps.
 
-### Pool identity and reserves
+### Function Type
 
-| Field | Meaning |
+`parameters.function_type` says what the extra bin fields hold.
+
+| Value | Meaning |
 | --- | --- |
-| `token_x_mint`, `token_y_mint` | Pool token mints |
-| `reserve_x`, `reserve_y` | Program-controlled vault token accounts |
-| `active_id` | Current active bin ID (price bin) |
-| `bin_step` | Price increment per bin (basis-point style spacing) |
-| `bump_seed`, `bin_step_seed`, `base_factor_seed` | PDA derivation seeds stored on-chain |
-| `require_base_factor_seed` | Whether `base_factor` is included in permissionless pool seeds |
+| `0` Undetermined | A pool with an initialized reward behaves as liquidity mining. Otherwise it takes limit orders. |
+| `1` Liquidity mining | Existing reward pools. No limit orders. Deprecated from release 0.13.1, where new pools cannot use it. |
+| `2` Limit order | Takes limit orders. |
 
-### Status, type, and activation
+### Reward Slots
 
-| Field | Meaning |
-| --- | --- |
-| `pair_type` | `0` permissionless, `1` permission, `2` customizable permissionless, `3` permissionless v2 (Token-2022) |
-| `status` | `0` enabled, `1` disabled (withdraw-only except whitelisted wallets) |
-| `activation_type` | Slot or timestamp activation unit for permission pools |
-| `activation_point` | Time point when a permission pool enables trading |
-| `pre_activation_duration` | Window before activation for pre-activation swap address |
-| `pre_activation_swap_address` | Wallet allowed to swap before activation |
-| `creator` | Pool creator |
-| `creator_pool_on_off_control` | Creator can toggle pool status (customizable permissionless only) |
-| `base_key` | Signer base key for permission pools |
+Each of the two `reward_infos` entries is a `RewardInfo`:
 
-### Rewards, oracle, and bitmap
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `mint` | `Pubkey` | Reward token mint. The default key means the slot is unused. |
+| `vault` | `Pubkey` | Token account that holds the reward. |
+| `funder` | `Pubkey` | Account allowed to fund the reward. |
+| `reward_duration` | `u64` | Length of a reward period in seconds. |
+| `reward_duration_end` | `u64` | Unix time at which the current period ends. |
+| `reward_rate` | `u128` | Reward per second, as a fixed-point number. |
+| `last_update_time` | `u64` | Unix time of the last reward update. |
+| `cumulative_seconds_with_empty_liquidity_reward` | `u64` | Seconds in which the active bin was empty, so that reward went to nobody. |
 
-| Field | Meaning |
-| --- | --- |
-| `reward_infos` | Two `RewardInfo` slots (mint, vault, funder, duration, rate, timestamps) |
-| `oracle` | Oracle account pubkey |
-| `bin_array_bitmap` | Packed bitmap for initialized bin arrays in the default range (−512…511) |
+Rewards that were already funded keep paying until `reward_duration_end`.
 
-Each `RewardInfo` is initialized when `mint != default`. The funder must match `funder` or be protocol admin. From release 0.13.1, `initialize_reward`, `fund_reward` and `update_reward_duration` fail with `Deprecated`, so no new reward can be initialized or funded. Rewards that were already funded keep emitting until `reward_duration_end`.
+## BinArray
 
-### Token program flags
+70 consecutive bins of one pool. The account is created before anyone deposits into those bins.
 
-| Field | Meaning |
-| --- | --- |
-| `token_mint_x_program_flag`, `token_mint_y_program_flag` | `0` SPL Token, `1` Token-2022 |
-| `version` | Layout version (`LayoutVersion`, currently `V1` for new pools) |
-
-## BinArray and Bin
-
-### BinArray
-
-`BinArray` stores 70 `Bin` entries for one bin-array index.
-
-| Field | Meaning |
-| --- | --- |
-| `index` | Bin array index; maps to bin IDs `index × 70` … `index × 70 + 69` |
-| `version` | Layout version (`V0`, `V1`, `V2`; new arrays use `V2`) |
-| `lb_pair` | Parent pool |
-| `bins` | Fixed array of 70 `Bin` structs |
-
-PDA: `["bin_array", lb_pair, index.to_le_bytes()]`.
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `index` | `i64` | Bin array index. It covers bins `index * 70` to `index * 70 + 69`. |
+| `version` | `u8` | Layout version. |
+| `lb_pair` | `Pubkey` | The pool. |
+| `bins` | `[Bin; 70]` | The 70 bins. |
+| `_padding_1` | | Padding and reserved space. |
 
 ### Bin
 
-Each `Bin` holds liquidity, pricing, swap-fee growth, and limit-order state for one price bin.
+One price level.
 
-| Field | Meaning |
-| --- | --- |
-| `amount_x`, `amount_y` | Market-making token amounts (protocol fees already excluded) |
-| `price` | Bin price, calculated from bin ID and `bin_step` |
-| `liquidity_supply` | Total LP liquidity shares in the bin |
-| `fee_amount_x_per_token_stored`, `fee_amount_y_per_token_stored` | Cumulative swap fee per liquidity unit (for LP fee claims). Wraps around at `u128::MAX` from release 0.13.1. |
-| `fulfilled_order_amount_x`, `fulfilled_order_amount_y` | Limit-order fulfillment accounting |
-| `limit_order_fee_ask_side`, `limit_order_fee_bid_side` | Fees collected from ask/bid limit orders |
-| `open_order_amount` | Pending open limit order amount |
-| `total_processing_order_amount` | Orders currently being processed |
-| `processed_order_remaining_amount` | Remaining processed order amount |
-| `order_age` | Limit order age counter for the bin |
-| `limit_order_ask_side` | Whether ask-side limit orders are active |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `amount_x` | `u64` | Token X from liquidity providers. Protocol fees are not included. |
+| `amount_y` | `u64` | Token Y from liquidity providers. Protocol fees are not included. |
+| `price` | `u128` | Bin price in token Y atoms per token X atom, Q64.64. |
+| `liquidity_supply` | `u128` | Total liquidity shares of the bin. |
+| `fulfilled_order_amount_x` | `u64` | Token X held for filled limit orders. In a liquidity mining pool, this and the next field hold the first reward per share. |
+| `fulfilled_order_amount_y` | `u64` | Token Y held for filled limit orders. |
+| `limit_order_fee_ask_side` | `u64` | Fee owed to ask orders. In a liquidity mining pool, this and the next field hold the second reward per share. |
+| `limit_order_fee_bid_side` | `u64` | Fee owed to bid orders. |
+| `fee_amount_x_per_token_stored` | `u128` | Swap fee in token X per liquidity share, added up over time. |
+| `fee_amount_y_per_token_stored` | `u128` | The same for token Y. |
+| `open_order_amount` | `u64` | Limit order amount placed and not yet reached by a swap. |
+| `total_processing_order_amount` | `u64` | Size of the batch of orders that swaps are filling now. |
+| `processed_order_remaining_amount` | `u64` | Part of that batch still unfilled. |
+| `order_age` | `u32` | Counter that tells which batch an order belongs to. |
+| `limit_order_ask_side` | `u8` | `1` when the open orders are asks. |
+| `_padding_1` | | Padding and reserved space. |
 
-For liquidity-mining pools, reward growth checkpoints are packed into select bin fields at runtime; read pool `function_type` and reward state together when decoding bins for LM pools.
-
-From release 0.13.1, the fee and reward per token accumulators wrap around at `u128::MAX`, and positions compute pending fees and rewards from the difference to their checkpoints with wrapping subtraction. Use wrapping subtraction when you compute pending amounts off-chain. See [Pending Fees and Rewards](/core-products/dlmm/formulas#pending-fees-and-rewards).
+The fee and reward per share values wrap around at `u128::MAX`. When you compute a pending amount off-chain, subtract the position checkpoint with wrapping subtraction. See [Pending Fees and Rewards](/core-products/dlmm/formulas#pending-fees-and-rewards).
 
 ## BinArrayBitmapExtension
 
-`BinArrayBitmapExtension` extends the pool bitmap beyond the default ±512 bin-array index range.
+Records which bin arrays hold liquidity outside the range of `LbPair.bin_array_bitmap`. A swap or deposit that reaches such an array must pass this account, or it fails with `BitmapExtensionAccountIsNotProvided`.
 
-| Field | Meaning |
-| --- | --- |
-| `lb_pair` | Parent pool |
-| `positive_bin_array_bitmap` | Bitmap for positive bin array indexes |
-| `negative_bin_array_bitmap` | Bitmap for negative bin array indexes |
-
-Required when operating on bin arrays outside `LbPair::bitmap_range()` (−512…511). Swaps and liquidity updates that cross this range must pass the extension account or the program returns `BitmapExtensionAccountIsNotProvided`.
-
-PDA: `["bitmap", lb_pair]`.
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | The pool. |
+| `positive_bin_array_bitmap` | `[[u64; 8]; 12]` | Bits for bin array indexes from 512 upward. |
+| `negative_bin_array_bitmap` | `[[u64; 8]; 12]` | Bits for bin array indexes below -512. |
 
 ## PositionV2
 
-`PositionV2` is the current LP position format.
+A liquidity position. The base account is 8120 bytes with the discriminator and holds up to 70 bins.
 
-### Fixed header
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | The pool. |
+| `owner` | `Pubkey` | Owner of the position. Filter on this to list the positions of a wallet. |
+| `liquidity_shares` | `[u128; 70]` | Liquidity shares in each of the first 70 bins, from `lower_bin_id` up. |
+| `reward_infos` | `[UserRewardInfo; 70]` | Reward state of each of the first 70 bins. |
+| `fee_infos` | `[FeeInfo; 70]` | Swap fee state of each of the first 70 bins. |
+| `lower_bin_id` | `i32` | First bin, inclusive. |
+| `upper_bin_id` | `i32` | Last bin, inclusive. |
+| `last_updated_at` | `i64` | Unix time of the last update. |
+| `total_claimed_fee_x_amount` | `u64` | Token X fees claimed over the life of the position. |
+| `total_claimed_fee_y_amount` | `u64` | Token Y fees claimed. |
+| `total_claimed_rewards` | `[u64; 2]` | Rewards claimed from each reward slot. |
+| `operator` | `Pubkey` | Account that may manage the position. The default key means none. |
+| `lock_release_point` | `u64` | Slot or timestamp before which liquidity cannot be removed. |
+| `fee_owner` | `Pubkey` | Account that receives the swap fees. The default key means the owner. |
+| `version` | `u8` | Account layout version. |
+| `permissionless_operation_bits` | `u8` | Bit 0 lets anyone claim the swap fees. |
+| `_padding_0`, `_reserved` | | Padding and reserved space. |
 
-| Field | Meaning |
-| --- | --- |
-| `lb_pair` | Pool this position belongs to |
-| `owner` | Position owner (used to index user positions) |
-| `lower_bin_id`, `upper_bin_id` | Inclusive bin range |
-| `liquidity_shares` | 70 inline shares (one per bin in the default width). From release 0.13.1, each share is `0` or at least `MINIMUM_LIQUIDITY`. |
-| `reward_infos` | 70 inline `UserRewardInfo` checkpoints |
-| `fee_infos` | 70 inline `FeeInfo` checkpoints |
-| `last_updated_at` | Last fee/reward sync timestamp |
-| `total_claimed_fee_x_amount`, `total_claimed_fee_y_amount` | Lifetime claimed swap fees |
-| `total_claimed_rewards` | Lifetime claimed rewards per slot (2 entries) |
-| `lock_release_point` | Earliest point (slot/timestamp per pool) when locked liquidity can be withdrawn |
-| `fee_owner` | Address allowed to claim fees (bootstrap positions) |
-| `version` | Layout version |
-| `permissionless_operation_bits` | Bitmask for permissionless position actions |
+### Per-Bin Reward State
 
-### Nested types
+Each entry of `reward_infos` is a `UserRewardInfo`:
 
-`FeeInfo` per bin:
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `reward_per_token_completes` | `[u128; 2]` | Reward per share already counted, for each slot. |
+| `reward_pendings` | `[u64; 2]` | Reward earned and not claimed, for each slot. |
 
-| Field | Meaning |
-| --- | --- |
-| `fee_x_per_token_complete`, `fee_y_per_token_complete` | Last synced cumulative fee checkpoints |
-| `fee_x_pending`, `fee_y_pending` | Claimable pending fees |
+### Per-Bin Fee State
 
-`UserRewardInfo` per bin:
+Each entry of `fee_infos` is a `FeeInfo`:
 
-| Field | Meaning |
-| --- | --- |
-| `reward_per_token_completes` | Per-reward cumulative checkpoints (2 slots) |
-| `reward_pendings` | Claimable pending rewards (2 slots) |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `fee_x_per_token_complete` | `u128` | Token X fee per share already counted. |
+| `fee_y_per_token_complete` | `u128` | Token Y fee per share already counted. |
+| `fee_x_pending` | `u64` | Token X fee earned and not claimed. |
+| `fee_y_pending` | `u64` | Token Y fee earned and not claimed. |
 
-### Dynamic extension
+### Positions Wider Than 70 Bins
 
-Positions wider than 70 bins append `PositionBinData` after the header:
+A wide position appends one `PositionBinData` entry per extra bin after the base account. Each entry holds `liquidity_share` (`u128`), `reward_info` and `fee_info`, with the meanings above. `pool.getPosition` reads both parts. The IDL lists `DummyZcAccount` only so that client generators include the type of its `position_bin_data` field: no such account exists on-chain.
 
-| Field | Meaning |
-| --- | --- |
-| `liquidity_share` | Share for one extended bin |
-| `reward_info` | `UserRewardInfo` for that bin |
-| `fee_info` | `FeeInfo` for that bin |
-
-Use `increase_position_length` / `decrease_position_length` (or v2 variants) to resize. PDA seeds include `lower_bin_id` and `width` (number of bins, not `upper_bin_id`).
-
-### Position (legacy)
-
-`Position` uses a smaller integer type for liquidity shares instead of the current one. Migrate to `PositionV2` with `migrate_position_from_v1` / `migrate_position_from_v2`. New positions should use `initialize_position` / `initialize_position2`.
+Resize with [`increase_position_length2`](/developer-guides/dlmm/program/instructions#increase_position_length2) and [`decrease_position_length`](/developer-guides/dlmm/program/instructions#decrease_position_length).
 
 ## LimitOrder
 
-`LimitOrder` supports limit-order pools (`function_type` limit order).
+One limit order, which can cover up to 50 bins.
 
-### Header
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | The pool. |
+| `owner` | `Pubkey` | Owner of the order. Filter on this to list the orders of a wallet. |
+| `bin_count` | `u16` | Number of bin entries that follow the header. |
+| `_padding_0`, `padding_1` | | Padding and reserved space. |
 
-| Field | Meaning |
-| --- | --- |
-| `lb_pair` | Pool |
-| `owner` | Order owner |
-| `bin_count` | Number of `LimitOrderBinData` entries |
+After the header come `bin_count` entries of 32 bytes each:
 
-### Per-bin extension
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `amount` | `u64` | Amount placed in the bin. `0` after it is cancelled. |
+| `age` | `u32` | Batch the entry belongs to. Compare with `Bin.order_age` to know how far it has filled. |
+| `bin_id` | `i32` | Bin of the entry. |
+| `is_ask` | `u8` | `1` sells token X, `0` buys token X. |
 
-| Field | Meaning |
-| --- | --- |
-| `amount` | Order size |
-| `age` | Order age |
-| `bin_id` | Target bin |
-| `is_ask` | `1` = ask (sell X for Y), `0` = bid |
-
-Close empty accounts with `close_limit_order_if_empty`. Up to 50 bins.
+`pool.getLimitOrder` turns these into filled and unfilled amounts, with a status of `NotFilled`, `PartialFilled` or `Fulfilled`. A batch that is partly filled is shared pro rata.
 
 ## Oracle
 
-`Oracle` stores a fixed metadata header plus a dynamic `Observation` ring buffer.
+A price history, stored as a ring buffer of observations.
 
-### Metadata
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `idx` | `u64` | Index of the latest observation. |
+| `active_size` | `u64` | Number of observations filled. |
+| `length` | `u64` | Number of observation slots. |
 
-| Field | Meaning |
-| --- | --- |
-| `idx` | Index of the latest observation |
-| `active_size` | Count of initialized samples |
-| `length` | Total observation capacity (default 100; extend with `increase_oracle_length`) |
+The header is followed by `length` observations of 32 bytes. A pool starts with 100 slots and [`increase_oracle_length`](/developer-guides/dlmm/program/instructions#increase_oracle_length) adds more, up to 500. One sample covers 120 seconds.
 
-### Observation (each sample)
-
-| Field | Meaning |
-| --- | --- |
-| `cumulative_active_bin_id` | Time-weighted cumulative active bin ID |
-| `created_at` | Sample start timestamp |
-| `last_updated_at` | Sample last update timestamp |
-
-PDA: `["oracle", lb_pair]`.
-
-## PresetParameter (legacy)
-
-`PresetParameter` is the legacy pool-creation preset keyed by `bin_step` only.
-
-| Field | Meaning |
-| --- | --- |
-| `bin_step` | Bin step for pools created from this preset |
-| `base_factor` | Base fee factor |
-| `filter_period`, `decay_period`, `reduction_factor` | Dynamic fee parameters |
-| `variable_fee_control`, `max_volatility_accumulator` | Variable fee scaling |
-| `min_bin_id`, `max_bin_id` | Bin bounds (legacy presets store explicit bounds) |
-| `protocol_share` | Protocol fee share |
-
-PDA: `["preset_parameter", bin_step.to_le_bytes()]`. Prefer `PresetParameter2` for new integrations.
+| Observation field | Type | Meaning |
+| --- | --- | --- |
+| `cumulative_active_bin_id` | `i128` | Active bin ID added up over seconds. Divide a difference by the elapsed time to get the average bin. |
+| `created_at` | `i64` | Unix time at which the sample started. |
+| `last_updated_at` | `i64` | Unix time of its last update. |
 
 ## PresetParameter2
 
-`PresetParameter2` is the current admin-configured preset.
+A set of pool settings that [`initialize_lb_pair2`](/developer-guides/dlmm/program/instructions#initialize_lb_pair2) copies into a new pool. The bin range comes from the bin step.
 
-| Field | Meaning |
-| --- | --- |
-| `index` | Preset index (PDA key) |
-| `bin_step`, `base_factor`, `base_fee_power_factor` | Fee and price spacing |
-| `filter_period`, `decay_period`, `reduction_factor` | Dynamic fee config |
-| `variable_fee_control`, `max_volatility_accumulator` | Variable fee scaling |
-| `protocol_share` | Protocol fee share |
-| `concrete_function_type` | `0` limit order, `1` liquidity mining. From release 0.13.1, new presets cannot use `1`, and pool creation from a preset with `1` fails with `Deprecated`. |
-| `collect_fee_mode` | Fee collection mode for new pools |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `bin_step` | `u16` | Price step of pools created from the preset. |
+| `base_factor` | `u16` | Sets the base fee together with `bin_step`. |
+| `filter_period` | `u16` | Seconds. A swap sooner than this after the last one keeps the volatility reference. |
+| `decay_period` | `u16` | Seconds. After this long without a swap the volatility reference resets to 0. |
+| `variable_fee_control` | `u32` | Scales the variable fee. `0` turns it off. |
+| `max_volatility_accumulator` | `u32` | Cap of the volatility accumulator. |
+| `reduction_factor` | `u16` | Share of the volatility kept between the two periods, in basis points. |
+| `protocol_share` | `u16` | Protocol share of the trading fee, in basis points. |
+| `index` | `u16` | Preset index, the PDA seed. |
+| `base_fee_power_factor` | `u8` | Power of ten applied to the base fee. |
+| `concrete_function_type` | `u8` | `0` limit order, `1` liquidity mining. |
+| `collect_fee_mode` | `u8` | `0` fee in the input token, `1` fee only in token Y. |
+| `padding_0`, `padding_1` | | Padding and reserved space. |
 
-`min_bin_id` / `max_bin_id` are derived from `bin_step` at pool creation. PDA: `["preset_parameter2", index.to_le_bytes()]`.
+A preset with function type `1` cannot create pools: the transaction fails with `Deprecated`.
+
+## PresetParameter
+
+The legacy preset, used by `initialize_lb_pair`. Use `PresetParameter2` in new integrations.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `bin_step` | `u16` | Price step of pools created from the preset. |
+| `base_factor` | `u16` | Sets the base fee together with `bin_step`. |
+| `filter_period` | `u16` | Seconds. A swap sooner than this after the last one keeps the volatility reference. |
+| `decay_period` | `u16` | Seconds. After this long without a swap the volatility reference resets to 0. |
+| `reduction_factor` | `u16` | Share of the volatility kept between the two periods, in basis points. |
+| `variable_fee_control` | `u32` | Scales the variable fee. `0` turns it off. |
+| `max_volatility_accumulator` | `u32` | Cap of the volatility accumulator. |
+| `min_bin_id` | `i32` | Lowest bin ID, fixed by the bin step. |
+| `max_bin_id` | `i32` | Highest bin ID, fixed by the bin step. |
+| `protocol_share` | `u16` | Protocol share of the trading fee, in basis points. |
 
 ## TokenBadge
 
-`TokenBadge` records an admin-approved Token-2022 mint.
+Approves a Token 2022 mint whose extensions or freeze authority a pool would otherwise refuse.
 
-| Field | Meaning |
-| --- | --- |
-| `token_mint` | Approved mint pubkey |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `token_mint` | `Pubkey` | The approved mint. |
+| `_padding` | | Padding and reserved space. |
 
-Required in pool creation when a Token-2022 mint has restricted extensions. PDA: `["token_badge", mint]`.
+## Operator Accounts
 
-## Token-2022 in transactions
+Integrators do not create these.
 
-Pools with `token_mint_*_program_flag = 1` use Token-2022. When building custom instructions, include remaining accounts required by mint extensions (transfer hooks, transfer fees, and so on). The SDK resolves token program IDs and hook metas from mint accounts.
+`Operator` gives a wallet a set of admin permissions:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `signer` | `Pubkey` | Wallet that holds the permissions. |
+| `permission` | `u128` | Bitmask of permissions. |
+| `padding` | | Padding and reserved space. |
+
+`ClaimFeeOperator`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `operator` | `Pubkey` | Wallet recorded as a protocol fee claim operator. |
+| `_padding` | | Padding and reserved space. |

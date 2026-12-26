@@ -1,100 +1,39 @@
 ---
 title: "DBC Rate Limiter"
 sidebarTitle: "Rate Limiter"
-description: "Learn how DBC rate limiter fees increase with buy size and single-swap validation to help protect launches from oversized early buys."
-llmsDescription: "Explains DBC rate limiter base fee mode, including reference amount, cliff fee, fee increment bps, max limiter duration, quote-token fee mode requirement, buy-side behavior, single-swap transaction validation, 12 hour duration cap, and when to choose rate limiter fees."
+description: "A deprecated base fee mode for launches. Existing pools charge a flat fee, and new configs use the fee scheduler instead."
+llmsDescription: "Explains the deprecated DBC RateLimiter base fee mode. New configs and new pools reject it. The limiter window of every existing rate limiter pool has ended, so they charge the cliff fee on every swap. Lists replacements, then how the limiter priced buys: cliff fee, reference amount, fee increment bps, max limiter duration, quote-token collect fee mode, buy-side only, exact-in and exact-out difference, 12 hour duration cap and single-swap transaction validation."
 ---
 
-The DBC rate limiter is a deprecated base fee mode that increases the fee as buy size increases.
+The rate limiter charged large buys a higher fee during a launch. New launches cannot use it: `create_config`, `create_config2`, `create_config_with_transfer_hook` and pool initialization reject `BaseFeeMode::RateLimiter`.
 
-<Warning>
-  Rate limiter mode is deprecated for new configs and new pools. `create_config` and pool initialization reject `BaseFeeMode::RateLimiter`. Existing rate-limiter pools can still be quoted and swapped. Use a linear or exponential scheduler, or fixed-fee behavior, for new launches.
-</Warning>
+## Replacements
 
-It was designed for launches where the main risk is not only who buys first, but how much they buy. Small buys can pay the starting fee, while larger buys pay a higher average fee during the limiter window.
+- The [Fee Scheduler](/core-products/dbc/fees/fee-scheduler) makes the first minutes of trading the most expensive. It also covers a [fixed fee](/core-products/dbc/fees/fee-scheduler#fixed-fee).
+- [Dynamic Fees](/core-products/dbc/fees/dynamic-fees) charge more after large, fast price moves.
 
-## How It Works
+## Existing Pools
 
-The rate limiter uses four core settings.
+Rate limiter pools can still be quoted and swapped. The limiter ran for at most 12 hours after its pool was created, and every such window has ended, so each swap pays the **cliff fee**, whatever its size or direction.
 
-| Setting | Product Meaning |
+## Pricing During the Limiter Window
+
+This section helps when reading old pool accounts or past swaps.
+
+A pool set a **reference amount** of the quote token. The part of a buy up to that amount paid the cliff fee, and each further reference amount paid a higher fee. With a 1% cliff fee, a 1 SOL reference amount and a 1% increment:
+
+| Buy size | Fee on the whole buy | Fee paid |
+| --- | --- | --- |
+| 1 SOL | 1% | 0.01 SOL |
+| 2 SOL | 1.5% | 0.03 SOL |
+| 3 SOL | 2% | 0.06 SOL |
+| 10 SOL | 5.5% | 0.55 SOL |
+
+| Setting | Description |
 | --- | --- |
-| Cliff fee | The starting fee for buys up to the reference amount. |
-| Reference amount | The trade size unit used to calculate fee tiers. |
-| Fee increment bps | How much the fee increases for each additional reference amount. |
-| Max limiter duration | How long the limiter stays active after launch. |
+| Cliff fee | The fee on the first reference amount, within the curve's fee bounds |
+| Reference amount | The size of each step |
+| Fee increment bps | How much the fee rose per step |
+| Max limiter duration | How long the limiter ran, up to `43,200` seconds for timestamp activation or `108,000` slots for slot activation |
 
-In product terms, the rate limiter behaves like fee brackets.
-
-```text
-Small buy  -> base fee
-Medium buy -> higher average fee
-Large buy  -> even higher average fee
-```
-
-## Example
-
-Assume:
-
-- Reference amount: 1 SOL.
-- Cliff fee: 1%.
-- Fee increment: 1%.
-
-Then:
-
-| Buy Size | Product Behavior |
-| --- | --- |
-| 1 SOL | Pays the starting fee. |
-| 2 SOL | Pays a higher average fee. |
-| 3 SOL | Pays a higher average fee again. |
-
-This does not block large buys. It makes large buys more expensive during the configured launch window.
-
-It also helps protect the fee design at the transaction level. When the limiter is active, the program validates single-swap behavior for the pool so traders cannot easily split one large buy into multiple swaps inside the same transaction.
-
-For exact-in swaps, the limiter derives the fee from the included input amount. For exact-out swaps, it derives the fee from the excluded amount and performs a conservative reverse calculation, so different swap modes can produce slightly different effective limiter behavior.
-
-## Requirements
-
-Rate limiter mode has important constraints.
-
-| Requirement | Product Meaning |
-| --- | --- |
-| Quote Token collect fee mode | Rate limiter is designed for quote-token fee collection. |
-| Buy-side behavior | It applies to quote-to-base buys, not regular sell-side behavior. |
-| One base fee mode | It is mutually exclusive with the fee scheduler modes. |
-| Max duration | The limiter duration is capped at 12 hours. |
-| Fee bounds | The starting fee must stay within DBC's bonding phase fee bounds. |
-| Single-swap validation | Active rate limiter trades are checked so a transaction cannot bundle multiple swaps for the same pool to bypass the limiter. |
-
-The 12-hour cap is represented as `43,200` seconds for timestamp activation or `108,000` slots for slot activation. If `reference_amount`, `max_limiter_duration`, and `fee_increment_bps` are all zero, rate limiter mode behaves like a fixed cliff-fee mode.
-
-<Warning>
-  Rate limiter should be used when the launch specifically wants buy-size-sensitive fees. If the launch only needs time-based fee decay, use a linear or exponential scheduler instead.
-</Warning>
-
-## Why Use Rate Limiter
-
-<CardGroup cols={2}>
-  <Card title="Discourage Oversized Buys" icon="scale-balanced" iconType="solid">
-    Very large launch buys can become progressively more expensive.
-  </Card>
-  <Card title="Protect Early Distribution" icon="shield" iconType="solid">
-    The fee slope can reduce the advantage of a single large first mover.
-  </Card>
-  <Card title="Preserve Small Buyer Access" icon="users" iconType="solid">
-    Smaller buys can still use the starting fee while larger buys move into higher tiers.
-  </Card>
-  <Card title="Short Launch Window" icon="hourglass-half" iconType="solid">
-    The limiter is meant for early launch protection, not permanent pool behavior.
-  </Card>
-</CardGroup>
-
-## When To Choose It
-
-Choose rate limiter when:
-
-- The launch expects aggressive large buys.
-- The goal is to make large buys less attractive without fully preventing them.
-- The launch wants fee protection based on size rather than time.
-- Fees should return to the base level after the limiter window ends.
+The limiter applied only to buys, which are swaps from quote to base, and only with the `QuoteToken` collect fee mode. It replaced the fee scheduler. While it was active, a transaction could hold just one swap to a pool. Exact-in swaps derived the fee from the input including the fee, and exact-out swaps from the input excluding it with a conservative reverse calculation, so swap modes could price slightly differently. With reference amount, duration and increment all at zero, the mode behaved as a fixed cliff fee.

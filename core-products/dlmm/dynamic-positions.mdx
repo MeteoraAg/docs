@@ -1,36 +1,19 @@
 ---
 title: "DLMM Dynamic Positions"
 sidebarTitle: "Dynamic Positions"
-description: "Learn how DLMM Dynamic Positions track LP ownership, bin ranges, liquidity shares, fees, rewards, operators, and resizable ranges up to 1,400 bins."
-llmsDescription: "Explains DLMM Dynamic Positions based on the lb_clmm PositionV2 and DynamicPosition model. Covers position accounts, why DLMM positions are not LP tokens or NFTs, ownership, operators, fee owner behavior, permissionless operation bits, lower and upper bin IDs, per-bin liquidity shares, pending fees, liquidity mining reward tracking, claimed totals, adding and removing liquidity, locked liquidity, closing rules, dynamic account space, increasing and decreasing position length, the 91-bin per-resize allocation limit, rebalancing, shrink modes, and support for up to 1,400 bins."
+description: "Extend, shrink or move a position as the price moves, and share its management without giving up the tokens."
+llmsDescription: "Explains DLMM Dynamic Positions, the PositionV2 account of the lb_clmm program. Covers why positions are not LP tokens or NFTs, what a position stores (pool, owner, bin range, per-bin liquidity shares, pending fees and rewards, claimed totals, operator, fee owner, lock release point), a worked share and fee example, what the owner, operator, fee owner and anyone else can do, permissionless fee claiming, adding, removing and closing, resizing up to 1,400 bins with at most 91 bins of new space per instruction, decreasing length, rebalancing and shrink modes, the 2^64 minimum liquidity per bin, locked liquidity, and default 70 bins compared with wider positions."
 ---
 
-DLMM Dynamic Positions are the accounts that track a liquidity provider's ownership in a DLMM pool. When you add liquidity, you are not receiving a fungible LP token or a position NFT. You are creating or updating a dedicated position account that records where your liquidity sits, how much of each bin you own, and what fees or rewards are available to claim.
+A DLMM position can change with the market. The owner can extend the range, remove empty bins or move all the liquidity to a new range in one instruction, and can let another wallet manage the liquidity without letting it take the tokens. On-chain, a position is an account (`PositionV2`) that holds liquidity across a continuous range of bins in one pool.
 
-At the program level, this is represented by `PositionV2`. `PositionV2` starts with the default 70-bin layout and can allocate additional per-bin data when the position grows. The maximum supported position length is **1,400 bins**.
+A position belongs to one owner. It is not a fungible LP token or a position NFT.
 
-## What A Dynamic Position Stores
+## Liquidity Shares
 
-A Dynamic Position belongs to one pool and one owner. It stores the range of bins covered by the position, plus accounting for liquidity, fees, and liquidity mining rewards inside that range.
+A position holds **liquidity shares** in each bin of its range. The shares set its part of the bin's tokens and fees.
 
-<CardGroup cols={2}>
-  <Card title="Pool and Owner" icon="user-lock" iconType="solid">
-    The position records the DLMM pool it belongs to and the wallet that owns it.
-  </Card>
-  <Card title="Bin Range" icon="arrows-left-right-to-line" iconType="solid">
-    Lower and upper bin IDs define where the position can place liquidity.
-  </Card>
-  <Card title="Liquidity Shares" icon="chart-pie" iconType="solid">
-    Per-bin shares determine the LP's proportional claim on fees and eligible rewards.
-  </Card>
-  <Card title="Fees and Rewards" icon="coins" iconType="solid">
-    The position tracks pending fees, liquidity mining rewards, and cumulative claimed totals.
-  </Card>
-</CardGroup>
-
-## Position Range
-
-Every Dynamic Position covers a continuous bin range.
+For example, a bin holds 100 USDC and you add 25 USDC. You now own 20% of the bin. When swaps in that bin pay 10 USDC of fees to liquidity providers, 2 USDC goes to your position. Bins outside your range earn you nothing.
 
 ```text
 lower bin ID                       upper bin ID
@@ -38,109 +21,99 @@ lower bin ID                       upper bin ID
                  active bin
 ```
 
-When the active bin is inside your position range and your liquidity is in bins used by swaps, the position can earn trading fees. If liquidity mining is enabled for the pool, eligible active liquidity can also earn rewards. Liquidity mining is deprecated from release 0.13.1, so this applies only to existing liquidity mining pools with rewards that were already funded.
+The position earns trading fees while the active bin is inside its range. If the price leaves the range, the position stays open and earns nothing until the price returns or you rebalance. On existing [liquidity mining pools](/core-products/dlmm/liquidity-mining), liquidity that trades use also earns rewards.
 
-When price moves outside your range, the position remains open, but that position is no longer contributing active liquidity until price returns or you rebalance.
+## Position Data
+
+| Field | Purpose |
+| --- | --- |
+| Pool and owner | The DLMM pool it belongs to and the wallet that owns it |
+| Lower and upper bin ID | Where the position can place liquidity |
+| Liquidity shares per bin | Your proportional claim on each bin |
+| Pending fees in token X and Y, and pending rewards | Amounts ready to claim |
+| Claimed totals | Fees and rewards already paid out |
+| Operator and fee owner | Who else can act, and where fees go |
+| `lock_release_point` | When locked liquidity can be withdrawn |
+
+Fees and rewards are not added to the liquidity. They stay on the position until claimed. The pool's [Collect Fee Mode](/core-products/dlmm/collect-fee-mode) decides which token the fees arrive in.
+
+## Permissions
+
+Four roles can act on a position, each with its own rights:
+
+- The **owner** controls everything.
+- An **operator** is one extra address the owner names to manage liquidity. Everything it withdraws or claims is paid to the owner.
+- A **fee owner** can be set when a position is created for someone else, as in [launch pools](/core-products/dlmm/launch-pools#seeding-liquidity). Claimed fees then always go to the fee owner instead of the owner, and the fee owner can also send the claim.
+- **Anyone** can claim the fees for the owner when permissionless claiming is on. The owner switches it on per position, and it covers fee claims only.
+
+| Action | Owner | Operator | Anyone Else |
+| --- | --- | --- | --- |
+| Add liquidity | Yes | Yes | No |
+| Remove liquidity | Yes | Yes, paid to the owner | No |
+| Claim fees | Yes | Yes, paid to the owner | Only with permissionless claiming on, paid to the owner |
+| Claim rewards | Yes | Yes, paid to the owner | No |
+| Close an empty position | Yes | Yes, rent to the owner | No |
+| Resize or rebalance | Yes | No | No |
+| Set the operator or permissionless claiming | Yes | No | No |
+
+<Warning>An operator cannot send your tokens to itself, but it can add and remove liquidity and close the empty position without asking you. Name only an address you trust.</Warning>
+
+## Resizing
+
+A new position holds up to 70 bins and can grow to 1,400.
+
+| Action | Effect | Limit |
+| --- | --- | --- |
+| Increase length | Adds bins on the lower or upper side | One instruction adds at most 91 bins of new space beyond 70 |
+| Decrease length | Removes bins from one side | Only empty bins, and at least 1 bin stays |
+| Rebalance | Withdraws, claims, resizes and deposits again in one instruction, moving only the net difference of each token | Signed by the owner |
+
+Growing a position from 70 to 1,400 bins with these instructions takes 15 increases. The added account space costs extra rent, which comes back when the position shrinks or closes.
+
+### Shrink Modes
+
+A rebalance can remove the empty bins at the edges of the range. The shrink mode sets which sides:
+
+| Shrink Mode | Effect |
+| --- | --- |
+| `ShrinkBoth` | Removes empty bins from both sides |
+| `NoShrinkLeft` | Keeps the lower side and shrinks only from the upper side |
+| `NoShrinkRight` | Keeps the upper side and shrinks only from the lower side |
+| `NoShrinkBoth` | Keeps both sides |
 
 ## Minimum Liquidity per Bin
 
-From release 0.13.1, a position must hold at least `2^64` liquidity shares, the program's `MINIMUM_LIQUIDITY`, in each bin where it has liquidity. A deposit or a partial withdrawal that would leave the position with fewer shares than that in a bin fails with `InvalidMinimumLiquidity`. Withdrawing the position's whole share of a bin is always allowed.
+In each bin where it has liquidity, a position must hold at least `2^64` liquidity shares, the program's `MINIMUM_LIQUIDITY`. A deposit or a partial withdrawal that would leave fewer than that in a bin fails with `InvalidMinimumLiquidity`. Withdrawing your whole share of a bin always passes this rule.
 
-When a deposit goes into an empty bin, its shares equal its liquidity value, so `2^64` shares are worth one smallest unit of token Y. The rule therefore only affects very small deposits, such as dust spread across many bins. See [Liquidity Shares](/core-products/dlmm/formulas#liquidity-shares) for how a deposit is converted into shares.
+When a deposit goes into an empty bin, its shares equal its value, so `2^64` shares are worth one smallest unit of token Y. The rule only affects very small deposits, such as a few cents spread across many bins. The app shows "Bins are below the minimum liquidity" in that case. Deposit more or narrow the range. See [Liquidity Shares](/core-products/dlmm/formulas#liquidity-shares).
 
-## Fees, Rewards, and Claims
+## Locks and Closing
 
-Trading fees accrue to positions based on the bins where the position has liquidity and where swaps happen. A position tracks pending fees for both token X and token Y.
+A position can carry a `lock_release_point`, a slot or time that follows the pool's activation type. Until then, liquidity cannot be removed. Fees can still be claimed.
 
-Liquidity mining rewards accrue through the position on reward-enabled pools when its liquidity is active, and v2 swap processing can allocate elapsed rewards across crossed bins with liquidity. Fees and rewards do not auto-compound into liquidity; they remain claimable until you claim them.
+A position can be closed once its liquidity, fees and rewards are all withdrawn. Closing returns the rent.
 
-<Note>DLMM Collect Fee Mode affects which token fees are collected in at the pool level. See [DLMM Collect Fee Mode](/core-products/dlmm/collect-fee-mode) for the fee-token behavior.</Note>
+## Range Width
 
-## Ownership and Operators
+A wider range stays active across more prices, but the same money spread over more bins earns less on each swap.
 
-The position owner controls the position. The program also supports an **operator** field, which can allow another address to manage position actions such as modifying liquidity.
+| Case | Approach |
+| --- | --- |
+| Stable pair | Start tight around the peg, and add bins if the pair leaves the band. |
+| Volatile pair | Start wide, and shrink when volatility falls. |
+| Token launch | Cover a broad range with more liquidity near the expected price, then rebalance once the price settles. |
+| Buying or selling in steps | Use a wide set of bins, then remove the empty ones as they fill. |
 
-Some positions can have a separate **fee owner**, which controls where claimed fees should be sent. DLMM also includes permission bits that can allow specific operations, such as fee claiming, to become permissionless for a position.
-
-<Warning>Only delegate operator permissions to addresses you trust. Operators can perform position-management actions authorized by the program.</Warning>
-
-## Adding, Removing, and Closing
-
-Adding liquidity increases the position's liquidity shares in selected bins. Removing liquidity reduces those shares and returns the corresponding token amounts from the pool.
-
-Before liquidity is changed, the program updates fee and reward accounting so the position's claimable amounts remain accurate.
-
-Positions can also include a `lock_release_point`. If liquidity is still locked, the program prevents liquidity removal until the lock has released. A position can only be closed once all liquidity, fees, and rewards have been cleared.
-
-## Why Dynamic Positions Matter
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Wider Strategy Ranges" icon="arrows-left-right-to-line" iconType="solid">
-    LPs can cover more price bins in a single position, which is useful for volatile markets or long-running strategies.
+  <Card title="Manage Positions in the App" icon="sliders" iconType="solid" href="/user-guides/how-to-use-dlmm/managing-positions">
+    Add, withdraw, rebalance and close in the app.
   </Card>
-  <Card title="Dynamic Account Space" icon="database" iconType="solid">
-    The program allocates extra position data only when the position needs to grow beyond the default range.
+  <Card title="Strategies and Use Cases" icon="chess" iconType="solid" href="/core-products/dlmm/strategies-and-use-cases">
+    Choose a shape and a range for your pair.
   </Card>
-  <Card title="Range Resizing" icon="up-right-and-down-left-from-center" iconType="solid">
-    A position can expand or shrink its bin range instead of always closing and recreating a new account.
-  </Card>
-  <Card title="Rebalance Support" icon="rotate" iconType="solid">
-    Rebalance flows can combine range updates with liquidity changes for more efficient position management.
+  <Card title="Position Instructions" icon="code" iconType="solid" href="/developer-guides/dlmm/program/instructions">
+    Arguments, accounts and rules for each action.
   </Card>
 </CardGroup>
-
-## Resizing The Range
-
-Dynamic Positions can be resized without closing the position first. This is useful when the market moves, volatility changes, or an LP wants to refine the position around a new price range.
-
-| Action | Product Meaning |
-|---|---|
-| Increase length | Add bins to the lower side or upper side of the range. New allocation beyond the default 70-bin layout is capped at `91` added bins per resize instruction. |
-| Decrease length | Remove empty bins from the lower side or upper side of the range. |
-| Rebalance liquidity | Combine claim, remove, resize, and add-liquidity actions into a single position-management flow. |
-
-<Info>In practice, this helps LPs move from a narrow high-efficiency strategy to a wider defensive range, or from a wide range back into a tighter strategy when the market stabilizes.</Info>
-
-## Shrink Modes
-
-Rebalance flows can choose how aggressively to shrink the existing range.
-
-| Shrink Mode | Product Meaning |
-|---|---|
-| `ShrinkBoth` | Remove empty bins from both sides when possible. |
-| `NoShrinkLeft` | Keep the lower side and shrink only from the upper side. |
-| `NoShrinkRight` | Keep the upper side and shrink only from the lower side. |
-| `NoShrinkBoth` | Keep both sides and avoid shrinking. |
-
-## When To Use Dynamic Positions
-
-<AccordionGroup>
-  <Accordion title="Stable pair LP">
-    Start with a tight range around the peg for high capital efficiency. If the pair begins moving outside the expected band, expand the position range to keep liquidity active across more bins.
-  </Accordion>
-  <Accordion title="Volatile pair LP">
-    Use a wider position from the beginning so the position can stay relevant through larger price swings. Resize later if volatility cools down.
-  </Accordion>
-  <Accordion title="Launch liquidity">
-    Cover a broader launch range while concentrating meaningful liquidity near the expected trading zone. As price discovery settles, rebalance around the new market level.
-  </Accordion>
-  <Accordion title="DCA strategy">
-    Use a wider set of bins to gradually buy or sell through price movement, then shrink empty bins once part of the strategy is complete.
-  </Accordion>
-</AccordionGroup>
-
-## Dynamic Positions vs Default Position Range
-
-| Feature | Default Range | Dynamic Position Range |
-|---|---|---|
-| Bin coverage | 70 bins | Up to 1,400 bins |
-| Account data | Default position size | Extra per-bin data allocated as needed |
-| Resize allocation | No extra allocation needed | Additional allocation is limited to 91 new bins per resize instruction |
-| Best fit | Tight active strategies | Wide, evolving, or launch-oriented strategies |
-| Management style | Simpler range | More flexible range updates |
-
-## What LPs Should Watch
-
-Dynamic Positions give LPs more range flexibility, but they do not make a strategy automatically better. A wider range can keep liquidity relevant across more prices, but capital spread over many bins may earn less per bin than a tighter range.
-
-<Warning>Dynamic Positions increase flexibility, not guaranteed returns. LPs should still monitor price movement, token composition, and impermanent loss risk.</Warning>

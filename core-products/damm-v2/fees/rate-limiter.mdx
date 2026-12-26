@@ -1,81 +1,43 @@
 ---
 title: "DAMM v2 Rate Limiter"
 sidebarTitle: "Rate Limiter"
-description: "Learn how the deprecated DAMM v2 rate limiter priced buys by size, and how existing pools charge a flat cliff fee from release 0.2.6."
-llmsDescription: "Explains the DAMM v2 RateLimiter base fee mode, covering reference amount, cliff fee numerator, fee increment bps, max fee bps, max limiter duration, OnlyB collect fee requirement, B-to-A buy-side behavior, zero limiter fixed-fee behavior, the flat cliff fee on existing pools from release 0.2.6, the single swap per transaction validation before release 0.2.6, and anti-sniper launch use cases."
+description: "A deprecated base fee mode for launches. Existing pools charge a flat fee, and new pools use a scheduler instead."
+llmsDescription: "Explains the deprecated DAMM v2 RateLimiter base fee mode. New configs and pools reject it. From release 0.2.6, existing rate limiter pools charge the cliff fee as a flat base fee on every swap, swaps need no instructions sysvar and several swaps to one pool can share a transaction. Lists replacements (time scheduler, market cap scheduler, dynamic fees), the instructions that reject the mode, the operator instructions that still work on existing pools, and how the limiter priced buys before 0.2.6: reference_amount, cliff_fee_numerator, fee_increment_bps, max_fee_bps, max_limiter_duration, OnlyB only, B-to-A only, 12-hour cap and one swap per transaction."
 ---
 
-The DAMM v2 rate limiter is a deprecated base fee mode. Before release 0.2.6, it increased the effective fee as buy size increased.
+The rate limiter charged large buys a higher fee during a launch. New pools and configs cannot use it.
 
-<Warning>
-  Rate limiter mode is deprecated for new configs and new pools. `create_config`, `initialize_customizable_pool`, `initialize_pool_with_dynamic_config`, and `initialize_pool` reject `BaseFeeMode::RateLimiter`. Existing rate-limiter pools can still be quoted and swapped. Operators can still call `fix_pool_fee_params`, `update_pool_fees` and, from release 0.2.6, `zero_pool_rate_limiter` on those existing pools.
-</Warning>
+## Replacements
 
-<Info>
-  From release 0.2.6, existing rate-limiter pools charge the cliff fee as a flat base fee on every swap. Swaps price the same as before, because every limiter window had already ended. Swaps need no instructions sysvar, and several swaps to the same pool can share a transaction.
-</Info>
+- The [Time Scheduler](/core-products/damm-v2/fees/time-scheduler) makes the first minutes of trading the most expensive.
+- The [Market Cap Scheduler](/core-products/damm-v2/fees/market-cap-scheduler) keeps the fee high until the price rises.
+- [Dynamic Fees](/core-products/damm-v2/fees/dynamic-fees) charge more after large, fast price moves.
 
-It was designed for launch pools where oversized early buys can distort distribution or create a poor trading experience.
+`create_config`, `initialize_pool`, `initialize_pool_with_dynamic_config` and `initialize_customizable_pool` all reject `BaseFeeMode::RateLimiter`.
 
-Before release 0.2.6, instead of charging every buy the same fee, the rate limiter behaved like a fee slope.
+## Existing Pools
 
-## How It Works
+Every rate limiter pool charges its **cliff fee** on every swap, whatever the size or direction. Quotes and swaps work as on any other pool:
 
-This section describes how the rate limiter priced buys before release 0.2.6.
+- Swaps do not need the instructions sysvar.
+- Several swaps to the same pool can share a transaction.
 
-The pool defines a reference amount. Buys up to that amount pay the cliff fee. As the token B input amount grows beyond the reference amount, DAMM v2 applies higher fee tiers until the configured maximum fee is reached.
+This applies from release 0.2.6. Prices did not change with the release, because the limiter window of every pool had already ended.
 
-In product terms, a small buy may pay the base fee, while a much larger buy pays a higher average fee.
+Operators can still call `fix_pool_fee_params`, `update_pool_fees` and `zero_pool_rate_limiter` on these pools. The last one sets the four limiter fields below to zero, which makes the account match how the pool charges.
 
-## Key Settings
+## Behavior Before 0.2.6
 
-| Setting | Product Meaning |
+This section helps when reading old pool accounts or past swaps.
+
+A pool set a **reference amount** of token B. The part of a buy up to that amount paid the cliff fee. Each further reference amount paid a higher fee, until the maximum was reached. A small buy paid the base fee, and a very large one paid a much higher average.
+
+| Field | Description |
 | --- | --- |
-| Cliff fee numerator | Starting fee for the first reference amount |
-| Reference amount | Trade size unit used for the fee slope |
-| Fee increment bps | How much the fee increases per step |
-| Max fee bps | Highest fee the limiter can charge |
-| Max limiter duration | How long the limiter is active after launch |
+| `cliff_fee_numerator` | The fee on the first reference amount |
+| `reference_amount` | The size of each step, in token B |
+| `fee_increment_bps` | How much the fee rose per step |
+| `max_fee_bps` | The highest fee a step could reach |
+| `max_limiter_duration` | How long the limiter ran after opening, up to 12 hours: `43,200` seconds or `108,000` slots |
 
-## Requirements
-
-Before release 0.2.6, rate limiter mode had these product constraints:
-
-- It applies only when the trade direction is B-to-A.
-- It is valid only with `OnlyB` collect fee mode.
-- It starts at the activation point and lasts only through the configured limiter duration.
-- DAMM v2 validates that rate-limited swaps are not bundled as multiple swaps against the same pool in one transaction.
-- The limiter duration is capped at 12 hours: `43,200` seconds for timestamp activation or `108,000` slots for slot activation.
-
-<Info>
-  If `reference_amount`, `max_limiter_duration`, `max_fee_bps`, and `fee_increment_bps` are all zero, the rate limiter acts as a fixed cliff-fee mode. From release 0.2.6, every rate-limiter pool charges the cliff fee, and `zero_pool_rate_limiter` sets these four fields to zero.
-</Info>
-
-<Warning>
-  Rate limiter is mutually exclusive with the time scheduler and market cap scheduler base fee modes. A DAMM v2 pool chooses one base fee mode.
-</Warning>
-
-## Why Use It
-
-These are the reasons launches chose the rate limiter before it was deprecated for new pools.
-
-<CardGroup cols={2}>
-  <Card title="Discourage Oversized Buys" icon="scale-balanced" iconType="solid">
-    Larger launch buys can pay progressively higher fees.
-  </Card>
-  <Card title="Protect Early Distribution" icon="shield" iconType="solid">
-    The fee slope helps reduce the advantage of very large first movers.
-  </Card>
-  <Card title="Quote Token Fee Capture" icon="coins" iconType="solid">
-    Fees are aligned with quote-token collection, which is common for launches.
-  </Card>
-  <Card title="Short Launch Window" icon="hourglass-half" iconType="solid">
-    The limiter is meant for early trading, not permanent pool behavior.
-  </Card>
-</CardGroup>
-
-## When To Choose Rate Limiter
-
-New configs and new pools cannot use the rate limiter. This section describes when launches chose it before it was deprecated.
-
-Use the rate limiter when the main risk is not just early timing, but early trade size. It is best for launches that want to allow public trading while making very large buys increasingly expensive during the first launch window.
+The limiter applied only to buys, which are swaps from token B to token A, and only on pools with the `OnlyB` collect fee mode. A transaction could hold just one swap to a pool while it was active. With all four limiter fields at zero, the pool charged the cliff fee as a fixed fee.

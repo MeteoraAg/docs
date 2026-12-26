@@ -1,245 +1,194 @@
 ---
-title: "DLMM Rust Integration CPI"
+title: "Call DLMM From Your Program"
 sidebarTitle: "CPI"
-description: "Learn how to call DLMM lb_clmm from Rust programs with generated bindings, event CPI accounts, remaining accounts, and validation."
-llmsDescription: "Explains DLMM Rust CPI integration for programs that call lb_clmm. Covers program ID, generated bindings, CPI instruction scope, event CPI accounts, remaining account ordering, swap2 CPI shape, Token 2022 transfer hooks, optional accounts, off-chain account planning, common CPI failures, best practices, devnet validation, and when to prefer SDK transaction construction over direct CPI."
+description: "Forward the right accounts in the right order when your Solana program swaps or manages liquidity through DLMM."
+llmsDescription: "Explains DLMM Rust CPI integration for programs that call lb_clmm. Covers program ID, generated bindings, CPI instruction scope, event CPI accounts, remaining account ordering, swap2 CPI shape, Token 2022 transfer hooks, optional accounts, off-chain account planning, common CPI failures, best practices, devnet validation and when to prefer SDK transaction construction over direct CPI."
 ---
 
-Use CPI when your Solana program must call DLMM directly, for example to swap,
-add or remove liquidity, claim fees or rewards, or manage a DLMM position as
-part of a larger protocol instruction.
-
-<Note>
-  The stable integration contract is the published DLMM IDL and the official SDK
-  behavior. This page is cross-checked against the `lb_clmm` source so the
-  account ordering and remaining-account notes match the on-chain handlers.
-</Note>
+Call DLMM from your own Solana program to swap, add or remove liquidity, claim fees or rewards, or manage a position as part of a larger instruction. To quote and build instructions outside a program, use the [Rust library](/developer-guides/dlmm/rust-integration/library).
 
 ## Program ID
 
-```rust
-pub const DLMM_PROGRAM_ID: Pubkey =
-    pubkey!("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
-```
-
-The public program ID is the same for mainnet and devnet.
-
-## Generated Bindings
-
-Prefer generated CPI bindings from the DLMM IDL. The `lb_clmm` handlers use
-Anchor accounts, optional accounts, generated instruction args, and `#[event_cpi]`
-on many v2 instructions.
-
-<Warning>
-  Do not hand-type account order from memory. Generate bindings or compare
-  against SDK-built instructions. Most CPI failures come from one misplaced
-  optional account, event authority account, bin array, or Token-2022 remaining
-  account.
-</Warning>
-
-If you use Anchor-generated CPI modules, the handler usually looks like:
-
-```rust
-let cpi_ctx = CpiContext::new(
-    ctx.accounts.dlmm_program.to_account_info(),
-    dlmm::cpi::accounts::Swap2 {
-        // generated account struct fields
-    },
-)
-.with_remaining_accounts(ctx.remaining_accounts.to_vec());
-
-dlmm::cpi::swap2(
-    cpi_ctx,
-    amount_in,
-    min_amount_out,
-    remaining_accounts_info,
-)?;
-```
-
-If your integration uses raw `invoke` / `invoke_signed`, build the same
-instruction data and account metas produced by the generated client.
-
-## CPI Instruction Scope
-
-For the full `lb_clmm` instruction-family map, see
-[DLMM Program Instructions](/developer-guides/dlmm/program/instructions). This
-page focuses on CPI implementation details for the v2 instructions most
-integrations call: `swap2`, `swap_exact_out2`, `add_liquidity2`,
-`remove_liquidity2`, `claim_fee2`, `claim_reward2`, and `rebalance_liquidity`.
-
-New CPI integrations should prefer v2 instructions because they support SPL
-Token, Token-2022, dynamic positions, and explicit remaining account metadata.
-
-## Event CPI Accounts
-
-Several `lb_clmm` account structs use `#[event_cpi]`, including `Swap2`,
-`AddLiquidity2`, `RemoveLiquidity2`, `ClaimFee2`, and `ClaimReward2`. Generated
-clients include extra event CPI accounts, commonly:
-
-| Account | Why it appears |
+| Item | Address |
 | --- | --- |
-| `program` | The DLMM program account used by Anchor event CPI emission. |
-| `event_authority` | PDA derived from `b"__event_authority"` for the DLMM program. |
+| `lb_clmm` program, mainnet and devnet | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` |
+| Memo program | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` |
 
-When you inspect an SDK or generated Rust instruction, keep these accounts in
-the exact generated position. If they are missing or moved, Anchor account
-deserialization can fail before the DLMM handler reaches your intended logic.
+## Generate Bindings
 
-## Remaining Accounts Ordering
-
-`lb_clmm` v2 handlers parse remaining accounts in two phases.
-
-1. They consume Token-2022 transfer-hook account groups according to
-   `RemainingAccountsInfo.slices`.
-2. They consume the leftover accounts as instruction-specific accounts, usually
-   bin arrays.
-
-This ordering comes from `src/utils/remaining_accounts_util.rs` and calls like:
-
-```rust
-let parsed_transfer_hook_accounts = parse_remaining_accounts(
-    &mut remaining_accounts,
-    &remaining_accounts_info.slices,
-    &[AccountsType::TransferHookX, AccountsType::TransferHookY],
-)?;
-
-// remaining_accounts now starts at the first bin array account.
-```
-
-The order of `ctx.remaining_accounts` must match the order of
-`RemainingAccountsInfo.slices`.
-
-| Slice type | Used by |
-| --- | --- |
-| `TransferHookX` | Token X transfers in swap, add liquidity, remove liquidity, claim fee. |
-| `TransferHookY` | Token Y transfers in swap, add liquidity, remove liquidity, claim fee. |
-| `TransferHookReward` | Single reward transfer in `claim_reward2`. |
-| `TransferHookMultiReward(index)` | Multi-reward flows. |
-| `TransferHookReferral` | Host/referral fee transfer in swaps. |
-
-<Tip>
-  If you have no transfer-hook accounts, pass `RemainingAccountsInfo { slices:
-  vec![] }`, then put bin arrays first in `remaining_accounts`.
-</Tip>
-
-## Instruction Account Notes
-
-| Instruction | Main accounts | Remaining accounts after transfer-hook slices |
-| --- | --- | --- |
-| `swap2`, `swap_exact_out2`, `swap_with_price_impact2` | `lb_pair`, optional `bin_array_bitmap_extension`, reserves, user token accounts, token mints, oracle, optional `host_fee_in`, user signer, token programs, memo program, event CPI accounts. | Bin arrays for the swap route, in the order expected by the quote. |
-| `add_liquidity2` | `position`, `lb_pair`, optional bitmap extension, user token X/Y, reserves, mints, sender signer, token programs, event CPI accounts. | Bin arrays covering the bins in `LiquidityParameter.amounts`. |
-| `remove_liquidity2` | `position`, `lb_pair`, optional bitmap extension, user token X/Y, reserves, mints, sender signer, token programs, memo program, event CPI accounts. | Bin arrays covering the `BinLiquidityReduction` bins, in ascending bin order. |
-| `claim_fee2` | `lb_pair`, `position`, sender signer, reserves, user token X/Y, mints, token programs, memo program, event CPI accounts. | Bin arrays from `min_bin_id` through `max_bin_id`. |
-| `claim_reward2` | `lb_pair`, `position`, sender signer, reward vault, reward mint, user reward token account, token program, memo program, event CPI accounts. | Bin arrays from `min_bin_id` through `max_bin_id`. |
-| `rebalance_liquidity` | Position, pool, token, reserve, and authority accounts for the rebalance wrapper. | Transfer-hook slices, reward accounts, bin arrays, resize accounts, and other operation-specific accounts in the order produced by SDK simulation. |
-
-## Swap2 CPI Shape
-
-This shape mirrors `swap2` on the program.
+Generate CPI bindings from the published [DLMM IDL](https://github.com/MeteoraAg/dlmm-sdk/blob/main/idls/dlmm.json). With Anchor 0.31, save it as `idls/dlmm.json` in your program crate and declare it:
 
 ```rust
 use anchor_lang::prelude::*;
 
+declare_program!(dlmm);
+```
+
+This gives you the `dlmm::cpi`, `dlmm::types`, `dlmm::accounts` and `dlmm::program` modules. The generated code uses `bytemuck`, so add it to your crate:
+
+```toml
+[dependencies]
+anchor-lang = "0.31.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+```
+
+<Warning>
+  Do not type the account order from memory. Use the generated bindings, or compare with an instruction the SDK built. Most CPI failures come from one misplaced optional account, event account, bin array or Token 2022 hook account.
+</Warning>
+
+If your program uses raw `invoke` or `invoke_signed`, build the same instruction data and account metas as the generated client.
+
+## Pick an Instruction
+
+Call the version 2 instructions. They accept SPL Token and Token 2022 mints, work on positions of any width and describe their remaining accounts explicitly.
+
+| Task | Instruction | Accounts to add after the hook accounts |
+| --- | --- | --- |
+| Swap | [`swap2`](/developer-guides/dlmm/program/instructions#swap2), [`swap_exact_out2`](/developer-guides/dlmm/program/instructions#swap_exact_out2), [`swap_with_price_impact2`](/developer-guides/dlmm/program/instructions#swap_with_price_impact2) | Bin arrays of the route, in the order of the quote |
+| Deposit | [`add_liquidity2`](/developer-guides/dlmm/program/instructions#add_liquidity2) | Bin arrays that cover the bins in `bin_liquidity_dist` |
+| Withdraw | [`remove_liquidity2`](/developer-guides/dlmm/program/instructions#remove_liquidity2) | Bin arrays that cover the bins you reduce, in ascending order |
+| Claim swap fees | [`claim_fee2`](/developer-guides/dlmm/program/instructions#claim_fee2) | Bin arrays from `min_bin_id` to `max_bin_id` |
+| Claim a reward | [`claim_reward2`](/developer-guides/dlmm/program/instructions#claim_reward2) | Bin arrays from `min_bin_id` to `max_bin_id` |
+| Rebalance | [`rebalance_liquidity`](/developer-guides/dlmm/program/instructions#rebalance_liquidity) | Bin arrays, the DLMM program ID as a separator, then the reward accounts when you claim rewards |
+
+The instruction page lists the named accounts, arguments and failure rules of each one.
+
+## Swap by CPI
+
+This is a complete program with one instruction that forwards a swap to `swap2`. DLMM checks the pool accounts, so your program passes them through.
+
+```rust
+use anchor_lang::prelude::*;
+
+declare_id!("11111111111111111111111111111112"); // your program ID
+declare_program!(dlmm);
+
+use dlmm::types::RemainingAccountsInfo;
+
+#[program]
+pub mod my_program {
+    use super::*;
+
+    pub fn swap_through_dlmm<'info>(
+        ctx: Context<'_, '_, '_, 'info, SwapThroughDlmm<'info>>,
+        amount_in: u64,
+        min_amount_out: u64,
+        remaining_accounts_info: RemainingAccountsInfo,
+    ) -> Result<()> {
+        let accounts = &ctx.accounts;
+
+        let cpi_ctx = CpiContext::new(
+            accounts.dlmm_program.to_account_info(),
+            dlmm::cpi::accounts::Swap2 {
+                lb_pair: accounts.lb_pair.to_account_info(),
+                bin_array_bitmap_extension: accounts
+                    .bin_array_bitmap_extension
+                    .as_ref()
+                    .map(|account| account.to_account_info()),
+                reserve_x: accounts.reserve_x.to_account_info(),
+                reserve_y: accounts.reserve_y.to_account_info(),
+                user_token_in: accounts.user_token_in.to_account_info(),
+                user_token_out: accounts.user_token_out.to_account_info(),
+                token_x_mint: accounts.token_x_mint.to_account_info(),
+                token_y_mint: accounts.token_y_mint.to_account_info(),
+                oracle: accounts.oracle.to_account_info(),
+                host_fee_in: None,
+                user: accounts.user.to_account_info(),
+                token_x_program: accounts.token_x_program.to_account_info(),
+                token_y_program: accounts.token_y_program.to_account_info(),
+                memo_program: accounts.memo_program.to_account_info(),
+                event_authority: accounts.event_authority.to_account_info(),
+                program: accounts.dlmm_program.to_account_info(),
+            },
+        )
+        .with_remaining_accounts(ctx.remaining_accounts.to_vec());
+
+        dlmm::cpi::swap2(cpi_ctx, amount_in, min_amount_out, remaining_accounts_info)
+    }
+}
+
 #[derive(Accounts)]
 pub struct SwapThroughDlmm<'info> {
-    /// CHECK: DLMM program account.
-    pub dlmm_program: AccountInfo<'info>,
+    pub dlmm_program: Program<'info, dlmm::program::LbClmm>,
 
-    /// CHECK: Validated by DLMM.
+    /// CHECK: checked by DLMM
     #[account(mut)]
-    pub lb_pair: AccountInfo<'info>,
-
-    /// CHECK: Optional. Use the generated optional-account representation.
+    pub lb_pair: UncheckedAccount<'info>,
+    /// CHECK: checked by DLMM
     #[account(mut)]
-    pub bin_array_bitmap_extension: AccountInfo<'info>,
-
-    /// CHECK: DLMM reserve token accounts.
+    pub bin_array_bitmap_extension: Option<UncheckedAccount<'info>>,
+    /// CHECK: checked by DLMM
     #[account(mut)]
-    pub reserve_x: AccountInfo<'info>,
-    /// CHECK: DLMM reserve token accounts.
+    pub reserve_x: UncheckedAccount<'info>,
+    /// CHECK: checked by DLMM
     #[account(mut)]
-    pub reserve_y: AccountInfo<'info>,
-
-    /// CHECK: User token accounts.
+    pub reserve_y: UncheckedAccount<'info>,
+    /// CHECK: token account that pays the input
     #[account(mut)]
-    pub user_token_in: AccountInfo<'info>,
-    /// CHECK: User token accounts.
+    pub user_token_in: UncheckedAccount<'info>,
+    /// CHECK: token account that receives the output
     #[account(mut)]
-    pub user_token_out: AccountInfo<'info>,
-
-    /// CHECK: Pool token mints.
-    pub token_x_mint: AccountInfo<'info>,
-    /// CHECK: Pool token mints.
-    pub token_y_mint: AccountInfo<'info>,
-
-    /// CHECK: DLMM oracle.
+    pub user_token_out: UncheckedAccount<'info>,
+    /// CHECK: checked by DLMM
+    pub token_x_mint: UncheckedAccount<'info>,
+    /// CHECK: checked by DLMM
+    pub token_y_mint: UncheckedAccount<'info>,
+    /// CHECK: checked by DLMM
     #[account(mut)]
-    pub oracle: AccountInfo<'info>,
-
-    /// CHECK: Optional host fee account.
-    #[account(mut)]
-    pub host_fee_in: AccountInfo<'info>,
+    pub oracle: UncheckedAccount<'info>,
 
     pub user: Signer<'info>,
 
-    /// CHECK: SPL Token or Token-2022 program for token X.
-    pub token_x_program: AccountInfo<'info>,
-    /// CHECK: SPL Token or Token-2022 program for token Y.
-    pub token_y_program: AccountInfo<'info>,
-
-    /// CHECK: Memo program.
-    pub memo_program: AccountInfo<'info>,
-
-    /// CHECK: Event CPI program account generated by Anchor.
-    pub event_program: AccountInfo<'info>,
-    /// CHECK: Event authority PDA generated by Anchor.
-    pub event_authority: AccountInfo<'info>,
+    /// CHECK: SPL Token or Token 2022, the owner of the X mint
+    pub token_x_program: UncheckedAccount<'info>,
+    /// CHECK: SPL Token or Token 2022, the owner of the Y mint
+    pub token_y_program: UncheckedAccount<'info>,
+    /// CHECK: checked by DLMM
+    pub memo_program: UncheckedAccount<'info>,
+    /// CHECK: checked by DLMM
+    pub event_authority: UncheckedAccount<'info>,
 }
 ```
 
-Then call the generated CPI and forward remaining accounts:
+Add your own checks around the call. For example, store the pool address your program accepts and compare `lb_pair` with it.
+
+### Sign With a PDA
+
+When a PDA of your program owns the tokens, pass it as `user` and use `CpiContext::new_with_signer` with its seeds. The same key must own the input token account. In your accounts struct, `user` is then an `UncheckedAccount`, not a `Signer`.
+
+## Optional Accounts
+
+`declare_program!` turns optional accounts into `Option<AccountInfo>`, so pass `None` when you do not need one. If you build the account metas yourself, pass the DLMM program ID in its place.
+
+| Account | Pass it when |
+| --- | --- |
+| `bin_array_bitmap_extension` | The swap or position can reach bin arrays outside indexes -512 to 511. |
+| `host_fee_in` | Your integration collects a host fee on the swap. Use a token account of the token the fee is taken in: the input token, or token Y on a pool that collects fees only in token Y. |
+
+## Event CPI Accounts
+
+DLMM emits its [events](/developer-guides/dlmm/program/events) by calling itself, so these two accounts end the account list:
+
+| Account | Value |
+| --- | --- |
+| `event_authority` | PDA of the seed `__event_authority` under the DLMM program |
+| `program` | The DLMM program |
+
+If they are missing or out of place, the call fails before DLMM runs your instruction.
+
+## Remaining Accounts
+
+DLMM reads the remaining accounts in two steps: first the transfer hook accounts, as described by `RemainingAccountsInfo.slices`, then everything left as accounts of the instruction, usually bin arrays.
+
+If neither mint has a transfer hook, pass an empty list and put the bin arrays first:
 
 ```rust
 let remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-
-let cpi_ctx = CpiContext::new(
-    ctx.accounts.dlmm_program.to_account_info(),
-    dlmm::cpi::accounts::Swap2 {
-        lb_pair: ctx.accounts.lb_pair.to_account_info(),
-        bin_array_bitmap_extension: Some(
-            ctx.accounts.bin_array_bitmap_extension.to_account_info(),
-        ),
-        reserve_x: ctx.accounts.reserve_x.to_account_info(),
-        reserve_y: ctx.accounts.reserve_y.to_account_info(),
-        user_token_in: ctx.accounts.user_token_in.to_account_info(),
-        user_token_out: ctx.accounts.user_token_out.to_account_info(),
-        token_x_mint: ctx.accounts.token_x_mint.to_account_info(),
-        token_y_mint: ctx.accounts.token_y_mint.to_account_info(),
-        oracle: ctx.accounts.oracle.to_account_info(),
-        host_fee_in: None,
-        user: ctx.accounts.user.to_account_info(),
-        token_x_program: ctx.accounts.token_x_program.to_account_info(),
-        token_y_program: ctx.accounts.token_y_program.to_account_info(),
-        memo_program: ctx.accounts.memo_program.to_account_info(),
-        program: ctx.accounts.event_program.to_account_info(),
-        event_authority: ctx.accounts.event_authority.to_account_info(),
-    },
-)
-.with_remaining_accounts(ctx.remaining_accounts.to_vec());
-
-dlmm::cpi::swap2(cpi_ctx, amount_in, min_amount_out, remaining_accounts_info)?;
 ```
 
-If your program signs for the DLMM `user` account with a PDA, use
-`CpiContext::new_with_signer` and pass your signer seeds. The token account owner
-must still match the authority DLMM expects for the transfer.
+### Transfer Hook Accounts
 
-## Token-2022 Transfer Hooks
-
-For Token-2022 mints with transfer hooks, include the extra account metas in
-`ctx.remaining_accounts` and describe them with `RemainingAccountsInfo.slices`.
-
-Example ordering for `swap2` with token X and token Y transfer hooks:
+A Token 2022 mint with a transfer hook needs the extra accounts of its hook program. Add one slice per mint, in the same order as the accounts:
 
 ```rust
 let remaining_accounts_info = RemainingAccountsInfo {
@@ -256,84 +205,108 @@ let remaining_accounts_info = RemainingAccountsInfo {
 };
 ```
 
-Then pass remaining accounts in this exact order:
+For this example, `remaining_accounts` holds:
 
-1. Token X transfer-hook accounts.
-2. Token Y transfer-hook accounts.
-3. Bin array accounts for the swap route.
+1. The hook accounts of token X.
+2. The hook accounts of token Y.
+3. The bin arrays of the swap route.
 
-For host/referral fee transfers, include `TransferHookReferral` when the host fee
-mint requires hook accounts.
-
-## Optional Accounts
-
-Some generated clients represent optional accounts as `Option<AccountInfo>`.
-Others use an explicit placeholder account when constructing raw account metas.
-
-| Optional account | Required when |
+| Slice type | Used by |
 | --- | --- |
-| `bin_array_bitmap_extension` | The route may touch bin array indexes outside the default bitmap range. |
-| `host_fee_in` | A swap includes host/referral fee collection. |
+| `TransferHookX`, `TransferHookY` | Transfers of token X and token Y in swaps, deposits, withdrawals and fee claims |
+| `TransferHookReward` | The reward transfer of `claim_reward2` |
+| `TransferHookMultiReward(index)` | The reward transfers of `rebalance_liquidity` |
+| `TransferHookReferral` | The host fee transfer of a swap, when the fee mint has a hook |
 
-When using generated Anchor CPI bindings, follow the generated optional-account
-type. When using raw `Instruction` construction, compare against the TypeScript
-SDK or `commons` generated client output for the exact placeholder behavior.
+## Plan the Accounts Off-Chain
 
-## Off-Chain Account Planning
+Your client has to find the bin arrays and hook accounts before it calls your program. Use the TypeScript SDK or the [`commons` crate](/developer-guides/dlmm/rust-integration/library).
 
-Use the Typescript SDK or `commons` crate to plan accounts before calling your CPI program.
+This script builds a swap with the SDK and prints the accounts of the DLMM instruction. It sends nothing, and `user` needs no funds.
 
 ```typescript
-const swapYtoX = true
-const binArrays = await pool.getBinArrayForSwap(swapYtoX, 4)
-const quote = pool.swapQuote(inAmount, swapYtoX, slippageBps, binArrays, false)
+import DLMM from "@meteora-ag/dlmm";
+import {
+  address,
+  createSolanaRpc,
+  generateKeyPairSigner,
+  isSignerRole,
+  isWritableRole,
+} from "@solana/kit";
 
-const tx = await pool.swap({
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+const pool = await DLMM.create(
+  rpc,
+  address("ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq"),
+);
+const user = await generateKeyPairSigner();
+const inToken = pool.tokenY.publicKey;
+const outToken = pool.tokenX.publicKey;
+const inAmount = 1_000_000n;
+const slippageBps = 50;
+
+const swapYtoX = false; // the SDK flag is true for token X to token Y
+const binArrays = await pool.getBinArrayForSwap(swapYtoX, 4);
+const quote = pool.swapQuote(inAmount, swapYtoX, slippageBps, binArrays, false);
+
+const { instructions } = await pool.swap({
   inToken,
   outToken,
   inAmount: quote.consumedInAmount,
   minOutAmount: quote.minOutAmount,
   lbPair: pool.pubkey,
-  user: user.publicKey,
+  user,
   binArraysPubkey: quote.binArraysPubkey,
-})
+});
 
-const dlmmIx = tx.instructions.find((ix) =>
-  ix.programId.equals(new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo")),
-)
+const dlmmIx = instructions.find(
+  (ix) => ix.programAddress === address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
+);
 
-console.log(dlmmIx?.keys.map((key) => ({
-  pubkey: key.pubkey.toBase58(),
-  isSigner: key.isSigner,
-  isWritable: key.isWritable,
-})))
+console.log(
+  dlmmIx?.accounts?.map((account) => ({
+    pubkey: account.address,
+    isSigner: isSignerRole(account.role),
+    isWritable: isWritableRole(account.role),
+  })),
+);
 ```
 
-Mirror this account order in the accounts your program forwards to DLMM.
+Forward the accounts to DLMM in this order.
 
 ## Common CPI Failures
 
 | Error | Likely cause |
 | --- | --- |
-| `InvalidRemainingAccountSlice` | A `RemainingAccountsInfo` slice type is not valid for that instruction. |
-| `InsufficientRemainingAccounts` | Slice lengths require more accounts than were forwarded. |
-| `DuplicatedRemainingAccountTypes` | The same transfer-hook slice type was listed twice. |
-| `MissingRemainingAccountForTransferHook` | A Token-2022 transfer hook exists but the hook accounts were not provided. |
-| `NoTransferHookProgram` | Transfer-hook accounts were supplied for a mint without a transfer hook. |
-| `InvalidBinArray` / `NonContinuousBinArrays` | Bin arrays are missing, out of order, or not the arrays expected for the target bin range. |
-| `BitmapExtensionAccountIsNotProvided` | A route needs the bitmap extension account but the optional account was omitted. |
-| `ExceededAmountSlippageTolerance` | The quoted amount is stale or slippage bounds are too tight. |
-| `PoolDisabled` | The pool status or activation state does not allow the action. |
+| `InvalidRemainingAccountSlice` | A slice type is not one the instruction takes. |
+| `InsufficientRemainingAccounts` | The slice lengths ask for more accounts than you forwarded. |
+| `DuplicatedRemainingAccountTypes` | A slice type is listed twice. |
+| `MissingRemainingAccountForTransferHook` | A mint has a transfer hook and its accounts are missing. |
+| `NoTransferHookProgram` | You passed hook accounts for a mint without a hook. |
+| `InvalidBinArray`, `NonContinuousBinArrays` | Bin arrays are missing, out of order or do not cover the bins you use. |
+| `BitmapExtensionAccountIsNotProvided` | The route needs the bitmap extension and it was left out. |
+| `ExceededAmountSlippageTolerance` | The quote is stale or the limit is too tight. |
+| `PoolDisabled` | The pool is disabled or not yet active. |
 
-## Best Practices
+For every code, see [Errors](/developer-guides/dlmm/program/errors).
 
-| Check | Detail |
+## Before You Ship
+
+| Check | Why |
 | --- | --- |
-| Quote before CPI | Quote off-chain with the TypeScript SDK or `commons`, then pass explicit bounds into your program. |
-| Forward generated order | Use generated bindings or compare against an SDK instruction. Main account order is not negotiable. |
-| Put transfer hooks before bin arrays | `parse_remaining_accounts` consumes hook slices first, then handlers consume leftover bin arrays. |
-| Include event CPI accounts | v2 handlers with `#[event_cpi]` expect generated event accounts. |
-| Handle Token-2022 per mint | Token X and token Y can use different token programs and different hook requirements. |
-| Budget compute | Swaps across many bin arrays, wide positions, claims across many bins, and Token-2022 hooks can be compute-heavy. |
-| Avoid stale state | Re-fetch pool, bitmap extension, bin arrays, mints, and clock before quoting. |
-| Test with real pools | Simulate on devnet and compare logs against a direct SDK-built transaction. |
+| Quote off-chain and pass explicit limits | Your program should receive a minimum output or a maximum input, not compute one from the price at execution. |
+| Read fresh state before each quote | The pool, bitmap extension, bin arrays, mints and clock all change the result. |
+| Handle each mint on its own | Token X and token Y can use different token programs and different hooks. |
+| Set the compute unit limit | Swaps across many bin arrays, wide positions, claims over many bins and transfer hooks use more compute. |
+| Simulate on devnet | Compare the account list and logs of your call with the same instruction built by the SDK. |
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Program Instructions" icon="list" iconType="solid" href="/developer-guides/dlmm/program/instructions">
+    Arguments, accounts and failure rules of every instruction you call.
+  </Card>
+  <Card title="Rust Library" icon="terminal" iconType="solid" href="/developer-guides/dlmm/rust-integration/library">
+    Quote swaps and derive addresses off-chain before you call your program.
+  </Card>
+</CardGroup>

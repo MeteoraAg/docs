@@ -1,0 +1,107 @@
+---
+title: "Dynamic Limit Order API"
+sidebarTitle: "Overview"
+description: "Place DLMM limit orders from a token pair and a price. The API picks the pool, fits your prices to its bins and returns transactions to sign."
+llmsDescription: "Overview of the Dynamic Limit Order REST API at https://dynamic-limit-order.datapi.meteora.ag. Explains the quote, order and cancel endpoints for DLMM limit orders: sending a token pair, side, raw deposit amount and prices, how the API selects a pool and fits prices to bins, when it creates a pool or syncs the active bin first, signing with both the owner wallet and a new limit order keypair, sending the returned legacy transactions in order as one Jito bundle, cancelling by order address, and why no private key is ever sent."
+---
+
+Send a token pair, an amount and a price. The Dynamic Limit Order API finds the right DLMM pool, fits your price to its bins and returns transactions that are ready to sign. You never look up a pool, a bin step or a bin array.
+
+| | |
+| --- | --- |
+| Base URL | `https://dynamic-limit-order.datapi.meteora.ag` |
+| OpenAPI spec | [`/api-docs/openapi.json`](https://dynamic-limit-order.datapi.meteora.ag/api-docs/openapi.json) |
+| Authentication | None |
+
+## How It Works
+
+<Steps>
+  <Step title="Quote">
+    `POST /dynamic_limit_order/quote` returns the pool, the bins your prices land in and the exact price of each bin. Nothing is built or sent.
+  </Step>
+  <Step title="Build">
+    `POST /dynamic_limit_order/order` takes the same fields plus `owner` and `limitOrder`, the public key of a new keypair you generate. It plans the order again, simulates it and returns unsigned transactions.
+  </Step>
+  <Step title="Sign and Send">
+    Sign with the owner wallet and the limit order keypair, then send the transactions in order.
+  </Step>
+</Steps>
+
+<Warning>
+  Keys stay with you. The API needs public keys only, so never put a private key or seed phrase in a request.
+</Warning>
+
+## First Request
+
+Quote a bid that spends 100 USDC to buy SOL at 50 USDC:
+
+```bash
+curl -X POST "https://dynamic-limit-order.datapi.meteora.ag/dynamic_limit_order/quote" \
+  -H "content-type: application/json" \
+  -d '{
+    "tokenX": "So11111111111111111111111111111111111111112",
+    "tokenY": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "amount": "100000000",
+    "isAskSide": false,
+    "prices": ["50"]
+  }'
+```
+
+```json
+{
+  "poolAddress": "3M9nHQhxRMrK66hxRVTGLEmrvEK6Pimds6C3f3WaaLyt",
+  "binStep": 2,
+  "activeId": -14077,
+  "placeIsAskSide": false,
+  "syncToBin": null,
+  "createPoolIfMissing": false,
+  "createPool": null,
+  "bins": [{ "binId": -14981, "fittedPrice": "49.99159338732304", "amount": "100000000" }],
+  "warnings": []
+}
+```
+
+The nearest bin sits at 49.9916, so that is the price the order fills at. Show `fittedPrice` to your user, not the price they typed. This response leaves out the mint fields and shortens `fittedPrice`.
+
+## Endpoints
+
+{/* endpoints:start */}
+
+### Orders
+
+| Endpoint | What It Returns |
+| --- | --- |
+| [`POST /dynamic_limit_order/order`](/api-reference/dynamic-limit-order/orders/build-order) | Returns simulated, unsigned transactions that place the order |
+| [`POST /dynamic_limit_order/order/cancel`](/api-reference/dynamic-limit-order/orders/cancel-order) | Returns unsigned transactions that cancel an order and reclaim its rent |
+| [`POST /dynamic_limit_order/quote`](/api-reference/dynamic-limit-order/orders/quote) | Fits your prices to a pool's bins and splits the deposit between them |
+
+{/* endpoints:end */}
+
+## Request Fields
+
+| Field | Meaning |
+| --- | --- |
+| `tokenX` | Base token mint |
+| `tokenY` | Quote token mint |
+| `amount` | Deposit in raw token units. A bid deposits token Y and an ask deposits token X. |
+| `isAskSide` | `true` sells the base token above the market. `false` buys it below. |
+| `prices` | Token Y per token X, one price for each bin you want |
+
+## What the Quote Can Tell You
+
+| Field | Act on it |
+| --- | --- |
+| `createPoolIfMissing` | `true` means the order creates a pool first, with the settings in `createPool`. |
+| `syncToBin` | Not `null` means the pool's price has drifted from the market. The order moves the pool to this bin before it is placed. |
+| `placeIsAskSide` | The side in the pool's own token order. It is flipped when the pool stores the pair the other way around. |
+| `warnings` | Notes to show the user, such as two prices that landed in the same bin. |
+
+## Sending the Transactions
+
+`transactions` is a list of base64-encoded legacy transactions that share one recent blockhash, so they form a single Jito bundle. An order usually needs a setup transaction first, for token accounts, wrapped SOL and bin arrays. Send every transaction in the order you received it.
+
+## Cancel an Order
+
+`POST /dynamic_limit_order/order/cancel` takes the `owner` and the `limitOrder` address. It returns transactions that cancel every bin of the order, and it reclaims the rent when the order ends up empty.
+
+To list a wallet's open orders, use the [DLMM API](/api-reference/dlmm/overview). To learn how orders fill and share fees, read [DLMM Limit Order](/core-products/dlmm/limit-order).

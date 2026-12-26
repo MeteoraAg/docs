@@ -1,124 +1,1090 @@
 ---
-title: "DAMM v2 Instructions"
+title: "DAMM v2 Program Instructions"
 sidebarTitle: "Instructions"
-description: "Explore DAMM v2 cp-amm instructions for pool creation, positions, liquidity, locks, swaps, fees, rewards, operators, and admins."
-llmsDescription: "Explains the DAMM v2 program instruction surface for the public Meteora cp-amm program. Covers pool creation, CreatePoolWithoutMintValidation, token-badge remaining accounts including the access-registry token badge, config permission on create_config and create_dynamic_config, position creation, NFT delegate permissions, add and remove liquidity, lock and vesting flows, swap and swap2 modes, fee claiming, claim_protocol_fee2 dead-liquidity settlement, reward setup and claiming, operator and admin operations, TypeScript SDK method mappings, account planning, token vault and mint constraints, swaps without the instructions sysvar from release 0.2.6, and Token 2022 handling."
+description: "Find the instruction for a task, then see its arguments, accounts, who can sign it and what makes it fail."
+llmsDescription: "Reference for the DAMM v2 cp-amm instructions. Task-grouped tables mapping each instruction to its @meteora-ag/cp-amm-sdk method, position delegate permissions, token badge remaining accounts including the access-registry badge, and for every integrator instruction (pool creation, positions, liquidity, locks and vesting, swap2 and swap, fee and reward claims, splits, reward setup) its arguments, accounts, remaining accounts, checks, effects and errors, plus one table of operator and admin instructions."
 ---
 
-The `cp-amm` IDL exposes many instructions. Integrators can choose to either use the TypeScript SDK for transaction construction or build through CPI.
+Every action on a DAMM v2 pool is one of these instructions. Find yours by task, then read its accounts and rules. With the [TypeScript SDK](/developer-guides/damm-v2/typescript-sdk/getting-started) you rarely build one by hand. From a Solana program, see [Rust CPI](/developer-guides/damm-v2/rust-integration/cpi).
 
 ## Pool Creation
 
 | Instruction | TypeScript SDK | Use |
 | --- | --- | --- |
-| `initialize_pool` | `createPool` | Create a permissionless pool from a static config. Honors `CreatePoolWithoutMintValidation` on private configs. Rejects `RateLimiter` configs. |
-| `initialize_pool_with_dynamic_config` | `createCustomPoolWithDynamicConfig` | Create a pool from a dynamic config where the creator supplies pool-specific parameters. Honors `CreatePoolWithoutMintValidation` on private configs. Rejects `RateLimiter`. |
-| `initialize_customizable_pool` | `createCustomPool` | Create a customizable launch pool without a config PDA. Always validates mints (`skip=false`). Rejects `RateLimiter`. |
-
-Pool creation initializes the pool, vaults, first position, and Token-2022 position NFT. Pool PDAs sort mints in the seed list, but transaction builders should use the canonical `token_a_mint` and `token_b_mint` fields from pool state after creation.
-
-<Note>
-When mint validation is not skipped, pass token badge remaining accounts at index `0` (token A) and index `1` (token B) for mints that are not permissionless-supported. From release 0.2.6, each badge can be the access-registry `TokenBadge` (PDA `["token_badge", token_mint]` under `regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr`). The legacy cp-amm badge is still accepted during the transition. `initialize_pool` and `initialize_pool_with_dynamic_config` skip those checks when the private config has `CreatePoolWithoutMintValidation`. `initialize_customizable_pool` always validates mints. Token 2022 wrapped SOL is still rejected.
-
-For `initialize_reward`, the reward mint's token badge is remaining account `0`, and remaining account `1` is the signer's operator account when the signer is not the pool creator editing reward index `0`. From release 0.2.6, the badge can also be the access-registry `TokenBadge`. When the reward mint needs no badge, pass any account at index `0`. The SDK passes the cp-amm program ID.
-</Note>
+| [`initialize_customizable_pool`](#initialize_customizable_pool) | `createCustomPool` | Your own settings, no config |
+| [`initialize_pool`](#initialize_pool) | `createPool` | Settings from a static config |
+| [`initialize_pool_with_dynamic_config`](#initialize_pool_with_dynamic_config) | `createCustomPoolWithDynamicConfig` | Your own settings, gated by a config authority |
 
 ## Positions
 
 | Instruction | TypeScript SDK | Use |
 | --- | --- | --- |
-| `create_position` | `createPosition` | Mint a Token-2022 position NFT and initialize an empty position. |
-| `close_position` | `closePosition` | Close an empty position account and position NFT. |
-| `split_position` | `splitPosition` | Split liquidity, fees, rewards, and inner vesting by independent percentage fields. |
-| `split_position2` | `splitPosition2` | Split all supported position state by one numerator over `SPLIT_POSITION_DENOMINATOR`. Owner only. |
-| `update_delegate_permission` | `updateDelegatePermission` | NFT holder sets `Position.delegate_permission`. The SDK also SPL-approves the delegate with amount `0`. |
+| [`create_position`](#create_position) | `createPosition` | Open an empty position |
+| [`close_position`](#close_position) | `closePosition` | Close an empty position and get the rent back |
+| [`split_position2`](#split_position2) | `splitPosition2` | Move one share of everything to another position |
+| [`split_position`](#split_position) | `splitPosition` | Move a different percentage of each part |
+| [`update_delegate_permission`](#update_delegate_permission) | `updateDelegatePermission` | Let another wallet act on a position |
 
-The position NFT token account must hold exactly one NFT and match `position.nft_mint`. The NFT holder can sign every position instruction. A Token-2022 delegate can sign the instructions below when the matching bit in `delegate_permission` is set. `Approve` must use amount `0`. A non-zero `delegated_amount` returns `DelegatedAmountNonZero` (`6070`).
-
-| Bit | `PositionDelegatePermission` | Instructions |
-| --- | --- | --- |
-| `0` | `AddLiquidity` | `add_liquidity` |
-| `1` | `RemoveLiquidity` | `remove_liquidity`, `remove_all_liquidity`. Any token destination. |
-| `2` | `RemoveLiquidityToOwner` | Same remove instructions, only to the NFT holder's token accounts. |
-| `3` | `ClaimPositionFee` | `claim_position_fee`. Any token destination. |
-| `4` | `ClaimPositionFeeToOwner` | `claim_position_fee`, only to the NFT holder's token accounts. |
-| `5` | `ClaimReward` | `claim_reward`. Any token destination. |
-| `6` | `ClaimRewardToOwner` | `claim_reward`, only to the NFT holder's token account. |
-| `7` | `LockPosition` | `lock_position`, `lock_inner_position`, `permanent_lock_position`. |
-
-If an unrestricted bit and its `ToOwner` bit are both set, the unrestricted bit applies. Bits above these eight return `InvalidPermission` (`6054`). `permission = 0` clears the bitmask and leaves the SPL delegate in place. `claim_reward` with `skip_reward = 1` on a frozen reward vault requires `ClaimReward`. `ClaimRewardToOwner` is not enough, because that path clears the pending reward without paying it.
-
-`close_position`, `split_position`, and `split_position2` reject a delegate. On the delegated instructions the signer account is named `signer`. The TypeScript SDK parameter is still `owner`. Pass `positionNftAccount` as the token account that currently holds the NFT.
-
-## Liquidity And Locks
+## Liquidity and Locks
 
 | Instruction | TypeScript SDK | Use |
 | --- | --- | --- |
-| `add_liquidity` | `addLiquidity`, `createPositionAndAddLiquidity` | Add liquidity to an existing or newly created position. |
-| `remove_liquidity` | `removeLiquidity` | Withdraw a selected amount of unlocked liquidity. |
-| `remove_all_liquidity` | `removeAllLiquidity`, `removeAllLiquidityAndClosePosition`, `mergePosition` | Withdraw all currently unlocked liquidity. |
-| `lock_position` | `lockPosition` | Lock liquidity with an external vesting account. |
-| `lock_inner_position` | `lockPosition({ innerPosition: true })` | Lock liquidity using embedded `Position.inner_vesting`. |
-| `refresh_vesting` | `refreshVesting` | Release available vested liquidity into unlocked liquidity. From release 0.2.6, `owner` must be writable, because the instruction transfers rent to `owner` when it closes a fully released vesting account. |
-| `permanent_lock_position` | `permanentLockPosition` | Move unlocked liquidity into permanent lock. |
-
-Add and remove liquidity update pool rewards, position rewards, fees, reserves, and liquidity before transferring tokens.
+| [`add_liquidity`](#add_liquidity) | `addLiquidity`, `createPositionAndAddLiquidity` | Deposit |
+| [`remove_liquidity`](#remove_liquidity) | `removeLiquidity` | Withdraw part |
+| [`remove_all_liquidity`](#remove_all_liquidity) | `removeAllLiquidity`, `removeAllLiquidityAndClosePosition`, `mergePosition` | Withdraw all that is unlocked |
+| [`lock_position`](#lock_position) | `lockPosition` | Vest liquidity through a `Vesting` account |
+| [`lock_inner_position`](#lock_inner_position) | `lockPosition` with `innerPosition: true` | Vest liquidity inside the position |
+| [`refresh_vesting`](#refresh_vesting) | `refreshVesting` | Unlock what has vested |
+| [`permanent_lock_position`](#permanent_lock_position) | `permanentLockPosition` | Lock forever |
 
 ## Swaps
 
 | Instruction | TypeScript SDK | Use |
 | --- | --- | --- |
-| `swap` | `swap` | Legacy exact-in swap path. |
-| `swap2` | `swap2` | Current exact-in, partial-fill, and exact-out swap path. |
+| [`swap2`](#swap2) | `swap2` | Exact input, partial fill or exact output |
+| [`swap`](#swap) | `swap` | Exact input only |
 
-## Swap Modes
-
-`swap2` accepts `SwapMode`:
-
-| Mode | Parameter meaning |
-| --- | --- |
-| `ExactIn` | `amount_0` is input amount; `amount_1` is minimum output |
-| `PartialFill` | `amount_0` is input amount; `amount_1` is minimum output; execution may stop at pool bounds |
-| `ExactOut` | `amount_0` is desired output; `amount_1` is maximum input |
-
-From release 0.2.6, `swap` and `swap2` no longer need the instructions sysvar account for rate-limiter pools, and several swaps to the same pool fit in one transaction. Swaps on existing rate-limiter pools charge `cliff_fee_numerator` as a flat base fee.
-
-New integrations should prefer `swap2` and SDK `getQuote2` because they share exact-in, partial-fill, and exact-out semantics.
-
-## Fees And Rewards
+## Fees and Rewards
 
 | Instruction | TypeScript SDK | Use |
 | --- | --- | --- |
-| `claim_position_fee` | `claimPositionFee`, `claimPositionFee2` | Claim pending LP fees from a position. |
-| `initialize_reward` | `initializeReward`, `initializeAndFundReward` | Initialize one of the two reward slots. |
-| `fund_reward` | `fundReward`, `initializeAndFundReward` | Fund reward emissions. |
-| `claim_reward` | `claimReward` | Claim pending liquidity mining rewards. |
-| `withdraw_ineligible_reward` | `withdrawIneligibleReward` | Withdraw undistributable rewards after campaign constraints allow it. |
-| `withdraw_dead_liquidity_reward` | `withdrawDeadLiquidityReward` | Funder withdraws the `DEAD_LIQUIDITY` reward share on a compounding pool. |
-| `update_reward_duration` | `updateRewardDuration` | Update reward campaign duration. |
-| `update_reward_funder` | `updateRewardFunder` | Update the funder authority for a reward slot. |
+| [`claim_position_fee`](#claim_position_fee) | `claimPositionFee2`, `claimPositionFee` | Claim LP fees |
+| [`claim_reward`](#claim_reward) | `claimReward` | Claim a farming reward |
+| [`initialize_reward`](#initialize_reward) | `initializeReward`, `initializeAndFundReward` | Open a reward slot |
+| [`fund_reward`](#fund_reward) | `fundReward`, `initializeAndFundReward` | Start a campaign |
+| [`update_reward_duration`](#update_reward_duration) | `updateRewardDuration` | Change the campaign length |
+| [`update_reward_funder`](#update_reward_funder) | `updateRewardFunder` | Change the funder |
+| [`withdraw_ineligible_reward`](#withdraw_ineligible_reward) | `withdrawIneligibleReward` | Take back unearned rewards |
+| [`withdraw_dead_liquidity_reward`](#withdraw_dead_liquidity_reward) | `withdrawDeadLiquidityReward` | Take the ownerless share on a compounding pool |
 
-Reward index `0` and `1` are the only supported reward slots.
+## Delegate Permissions
 
-`reward_per_token_stored`, `fee_a_per_liquidity`, and `fee_b_per_liquidity` wrap when a growth step does not fit. A pending reward or fee above `u64::MAX` is clamped. `add_liquidity`, `remove_liquidity`, `remove_all_liquidity`, `claim_reward`, `split_position`, `split_position2`, `fund_reward`, `withdraw_ineligible_reward`, `withdraw_dead_liquidity_reward`, and `swap` stay available after that wrap. `withdraw_dead_liquidity_reward` and `claim_protocol_fee2` wrap the dead-liquidity checkpoint quotient to a `u64`.
+A position belongs to whoever holds its NFT. The holder can sign every position instruction. To let another wallet act, approve it as the SPL delegate of the NFT token account with amount `0`, then set the bits it needs with `update_delegate_permission`.
 
-## Config And Operator Instructions
+| Bit | `PositionDelegatePermission` | Instructions |
+| --- | --- | --- |
+| `0` | `AddLiquidity` | `add_liquidity` |
+| `1` | `RemoveLiquidity` | `remove_liquidity`, `remove_all_liquidity`, to any destination |
+| `2` | `RemoveLiquidityToOwner` | The same, only to the holder's associated token accounts |
+| `3` | `ClaimPositionFee` | `claim_position_fee`, to any destination |
+| `4` | `ClaimPositionFeeToOwner` | The same, only to the holder's associated token accounts |
+| `5` | `ClaimReward` | `claim_reward`, to any destination |
+| `6` | `ClaimRewardToOwner` | `claim_reward`, only to the holder's associated token account |
+| `7` | `LockPosition` | `lock_position`, `lock_inner_position`, `permanent_lock_position` |
 
-| Instruction | Use |
+When a bit and its `ToOwner` bit are both set, the wider one applies. `permission = 0` clears the bits and leaves the SPL approval in place. A delegate approved with an amount above `0` gets `DelegatedAmountNonZero`.
+
+`close_position`, `split_position`, `split_position2` and `update_delegate_permission` accept the holder only. In the IDL the account that signs a delegable instruction is `signer`. The SDK parameter is `owner`, and `positionNftAccount` is the account that holds the NFT now.
+
+## Token Badges
+
+Pool creation and reward setup accept SPL Token mints and Token 2022 mints whose extensions are limited to transfer fee, metadata pointer, token metadata and a transfer hook with no program and no authority. Any other Token 2022 mint needs a token badge. Token 2022 wrapped SOL is never accepted. See [Token 2022 support](/core-products/damm-v2/token-2022-support).
+
+Pass the access-registry `TokenBadge`, the PDA `["token_badge", token_mint]` under `regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr`, as a remaining account. Legacy `cp-amm` badges are still accepted during the transition. `initialize_customizable_pool` and `initialize_reward` always check the mint. The two config-based instructions skip the check when the config has `CreatePoolWithoutMintValidation`.
+
+DAMM v2 does not forward transfer hook accounts on transfers.
+
+## Instruction Reference
+
+Accounts are listed in order. `event_authority` and `program` close every instruction that emits an event through event CPI. A "Yes" under Signer for a new keypair means that keypair signs the transaction.
+
+### initialize_customizable_pool
+
+Creates a pool with your own fees, price range and activation, without a config. Anyone can call it. Each pair of mints has one customizable pool. SDK: `createCustomPool`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `pool_fees` | `PoolFeeParameters` | Base fee, dynamic fee and compounding share. See [`PoolFeeParameters`](/developer-guides/damm-v2/program/events#poolfeeparameters). |
+| `sqrt_min_price`, `sqrt_max_price` | `u128` | Price range, Q64.64. Ignored in compounding mode, which uses the full range. |
+| `has_alpha_vault` | `bool` | Whitelist the Alpha Vault derived from `payer` and the pool. |
+| `liquidity` | `u128` | Initial liquidity. It sets how much of each token is deposited. |
+| `sqrt_price` | `u128` | Initial price as `sqrt(token_b / token_a)`, Q64.64. |
+| `activation_type` | `u8` | `0` slot, `1` timestamp. |
+| `collect_fee_mode` | `u8` | `0` `BothToken`, `1` `OnlyB`, `2` `Compounding`. |
+| `activation_point` | `Option<u64>` | Slot or timestamp at which swaps open. `None` opens the pool immediately. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `creator` | No | No | Receives the first position NFT and is recorded as `Pool.creator`. |
+| `position_nft_mint` | Yes | Yes | New keypair, the mint of the position NFT. |
+| `position_nft_account` | Yes | No | Token account for the NFT, owned by `creator`. |
+| `payer` | Yes | Yes | Pays rent and deposits both tokens. |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | New pool PDA. |
+| `position` | Yes | No | New position PDA. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `token_a_vault` | Yes | No | New vault PDA for token A. |
+| `token_b_vault` | Yes | No | New vault PDA for token B. |
+| `payer_token_a` | Yes | No | Source of token A. |
+| `payer_token_b` | Yes | No | Source of token B. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `token_2022_program` | No | No | Token 2022, used for the position NFT. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Remaining Accounts
+
+| Index | Account |
 | --- | --- |
-| `create_config` | Operator creates a static config. `permission` is the trailing `u128` on `StaticConfigParameters`. Non-zero permission is allowed only on private configs (non-default `pool_creator_authority`). Rejects `RateLimiter`. |
-| `create_dynamic_config` | Operator creates a dynamic config. `permission` is the trailing `u128` on `DynamicConfigParameters`. Same private-config permission rule. |
-| `create_token_badge` | Operator creates a token badge PDA for a mint that is not permissionless-supported. Deprecated from release 0.2.6, where it fails with `DeprecatedEndpoint`. Token badges are then created in the access-registry program. |
-| `close_token_badge` | Operator closes a legacy cp-amm token badge and returns rent. Existing pools that already use the mint keep working. |
-| `zero_pool_rate_limiter` | Operator with the `FixPool` permission sets `reference_amount`, `max_limiter_duration`, `max_fee_bps` and `fee_increment_bps` to zero on a pool with `BaseFeeMode::RateLimiter` and leaves `cliff_fee_numerator` unchanged. Fails with `InvalidBaseFeeMode` on other pools, and emits no event when the fields are already zero. Added in release 0.2.6. |
-| `claim_protocol_fee2` | Protocol fee authority claims one pool token per call. On a compounding pool it first settles the `DEAD_LIQUIDITY` share of claimable token B fees into `protocol_b_fee`. The compounded share stays in the reserve. `PoolMetrics.total_protocol_b_fee` is not increased by that settlement. Replaces the removed `claim_protocol_fee` and `zap_protocol_fee` instructions. |
+| `0` | Token badge of token A, when token A needs one |
+| `1` | Token badge of token B, when token B needs one |
 
-`permission` is set at config creation and is immutable. There is no instruction to update `Config.permission`. Public configs (default `pool_creator_authority`) must use `permission = 0`. The only defined bit today is `CreatePoolWithoutMintValidation` (`1 << 0`). `InvalidConfigPermission` (`6072`) is returned when a public config is given a non-zero permission, or when permission bits are outside the defined `ConfigPermission` range.
+The two are positional. To pass only the token B badge, put any account at index `0`.
 
-<Warning>
-Token-2022 wrapped SOL is rejected during mint validation even when `CreatePoolWithoutMintValidation` is set. Use the standard wrapped SOL mint.
-</Warning>
+#### Checks and Effects
 
-<Note>
-`claim_protocol_fee` and `zap_protocol_fee` are removed. Use `claim_protocol_fee2`.
-</Note>
+Creates the pool, both vaults, the first position and its NFT, then takes the initial tokens from `payer`. Emits `EvtCreatePosition` and `EvtInitializePool`.
+
+| Parameter | Rule |
+| --- | --- |
+| Price range | `MIN_SQRT_PRICE <= sqrt_min_price < sqrt_max_price <= MAX_SQRT_PRICE`, with `sqrt_price` inside it. Compounding only needs `sqrt_price` within the two constants |
+| `liquidity` | Above `0`. Above `DEAD_LIQUIDITY` (`100 << 64`) in compounding mode |
+| Base fee | A time or market cap scheduler, between 0.01% and 99% |
+| Dynamic fee | `bin_step` `1`, `bin_step_u128` `1844674407370955`, `filter_period < decay_period`, `reduction_factor <= 10_000`, the two volatility values below `2^24` |
+| `compounding_fee_bps` | `0` to `10_000` in compounding mode, else `0` |
+| `activation_point` without an Alpha Vault | `None`, or from now to 31 days ahead (2,678,400 seconds or 13,392,000 slots) |
+| `activation_point` with an Alpha Vault | Required, from 70 minutes (4,200 seconds or 21,000 slots) to 31 days ahead |
+
+A Token 2022 mint must be permissionlessly supported or have a badge. At least `1` of each token is taken from `payer`, even when the price sits at an end of the range.
+
+| Error | When |
+| --- | --- |
+| `InvalidPriceRange` | The price range or `sqrt_price` breaks the rules above |
+| `InvalidActivationPoint` | The activation point breaks the rules above |
+| `DeprecatedBaseFeeMode` | The base fee mode is `RateLimiter` |
+| `InvalidTokenBadge` | A mint needs a badge and none matches |
+| `InvalidMinimumLiquidity` | `liquidity` is too small |
+| `AmountIsZero` | The liquidity rounds to no token at all |
+
+### initialize_pool
+
+Creates a pool from a static config, which fixes fees, price range, fee mode and activation type. SDK: `createPool`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `liquidity` | `u128` | Initial liquidity. It sets how much of each token is deposited. |
+| `sqrt_price` | `u128` | Initial price as `sqrt(token_b / token_a)`, Q64.64. |
+| `activation_point` | `Option<u64>` | Slot or timestamp at which swaps open. `None` opens the pool immediately. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `creator` | No | No | Receives the first position NFT and is recorded as `Pool.creator`. |
+| `position_nft_mint` | Yes | Yes | New keypair, the mint of the position NFT. |
+| `position_nft_account` | Yes | No | Token account for the NFT, owned by `creator`. |
+| `payer` | Yes | Yes | Pays rent and deposits both tokens. |
+| `config` | No | No | Config the pool is created from. |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | New pool PDA. |
+| `position` | Yes | No | New position PDA. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `token_a_vault` | Yes | No | New vault PDA for token A. |
+| `token_b_vault` | Yes | No | New vault PDA for token B. |
+| `payer_token_a` | Yes | No | Source of token A. |
+| `payer_token_b` | Yes | No | Source of token B. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `token_2022_program` | No | No | Token 2022, used for the position NFT. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Remaining Accounts
+
+| Index | Account |
+| --- | --- |
+| `0` | Token badge of token A, when token A needs one |
+| `1` | Token badge of token B, when token B needs one |
+
+The two are positional. To pass only the token B badge, put any account at index `0`.
+
+#### Checks and Effects
+
+Creates the pool, both vaults, the first position and its NFT, then takes the initial tokens from `payer`. Emits `EvtCreatePosition` and `EvtInitializePool`.
+
+| Rule | Detail |
+| --- | --- |
+| Config type | Static, with a base fee mode other than `RateLimiter` |
+| Who can call | Anyone for a public config. On a private config `payer` must be `pool_creator_authority` |
+| Price and liquidity | `sqrt_price` inside the config's range (compounding: within the two price constants), `liquidity` above `0` |
+| Activation | Same rules as `initialize_customizable_pool`, with an Alpha Vault when the config has a `vault_config_key` |
+| Mints | With `CreatePoolWithoutMintValidation` on the config, no badge is needed. Token 2022 wrapped SOL is still rejected |
+
+| Error | When |
+| --- | --- |
+| `InvalidConfigType` | The config is dynamic |
+| `InvalidAuthorityToCreateThePool` | `payer` is not the config's authority |
+| `InvalidPriceRange` | `sqrt_price` is outside the range |
+| `InvalidActivationPoint` | The activation point is not allowed |
+| `DeprecatedBaseFeeMode` | The config uses `RateLimiter` |
+| `InvalidTokenBadge` | A mint needs a badge and none matches |
+
+### initialize_pool_with_dynamic_config
+
+Creates a pool from a dynamic config. The config's authority signs, and you choose every pool setting. SDK: `createCustomPoolWithDynamicConfig`.
+
+#### Arguments
+
+The same `InitializeCustomizablePoolParameters` as [`initialize_customizable_pool`](#initialize_customizable_pool).
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `creator` | No | No | Receives the first position NFT and is recorded as `Pool.creator`. |
+| `position_nft_mint` | Yes | Yes | New keypair, the mint of the position NFT. |
+| `position_nft_account` | Yes | No | Token account for the NFT, owned by `creator`. |
+| `payer` | Yes | Yes | Pays rent and deposits both tokens. |
+| `pool_creator_authority` | No | Yes | Must equal the config's `pool_creator_authority`. |
+| `config` | No | No | Config the pool is created from. |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | New pool PDA. |
+| `position` | Yes | No | New position PDA. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `token_a_vault` | Yes | No | New vault PDA for token A. |
+| `token_b_vault` | Yes | No | New vault PDA for token B. |
+| `payer_token_a` | Yes | No | Source of token A. |
+| `payer_token_b` | Yes | No | Source of token B. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `token_2022_program` | No | No | Token 2022, used for the position NFT. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Remaining Accounts
+
+| Index | Account |
+| --- | --- |
+| `0` | Token badge of token A, when token A needs one |
+| `1` | Token badge of token B, when token B needs one |
+
+The two are positional. To pass only the token B badge, put any account at index `0`.
+
+#### Checks and Effects
+
+Creates the same accounts and emits the same events as `initialize_customizable_pool`, with the same parameter rules. The pool PDA is derived from the config and its `pool_type` is `Customizable`.
+
+Unlike `initialize_customizable_pool`, a side that needs no token takes nothing from `payer`, and a config with `CreatePoolWithoutMintValidation` skips the mint and badge checks.
+
+| Error | When |
+| --- | --- |
+| `InvalidConfigType` | The config is static |
+| `ConstraintHasOne` | `pool_creator_authority` does not match the config |
+| `InvalidPriceRange`, `InvalidActivationPoint`, `DeprecatedBaseFeeMode`, `InvalidTokenBadge` | As for `initialize_customizable_pool` |
+
+### create_position
+
+Mints a Token 2022 position NFT and opens an empty position. SDK: `createPosition`, or `createPositionAndAddLiquidity` to deposit in the same transaction.
+
+#### Arguments
+
+None.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `owner` | No | No | Receives the NFT. Does not sign. |
+| `position_nft_mint` | Yes | Yes | New keypair, the mint of the NFT. |
+| `position_nft_account` | Yes | No | Token account for the NFT, owned by `owner`. |
+| `pool` | Yes | No | The pool. |
+| `position` | Yes | No | New position PDA. |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `payer` | Yes | Yes | Pays rent. |
+| `token_program` | No | No | Token 2022. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+The pool must be enabled. It can be before activation. Increments `metrics.total_position` and emits `EvtCreatePosition`.
+
+| Error | When |
+| --- | --- |
+| `PoolDisabled` | The pool is disabled |
+
+### add_liquidity
+
+Deposits both tokens in the pool's current ratio and credits the liquidity to a position. SDK: `addLiquidity`, with `getDepositQuote` for the amounts.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `liquidity_delta` | `u128` | Liquidity to add. |
+| `token_a_amount_threshold`, `token_b_amount_threshold` | `u64` | Most you will pay of each token, including transfer fees. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. |
+| `position` | Yes | No | The position. Must belong to `pool`. |
+| `token_a_account` | Yes | No | Source of token A. |
+| `token_b_account` | Yes | No | Source of token B. |
+| `token_a_vault` | Yes | No | Pool vault for token A. |
+| `token_b_vault` | Yes | No | Pool vault for token B. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+The pool must be enabled. Deposits are allowed before activation. The program settles fees and rewards on the position, rounds the token amounts up, takes them from `signer` and emits `EvtLiquidityChange`. A delegate needs `AddLiquidity`, and pays from accounts it can sign for.
+
+| Error | When |
+| --- | --- |
+| `InvalidParameters` | `liquidity_delta` is `0` |
+| `ExceededSlippage` | A token amount is above its threshold |
+| `AmountIsZero` | The liquidity rounds to no token |
+| `PoolDisabled` | The pool is disabled |
+| `InvalidAuthority`, `InvalidPermission` | The signer may not add to this position |
+
+### remove_liquidity
+
+Withdraws part of a position's unlocked liquidity. SDK: `removeLiquidity`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `liquidity_delta` | `u128` | Unlocked liquidity to withdraw. |
+| `token_a_amount_threshold`, `token_b_amount_threshold` | `u64` | Least you accept of each token, after transfer fees. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | The pool. |
+| `position` | Yes | No | The position. Must belong to `pool`. |
+| `token_a_account` | Yes | No | Destination of token A. |
+| `token_b_account` | Yes | No | Destination of token B. |
+| `token_a_vault` | Yes | No | Pool vault for token A. |
+| `token_b_vault` | Yes | No | Pool vault for token B. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+The pool must have reached `activation_point`. A disabled pool still allows removals. The program first releases any due inner vesting, settles fees and rewards, rounds the token amounts down and emits `EvtLiquidityChange`. External `Vesting` accounts are not released here: call `refresh_vesting` first.
+
+Fees are not paid out by a removal. Claim them with `claim_position_fee`. A delegate with only `RemoveLiquidityToOwner` must send to the holder's associated token accounts.
+
+| Error | When |
+| --- | --- |
+| `PoolDisabled` | The activation point has not been reached |
+| `InsufficientLiquidity` | The amount is `0` or above the unlocked liquidity |
+| `ExceededSlippage` | A token amount is below its threshold |
+| `AmountIsZero` | The liquidity rounds to no token |
+| `IncorrectATA` | A `ToOwner` delegate chose another destination |
+| `InvalidAuthority`, `InvalidPermission` | The signer may not remove from this position |
+
+### remove_all_liquidity
+
+Withdraws all unlocked liquidity of a position. SDK: `removeAllLiquidity`, `removeAllLiquidityAndClosePosition` and `mergePosition`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `token_a_amount_threshold`, `token_b_amount_threshold` | `u64` | Least you accept of each token, after transfer fees. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | The pool. |
+| `position` | Yes | No | The position. Must belong to `pool`. |
+| `token_a_account` | Yes | No | Destination of token A. |
+| `token_b_account` | Yes | No | Destination of token B. |
+| `token_a_vault` | Yes | No | Pool vault for token A. |
+| `token_b_vault` | Yes | No | Pool vault for token B. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Same accounts, rules and errors as [`remove_liquidity`](#remove_liquidity). The amount is whatever is unlocked when the instruction runs, so a position with nothing unlocked fails with `InsufficientLiquidity`.
+
+### close_position
+
+Burns the position NFT and closes the position, NFT mint and NFT token account to get the rent back. Only the NFT holder can call it. SDK: `closePosition`.
+
+#### Arguments
+
+None.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position_nft_mint` | Yes | No | Mint of the position NFT. |
+| `position_nft_account` | Yes | No | Token account that holds the position NFT, with amount `1`. |
+| `pool` | Yes | No | The pool. |
+| `position` | Yes | No | The position to close. |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `rent_receiver` | Yes | No | Receives the rent. |
+| `owner` | No | Yes | NFT holder. |
+| `token_program` | No | No | Token 2022. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+The position must hold no liquidity of any kind, no pending fee and no pending reward. Emits `EvtClosePosition`.
+
+| Error | When |
+| --- | --- |
+| `PositionIsNotEmpty` | Liquidity, fees or rewards remain |
+| `ConstraintTokenOwner` | `owner` does not hold the NFT |
+
+### swap2
+
+Swaps with an exact input, a partial fill or an exact output. SDK: `swap2`, with `getQuote2` for the limits.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `amount_0` | `u64` | Input amount (exact in, partial fill) or output amount wanted (exact out). |
+| `amount_1` | `u64` | Minimum output (exact in, partial fill) or maximum input (exact out). |
+| `swap_mode` | `u8` | `0` `ExactIn`, `1` `PartialFill`, `2` `ExactOut`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | The pool. |
+| `input_token_account` | Yes | No | Source of the input token. Its mint sets the direction. |
+| `output_token_account` | Yes | No | Destination of the output token. |
+| `token_a_vault` | Yes | No | Pool vault for token A. |
+| `token_b_vault` | Yes | No | Pool vault for token B. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `payer` | No | Yes | Owner or delegate of the input account. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `referral_token_account` (optional) | Yes | No | Token account of the fee token that receives the referral fee. Pass the `cp-amm` program ID when there is none. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+| Mode | Takes | Fails when |
+| --- | --- | --- |
+| `ExactIn` | All of `amount_0` | The output is below `amount_1`, or the price would leave the range |
+| `PartialFill` | Up to `amount_0`, as far as the price range allows | The output is below `amount_1` |
+| `ExactOut` | What is needed to deliver `amount_0` | The input is above `amount_1`, or the price would leave the range |
+
+Limits include Token 2022 transfer fees: inputs are what leaves your account, outputs are what arrives.
+
+The pool must be enabled and past `activation_point`. Its Alpha Vault can swap from 1 hour (18,000 slots) earlier. No remaining accounts or instructions sysvar are needed, and several swaps of one pool can share a transaction. Emits `EvtSwap2`.
+
+| Error | When |
+| --- | --- |
+| `PoolDisabled` | The pool is disabled or not active yet |
+| `ExceededSlippage` | The output or input misses `amount_1` |
+| `PriceRangeViolation` | The swap does not fit in the price range |
+| `AmountIsZero` | The amount is `0` or a transfer fee takes all of it |
+| `InvalidInput` | `swap_mode` is not `0`, `1` or `2` |
+
+### swap
+
+The earlier swap: exact input only, with arguments `amount_in` and `minimum_amount_out`. It takes the same accounts as [`swap2`](#swap2) and emits the same `EvtSwap2`. Use `swap2`.
+
+### claim_position_fee
+
+Pays a position's pending LP fees in both tokens. SDK: `claimPositionFee2`.
+
+#### Arguments
+
+None.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | No | No | The pool. |
+| `position` | Yes | No | The position. Must belong to `pool`. |
+| `token_a_account` | Yes | No | Destination of the token A fee. |
+| `token_b_account` | Yes | No | Destination of the token B fee. |
+| `token_a_vault` | Yes | No | Pool vault for token A. |
+| `token_b_vault` | Yes | No | Pool vault for token B. |
+| `token_a_mint` | No | No | Token A mint of the pool. |
+| `token_b_mint` | No | No | Token B mint of the pool. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `token_a_program` | No | No | Token program of the token A mint. |
+| `token_b_program` | No | No | Token program of the token B mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Works whatever the pool status. Settles the position first, pays both sides and zeroes the pending amounts. Locked liquidity earns fees too. A delegate needs `ClaimPositionFee`, or `ClaimPositionFeeToOwner` to send to the holder's associated token accounts. Emits `EvtClaimPositionFee`, also when both amounts are `0`.
+
+| Error | When |
+| --- | --- |
+| `InvalidAuthority`, `InvalidPermission` | The signer may not claim |
+| `IncorrectATA` | A `ToOwner` delegate chose another destination |
+
+### claim_reward
+
+Pays a position's pending reward of one slot. SDK: `claimReward`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `skip_reward` | `u8` | `1` gives up the pending reward if the reward vault is frozen. Otherwise `0`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | The pool. |
+| `position` | Yes | No | The position. |
+| `reward_vault` | Yes | No | `reward_infos[reward_index].vault` of the pool. |
+| `reward_mint` | No | No | Reward mint. |
+| `user_token_account` | Yes | No | Destination. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `token_program` | No | No | Token program of the reward mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Works whatever the pool status. Updates the slot, settles the position, pays and emits `EvtClaimReward`. A delegate needs `ClaimReward`, or `ClaimRewardToOwner` to send to the holder's associated token account. Giving up a reward on a frozen vault needs `ClaimReward`.
+
+| Error | When |
+| --- | --- |
+| `InvalidRewardIndex`, `RewardUninitialized` | The slot does not exist or is unused |
+| `InvalidRewardVault` | Wrong vault |
+| `RewardVaultFrozenSkipRequired` | The vault is frozen and `skip_reward` is `0` |
+| `InvalidAuthority`, `InvalidPermission` | The signer may not claim |
+
+### lock_position
+
+Locks liquidity on a schedule held in a new `Vesting` account. A position can have several. SDK: `lockPosition`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `cliff_point` | `Option<u64>` | Slot or timestamp of the first release. `None` starts at the current point. |
+| `period_frequency` | `u64` | Slots or seconds between releases. |
+| `cliff_unlock_liquidity` | `u128` | Liquidity released at the cliff. |
+| `liquidity_per_period` | `u128` | Liquidity released each period. |
+| `number_of_period` | `u16` | Number of periods after the cliff. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. |
+| `position` | Yes | No | The position. Must belong to `pool`. |
+| `vesting` | Yes | Yes | New keypair for the `Vesting` account. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `payer` | Yes | Yes | Pays rent for `vesting`. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+The total locked is `cliff_unlock_liquidity + liquidity_per_period * number_of_period`. For example, 250 units per period with `period_frequency` `86400` and 4 periods, no cliff amount, locks 1,000 units and releases a quarter each day.
+
+| Schedule rule | Detail |
+| --- | --- |
+| Cliff | Not in the past |
+| Cliff at the current point | `number_of_period` above `0` |
+| With periods | `period_frequency` and `liquidity_per_period` above `0` |
+| Length | At most 10 years (315,360,000 seconds or 1,576,800,000 slots) from now |
+| Total | Above `0` and at most the unlocked liquidity |
+
+The pool must be enabled. Locked liquidity keeps earning fees and rewards. A delegate needs `LockPosition`. Emits `EvtLockPosition`.
+
+| Error | When |
+| --- | --- |
+| `InvalidVestingInfo` | The schedule breaks a rule |
+| `InsufficientLiquidity` | Not enough unlocked liquidity |
+| `PoolDisabled` | The pool is disabled |
+| `InvalidAuthority`, `InvalidPermission` | The signer may not lock |
+
+### lock_inner_position
+
+Locks liquidity on a schedule stored inside the position, with no extra account or rent. SDK: `lockPosition` with `innerPosition: true`.
+
+#### Arguments
+
+The same `VestingParameters` as [`lock_position`](#lock_position).
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. |
+| `position` | Yes | No | The position. Must belong to `pool`. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Same schedule rules as `lock_position`. A position holds one inner schedule at a time. Due inner vesting is released on its own when the position is used to remove, lock or split. Emits `EvtLockPosition` with `vesting` set to the position.
+
+| Error | When |
+| --- | --- |
+| `InvalidVestingAccount` | The position already has an active inner schedule |
+| `InvalidVestingInfo` | The schedule breaks a rule |
+| `InsufficientLiquidity` | Not enough unlocked liquidity |
+| `PoolDisabled` | The pool is disabled |
+| `InvalidAuthority`, `InvalidPermission` | The signer may not lock |
+
+### permanent_lock_position
+
+Locks unlocked liquidity forever. It cannot be withdrawn, and it keeps earning fees and rewards. SDK: `permanentLockPosition`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `permanent_lock_liquidity` | `u128` | Liquidity to lock. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. |
+| `position` | Yes | No | The position. Must belong to `pool`. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `signer` | No | Yes | NFT holder or approved delegate. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+The pool must be enabled. Adds to `Position.permanent_locked_liquidity` and `Pool.permanent_lock_liquidity`, and emits `EvtPermanentLockPosition`. A delegate needs `LockPosition`.
+
+| Error | When |
+| --- | --- |
+| `InsufficientLiquidity` | Not enough unlocked liquidity |
+| `PoolDisabled` | The pool is disabled |
+| `InvalidAuthority`, `InvalidPermission` | The signer may not lock |
+
+### refresh_vesting
+
+Moves due vested liquidity back to unlocked. No signature is needed, so anyone can call it. SDK: `refreshVesting`.
+
+#### Arguments
+
+None.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. |
+| `position` | Yes | No | The position. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `owner` | Yes | No | NFT holder. Receives the rent of closed vesting accounts. |
+
+#### Remaining Accounts
+
+Any number of the position's `Vesting` accounts, each writable.
+
+#### Checks and Effects
+
+Releases due liquidity from the inner schedule and from each account passed, then closes the accounts that are fully released. Emits no event.
+
+| Error | When |
+| --- | --- |
+| `InvalidVestingAccount` | A vesting account belongs to another position |
+
+### split_position2
+
+Moves the same share of everything in one position to another: unlocked, permanently locked and inner vesting liquidity, fees and rewards. SDK: `splitPosition2`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `numerator` | `u32` | Share over `1_000_000_000`. `500_000_000` moves half. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | Pool of both positions. |
+| `first_position` | Yes | No | Source. |
+| `first_position_nft_account` | No | No | Holds the source NFT. |
+| `second_position` | Yes | No | Destination. |
+| `second_position_nft_account` | No | No | Holds the destination NFT. |
+| `first_owner` | No | Yes | Holder of the source NFT. |
+| `second_owner` | No | Yes | Holder of the destination NFT. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Both holders sign. The same wallet can be both. The pool must be enabled and the two positions different. The destination can be a fresh position from `create_position`.
+
+Each share is taken from the source and added to the destination, rounded down. Emits `EvtSplitPosition2` and `EvtSplitPosition3`.
+
+| Error | When |
+| --- | --- |
+| `InvalidSplitPositionParameters` | Every share is `0`, or one is too large |
+| `SamePosition` | Both accounts are the same |
+| `UnsupportPositionHasVestingLock` | An inner vesting share is split while the source has external vesting or the destination has vested liquidity |
+| `PoolDisabled` | The pool is disabled |
+
+### split_position
+
+Like `split_position2`, with a separate whole percentage (`0` to `100`) for each part. SDK: `splitPosition`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `unlocked_liquidity_percentage` | `u8` | Share of unlocked liquidity. |
+| `permanent_locked_liquidity_percentage` | `u8` | Share of permanently locked liquidity. |
+| `fee_a_percentage`, `fee_b_percentage` | `u8` | Share of pending fees. |
+| `reward_0_percentage`, `reward_1_percentage` | `u8` | Share of pending rewards. |
+| `inner_vesting_liquidity_percentage` | `u8` | Share of the inner vesting schedule. |
+| `padding` | `[u8; 15]` | Set to zeros. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | Pool of both positions. |
+| `first_position` | Yes | No | Source. |
+| `first_position_nft_account` | No | No | Holds the source NFT. |
+| `second_position` | Yes | No | Destination. |
+| `second_position_nft_account` | No | No | Holds the destination NFT. |
+| `first_owner` | No | Yes | Holder of the source NFT. |
+| `second_owner` | No | Yes | Holder of the destination NFT. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Both holders sign. The same wallet can be both. The pool must be enabled and the two positions different. The destination can be a fresh position from `create_position`.
+
+Each share is taken from the source and added to the destination, rounded down. Emits `EvtSplitPosition2` and `EvtSplitPosition3`.
+
+| Error | When |
+| --- | --- |
+| `InvalidSplitPositionParameters` | Every share is `0`, or one is too large |
+| `SamePosition` | Both accounts are the same |
+| `UnsupportPositionHasVestingLock` | An inner vesting share is split while the source has external vesting or the destination has vested liquidity |
+| `PoolDisabled` | The pool is disabled |
+
+### update_delegate_permission
+
+Sets what the NFT's SPL delegate may do. Only the NFT holder can call it. SDK: `updateDelegatePermission`, which also approves the delegate.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `permission` | `u32` | Bitmask of [delegate permissions](#delegate-permissions). Replaces the old value. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `position` | Yes | No | The position. |
+| `position_nft_account` | No | No | Token account that holds the position NFT, with amount `1`. |
+| `owner` | No | Yes | NFT holder. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Emits `EvtUpdateDelegatePermission`. It does not change the SPL approval on the token account.
+
+| Error | When |
+| --- | --- |
+| `InvalidPermission` | A bit above `7` is set |
+| `ConstraintTokenOwner` | `owner` does not hold the NFT |
+
+### initialize_reward
+
+Opens one of the pool's two reward slots. The pool creator can do this for slot `0`. Slot `1`, or any other signer, needs an operator. SDK: `initializeReward`, `initializeAndFundReward`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `reward_duration` | `u64` | Campaign length in seconds, `86400` to `31536000`. |
+| `funder` | `Pubkey` | Wallet allowed to fund the slot. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | The pool. |
+| `reward_vault` | Yes | No | New vault PDA. |
+| `reward_mint` | No | No | Reward mint. |
+| `signer` | No | Yes | Pool creator or operator. |
+| `payer` | Yes | Yes | Pays rent. |
+| `token_program` | No | No | Token program of the reward mint. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Remaining Accounts
+
+| Index | Account |
+| --- | --- |
+| `0` | Token badge of the reward mint. When the mint needs none, pass any account (the SDK passes the program ID) |
+| `1` | The signer's `Operator` account, when the signer is not the pool creator initializing slot `0` |
+
+#### Checks and Effects
+
+Creates the vault and emits `EvtInitializeReward`. A slot cannot be closed or reused for another mint.
+
+| Error | When |
+| --- | --- |
+| `InvalidRewardIndex`, `InvalidRewardDuration` | Out of range |
+| `RewardInitialized` | The slot is in use |
+| `MissingOperatorAccount` | An operator account is required |
+| `InvalidAuthority` | The operator account does not allow this signer |
+| `InvalidTokenBadge` | The mint needs a badge |
+
+### fund_reward
+
+Adds reward tokens and starts a campaign of `reward_duration` seconds. SDK: `fundReward`, `initializeAndFundReward`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `amount` | `u64` | Amount to send, before any transfer fee. |
+| `carry_forward` | `bool` | Add the reward that went unearned while the pool had no liquidity to this campaign. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. |
+| `reward_vault` | Yes | No | Vault of the slot. |
+| `reward_mint` | No | No | Reward mint. |
+| `funder_token_account` | Yes | No | Source. |
+| `funder` | No | Yes | Funder of the slot. |
+| `token_program` | No | No | Token program of the reward mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+The new rate is this funding, plus what a running campaign has not emitted yet, spread over a full `reward_duration` from now. Funding 700 tokens into an idle slot with a 7 day duration emits 100 tokens a day, shared by liquidity.
+
+Emits `EvtFundReward`.
+
+| Error | When |
+| --- | --- |
+| `InvalidFunder` | The signer is not the funder |
+| `MustWithdrawnIneligibleReward` | Unearned reward is waiting and `carry_forward` is `false` |
+| `AmountIsZero` | Nothing arrives after the transfer fee |
+| `RewardUninitialized`, `InvalidRewardVault` | Wrong slot or vault |
+
+### update_reward_duration
+
+Changes the campaign length of a slot between campaigns. Same signers as `initialize_reward`. SDK: `updateRewardDuration`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Slot. |
+| `new_duration` | `u64` | Seconds, `86400` to `31536000`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. |
+| `signer` | No | Yes | Pool creator (slot `0`) or operator. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Remaining Accounts
+
+The signer's `Operator` account at index `0`, when the signer is not the pool creator of slot `0`.
+
+#### Checks and Effects
+
+The current campaign must have ended. The new length applies from the next funding. Emits `EvtUpdateRewardDuration`.
+
+| Error | When |
+| --- | --- |
+| `RewardCampaignInProgress` | The campaign is still running |
+| `IdenticalRewardDuration` | Same value as before |
+| `RewardUninitialized` | The slot is unused |
+| `MissingOperatorAccount`, `InvalidAuthority` | The signer may not change this slot |
+
+### update_reward_funder
+
+Hands a slot to a new funder. Same signers as `initialize_reward`. SDK: `updateRewardFunder`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Slot. |
+| `new_funder` | `Pubkey` | The new funder. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. |
+| `signer` | No | Yes | Pool creator (slot `0`) or operator. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Remaining Accounts
+
+The signer's `Operator` account at index `0`, when the signer is not the pool creator of slot `0`.
+
+#### Checks and Effects
+
+Emits `EvtUpdateRewardFunder`.
+
+| Error | When |
+| --- | --- |
+| `IdenticalFunder` | Already the funder |
+| `RewardUninitialized` | The slot is unused |
+| `MissingOperatorAccount`, `InvalidAuthority` | The signer may not change this slot |
+
+### withdraw_ineligible_reward
+
+Returns to the funder the reward that was emitted while the pool had no liquidity. SDK: `withdrawIneligibleReward`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Slot. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | The pool. |
+| `reward_vault` | Yes | No | Vault of the slot. |
+| `reward_mint` | No | No | Reward mint. |
+| `funder_token_account` | Yes | No | Destination. |
+| `funder` | No | Yes | Funder of the slot. |
+| `token_program` | No | No | Token program of the reward mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Only after `reward_duration_end`. Emits `EvtWithdrawIneligibleReward`, also when the amount is `0`.
+
+| Error | When |
+| --- | --- |
+| `RewardNotEnded` | The campaign is still running |
+| `InvalidFunder` | The signer is not the funder |
+
+### withdraw_dead_liquidity_reward
+
+On a compounding pool, pays the funder the reward share of the `DEAD_LIQUIDITY` that no position owns. SDK: `withdrawDeadLiquidityReward`.
+
+#### Arguments
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Slot. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | `HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC`, owner of every vault. |
+| `pool` | Yes | No | The pool. |
+| `reward_vault` | Yes | No | Vault of the slot. |
+| `reward_mint` | No | No | Reward mint. |
+| `funder_token_account` | Yes | No | Destination. |
+| `funder` | No | Yes | Funder of the slot. |
+| `token_program` | No | No | Token program of the reward mint. |
+| `event_authority` | No | No | PDA `__event_authority`. |
+| `program` | No | No | The `cp-amm` program. |
+
+#### Checks and Effects
+
+Can be called during a campaign. Emits `EvtWithdrawDeadLiquidityReward` only when something is paid.
+
+| Error | When |
+| --- | --- |
+| `InvalidCollectFeeMode` | Not a compounding pool |
+| `InvalidFunder` | The signer is not the funder |
+
+## Operator and Admin Instructions
+
+Meteora runs these. Integrators see their effects, not their accounts.
+
+| Instruction | Signer | What it does |
+| --- | --- | --- |
+| `create_config` | Operator | Creates a static config. A non-zero `permission` is only allowed on a private config. Rejects `RateLimiter` |
+| `create_dynamic_config` | Operator | Creates a dynamic config for one `pool_creator_authority`, with the same `permission` rule |
+| `close_config` | Operator | Closes a config |
+| `set_pool_status` | Operator | Disables or enables a pool. A disabled pool stops swaps, deposits, new positions, locks and splits. Removals and claims still work |
+| `update_pool_fees` | Operator | Changes the base fee once its schedule is over (up to 10%), the dynamic fee or `compounding_fee_bps` |
+| `fix_pool_fee_params` | Operator | Replaces base fee parameters that fail validation, keeping the mode, minimum and maximum fee |
+| `zero_pool_rate_limiter` | Operator (`FixPool`) | Sets the unused rate limiter fields of a `RateLimiter` pool to `0`. The fee stays `cliff_fee_numerator`. Fails with `InvalidBaseFeeMode` on other pools |
+| `claim_protocol_fee2` | Protocol fee authority | Claims protocol fees of one token. On a compounding pool it first settles the `DEAD_LIQUIDITY` share of claimable token B fees |
+| `create_token_badge` | Operator | Deprecated from release 0.2.6: fails with `DeprecatedEndpoint` |
+| `close_token_badge` | Operator | Closes a legacy `cp-amm` badge. Pools that use the mint keep working |
+| `create_operator_account` | Admin | Creates an operator account with a permission bitmask |
+| `close_operator_account` | Admin or the operator | Closes an operator account. Rent goes to the admin |
+
+`claim_protocol_fee` and `zap_protocol_fee` are removed. Protocol fees are claimed with `claim_protocol_fee2`.

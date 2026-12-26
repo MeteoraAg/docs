@@ -1,0 +1,387 @@
+---
+title: "Build a Token Launchpad"
+sidebarTitle: "Token Launchpad"
+description: "A TypeScript script that sets your launch rules, launches a token, trades it on a bonding curve and graduates it to a DAMM v2 pool."
+llmsDescription: "End-to-end guide to a token launchpad on Meteora DBC with @meteora-ag/dynamic-bonding-curve-sdk 3 and @solana/kit 8. Covers buildCurveWithMarketCap, createConfig2, createPool, swapQuote2 and swap2, pool price and getPoolQuoteTokenCurveProgress, claimPartnerTradingFeeToReceiver, a partial fill that completes the curve and migrateToDammV2. Runs locally on a Surfpool fork of mainnet."
+---
+
+You are going to build the on-chain core of a launchpad in one file, `launchpad.ts`. It sets your launch rules once, then launches a token that anyone can trade right away. You earn trading fees, your creators earn a share and the token moves to a [DAMM v2](/core-products/damm-v2/what-is-damm-v2) pool when its raise is complete.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  config["Launch config<br/>created once"] --> pool["Token and curve pool<br/>one per launch"]
+  pool --> trade["Buys on the curve"]
+  trade --> claim["Claim launchpad fees"]
+  claim --> done["Curve complete"]
+  done --> damm["DAMM v2 pool"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class config accent
+  class damm violet
+```
+
+## Before You Start
+
+You need:
+
+- Node.js `20.18` or later.
+- [Surfpool](https://docs.surfpool.run/) to run a local copy of mainnet, so the script spends no real funds.
+- The [Solana CLI](https://solana.com/docs/intro/installation) to create and fund a test wallet.
+
+Set up an empty folder:
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/dynamic-bonding-curve-sdk@3 @solana/kit@8
+npm install --save-dev tsx typescript @types/node
+```
+
+Start Surfpool in a second terminal and leave it running:
+
+```bash
+surfpool start --network mainnet --no-deploy
+```
+
+Create a throwaway wallet and give it test SOL:
+
+```bash
+solana-keygen new --no-bip39-passphrase -o keypair.json
+solana airdrop 100 $(solana-keygen pubkey keypair.json) -u http://127.0.0.1:8899
+```
+
+Save this as `.env`:
+
+```bash .env
+RPC_URL=http://127.0.0.1:8899
+RPC_WS_URL=ws://127.0.0.1:8900
+KEYPAIR_PATH=keypair.json
+```
+
+## Connect and Send Transactions
+
+The SDK builds instructions and your app sends them. The `send` helper signs with every signer attached to the instructions and sets the compute unit limit from a simulation.
+
+One wallet plays every role here: you as the launchpad, the token creator and the buyer.
+
+```typescript launchpad.ts
+import { readFileSync } from "node:fs";
+import {
+  address,
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  estimateResourceLimitsFactory,
+  generateKeyPairSigner,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
+import {
+  ActivationType,
+  BaseFeeMode,
+  buildCurveWithMarketCap,
+  CollectFeeMode,
+  DAMM_V2_MIGRATION_FEE_ADDRESS,
+  deriveDammV2PoolAddress,
+  deriveDbcPoolAddress,
+  DynamicBondingCurveClient,
+  getCurrentPoint,
+  getPriceFromSqrtPrice,
+  MigrationFeeOption,
+  MigrationOption,
+  NATIVE_MINT,
+  SwapMode,
+  TokenAuthorityOption,
+  TokenDecimal,
+  TokenType,
+} from "@meteora-ag/dynamic-bonding-curve-sdk";
+
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const client = new DynamicBondingCurveClient(rpc);
+const wallet = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(readFileSync(process.env.KEYPAIR_PATH!, "utf-8"))),
+);
+const sendAndConfirm = sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions });
+const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
+
+async function send(instructions: Instruction[]) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(wallet, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const { computeUnitLimit } = await estimateResourceLimits(message);
+  const transaction = await signTransactionMessageWithSigners(
+    setTransactionMessageComputeUnitLimit(
+      Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
+      message,
+    ),
+  );
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
+```
+
+## Create the Launch Config
+
+A [launch config](/core-products/dbc/launch-configurations) holds your launchpad's rules. You create it once, every token launched from it follows the same rules and nobody can change it later.
+
+`buildCurveWithMarketCap` turns two numbers into a curve: the market cap a token opens at and the market cap it graduates at. Here that is 3 SOL and 30 SOL, a raise of about 7.2 SOL that you can fill in a test.
+
+```typescript launchpad.ts
+async function createLaunchConfig() {
+  const curve = buildCurveWithMarketCap({
+    initialMarketCap: 3,
+    migrationMarketCap: 30,
+    activationType: ActivationType.Timestamp,
+    token: {
+      tokenType: TokenType.SPLToken,
+      tokenBaseDecimal: TokenDecimal.SIX,
+      tokenQuoteDecimal: TokenDecimal.NINE,
+      tokenAuthorityOption: TokenAuthorityOption.Immutable,
+      totalTokenSupply: 1_000_000_000,
+      leftover: 1_000,
+    },
+    fee: {
+      baseFeeParams: {
+        baseFeeMode: BaseFeeMode.FeeSchedulerExponential,
+        feeSchedulerParam: {
+          startingFeeBps: 5000,
+          endingFeeBps: 100,
+          numberOfPeriod: 60,
+          totalDuration: 3600,
+        },
+      },
+      dynamicFeeEnabled: true,
+      collectFeeMode: CollectFeeMode.QuoteToken,
+      creatorTradingFeePercentage: 50,
+      poolCreationFee: 0,
+      enableFirstSwapWithMinFee: false,
+    },
+    migration: {
+      migrationOption: MigrationOption.MET_DAMM_V2,
+      migrationFeeOption: MigrationFeeOption.FixedBps100,
+      migrationFee: { feePercentage: 0, creatorFeePercentage: 0 },
+    },
+    liquidityDistribution: {
+      partnerPermanentLockedLiquidityPercentage: 50,
+      creatorPermanentLockedLiquidityPercentage: 50,
+      partnerLiquidityPercentage: 0,
+      creatorLiquidityPercentage: 0,
+    },
+    lockedVesting: {
+      totalLockedVestingAmount: 0,
+      numberOfVestingPeriod: 0,
+      cliffUnlockAmount: 0,
+      totalVestingDuration: 0,
+      cliffDurationFromMigrationTime: 0,
+    },
+  });
+
+  const config = await generateKeyPairSigner();
+  const { instructions } = await client.partner.createConfig2({
+    ...curve,
+    config,
+    feeClaimer: wallet.address,
+    leftoverReceiver: wallet.address,
+    payer: wallet,
+    quoteMint: NATIVE_MINT,
+  });
+  await send(instructions);
+  return config.address;
+}
+
+const config: Address = process.env.LAUNCH_CONFIG
+  ? address(process.env.LAUNCH_CONFIG)
+  : await createLaunchConfig();
+console.log("Launch config:", config);
+```
+
+What each choice does:
+
+| Setting | What it does |
+| --- | --- |
+| `initialMarketCap`, `migrationMarketCap` | The opening and graduation market caps in SOL, along [one curve segment](/core-products/dbc/universal-curve). |
+| `totalTokenSupply`, `leftover` | A fixed [supply](/core-products/dbc/launch-configurations#supply) of 1 billion, with 1,000 tokens set aside as [leftover](/core-products/dbc/surplus-and-leftover). |
+| `tokenAuthorityOption` | `Immutable` means nobody can edit the token's metadata. |
+| `FeeSchedulerExponential` | The fee opens at 50% and falls to 1% over one hour, which makes [sniping expensive](/core-products/dbc/fees/fee-scheduler). |
+| `dynamicFeeEnabled` | Adds a [dynamic fee](/core-products/dbc/fees/dynamic-fees) when the price moves fast. |
+| `collectFeeMode` | [Fees are collected](/core-products/dbc/fees/overview#collect-fee-modes) in SOL only. |
+| `creatorTradingFeePercentage` | Creators get 50% of the trading fees left after the [protocol's share](/core-products/dbc/fees/overview#who-earns-from-each-swap). |
+| `migrationFeeOption` | The DAMM v2 pool charges a [1% fee](/core-products/dbc/migration-and-liquidity#damm-v2-pool). |
+| `migrationFee` | You take nothing out of the raise at [graduation](/core-products/dbc/migration-and-liquidity). |
+| `liquidityDistribution` | All liquidity is [locked for good](/core-products/dbc/migration-and-liquidity#liquidity-ownership), half yours and half the creator's. Both halves keep earning fees. |
+
+## Launch a Token
+
+This is what runs each time a creator clicks "Launch". It creates the mint and its curve pool in one transaction.
+
+```typescript launchpad.ts
+const baseMint = await generateKeyPairSigner();
+const created = await client.creator.createPool({
+  config,
+  baseMint,
+  name: "My Token",
+  symbol: "MINE",
+  uri: "https://example.com/token.json",
+  payer: wallet,
+  poolCreator: wallet,
+});
+await send(created.instructions);
+
+const pool = await deriveDbcPoolAddress(NATIVE_MINT, baseMint.address, config);
+console.log("Token mint:", baseMint.address);
+console.log("Curve pool:", pool);
+```
+
+## Buy on the Curve
+
+Quote first, then send the quote's `minimumAmountOut` with the swap. With `slippageBps: 100`, the buy fails if you would get over 1% less than quoted.
+
+`SwapMode.ExactIn` spends the whole amount. `SwapMode.PartialFill` takes only what the curve can still sell, which you need for the last buy.
+
+```typescript launchpad.ts
+async function buy(amountIn: bigint, swapMode: SwapMode.ExactIn | SwapMode.PartialFill) {
+  const virtualPool = (await client.state.getPool(pool))!;
+  const poolConfig = (await client.state.getPoolConfig(config))!;
+  const quote = client.pool.swapQuote2({
+    virtualPool,
+    config: poolConfig,
+    swapBaseForQuote: false,
+    swapMode,
+    amountIn,
+    slippageBps: 100,
+    currentPoint: await getCurrentPoint(rpc, poolConfig.activationType),
+  });
+  const { instructions } = await client.pool.swap2({
+    owner: wallet,
+    pool,
+    swapBaseForQuote: false,
+    swapMode,
+    amountIn,
+    minimumAmountOut: quote.minimumAmountOut,
+    referralTokenAccount: null,
+  });
+  await send(instructions);
+  console.log(`Bought about ${Number(quote.outputAmount) / 1e6} tokens`);
+}
+
+await buy(1_000_000_000n, SwapMode.ExactIn); // 1 SOL
+```
+
+## Show Price and Progress
+
+These two numbers are what your token page needs. Progress is the SOL raised divided by the SOL needed to graduate.
+
+```typescript launchpad.ts
+async function printStatus() {
+  const { poolState } = (await client.state.getPool(pool))!;
+  const price = getPriceFromSqrtPrice(poolState.sqrtPrice, TokenDecimal.SIX, TokenDecimal.NINE);
+  const progress = await client.state.getPoolQuoteTokenCurveProgress(pool);
+  console.log(`Price: ${price.toFixed(12)} SOL`);
+  console.log(`Progress to graduation: ${(progress * 100).toFixed(1)}%`);
+}
+
+await printStatus();
+```
+
+## Claim Your Trading Fees
+
+Fees build up in the pool until you claim them. The wallet set as `feeClaimer` in the config signs. `U64_MAX` claims everything, and creators claim their share with `client.creator.claimCreatorTradingFeeToReceiver`.
+
+```typescript launchpad.ts
+const U64_MAX = 18_446_744_073_709_551_615n;
+const { partner } = await client.state.getPoolFeeBreakdown(pool);
+
+const claim = await client.partner.claimPartnerTradingFeeToReceiver({
+  feeClaimer: wallet,
+  payer: wallet,
+  pool,
+  maxBaseAmount: U64_MAX,
+  maxQuoteAmount: U64_MAX,
+  receiver: wallet.address,
+});
+await send(claim.instructions);
+console.log(`Claimed ${Number(partner.unclaimedQuoteFee) / 1e9} SOL in fees`);
+```
+
+## Graduate to DAMM v2
+
+To finish the test, buy the rest of the curve. You offer 20 SOL, the partial fill takes what it needs and the rest stays in your wallet. Then [migrate](/core-products/dbc/migration-and-liquidity#migration-states) the liquidity into its DAMM v2 pool.
+
+```typescript launchpad.ts
+await buy(20_000_000_000n, SwapMode.PartialFill);
+await printStatus();
+
+const migration = await client.migration.migrateToDammV2({ payer: wallet, pool });
+await send(migration.instructions);
+
+const dammPool = await deriveDammV2PoolAddress(
+  DAMM_V2_MIGRATION_FEE_ADDRESS[MigrationFeeOption.FixedBps100],
+  baseMint.address,
+  NATIVE_MINT,
+);
+console.log("Graduated to DAMM v2 pool:", dammPool);
+```
+
+## Run It
+
+```bash
+npx tsx --env-file=.env launchpad.ts
+```
+
+```text
+Launch config: BsmFKudJYzs2GNzTEEYMwQesvSg56AYqt3uPUgPs7jRe
+Token mint: 5YmwvAaz1t4UPMGSnuosjymBFdWLc4fhdixFHL5Ww1yY
+Curve pool: 3ukbehKY7aw2DcT8QwVqAxhCPeWxFXSNR7YooQrE8GUg
+Bought about 144927513.847436 tokens
+Price: 0.000000003968 SOL
+Progress to graduation: 6.9%
+Claimed 0.2 SOL in fees
+Bought about 614818642.873135 tokens
+Price: 0.000000030000 SOL
+Progress to graduation: 100.0%
+Graduated to DAMM v2 pool: 32hj2WgR843rLEVuBF4np12fJqN2L3UQfXNne6sqrbZb
+```
+
+To launch another token under the same rules, pass the config address from the first line:
+
+```bash
+LAUNCH_CONFIG=<config address> npx tsx --env-file=.env launchpad.ts
+```
+
+## Before You Go Live
+
+- **Market caps:** change `initialMarketCap: 3` and `migrationMarketCap: 30` to your real range. For example, `30` and `300` raises about 72 SOL.
+- **Final buy and migration:** remove the two `buy` calls. Real buyers fill the curve. Meteora runs a [mainnet migration keeper](/core-products/dbc/migration-and-liquidity#mainnet-migration-keeper) for eligible pools, and its listed SOL threshold is 10 SOL. This test raise of about 7.2 SOL is below that, so call `migrateToDammV2` yourself for pools the keeper does not cover.
+- **Wallets:** set `feeClaimer` and `leftoverReceiver` to a wallet you keep safe, such as a multisig. Pass each creator's wallet as `poolCreator`.
+- **Token metadata:** replace `uri` with a JSON file that you host, with the token's name, symbol and image.
+- **Config:** create it once and store its address. Check every value first, because it cannot be changed.
+- **RPC:** use your own mainnet RPC provider for `RPC_URL` and `RPC_WS_URL`.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Split Your Launchpad Fees" icon="split" iconType="solid" href="/helper-products/dynamic-fee-sharing/what-is-dynamic-fee-sharing">
+    Share fees between your team and partners with Dynamic Fee Sharing.
+  </Card>
+  <Card title="DBC SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/dbc/typescript-sdk/examples">
+    Token 2022 quotes, creator claims and custom curves.
+  </Card>
+  <Card title="Launch Configuration" icon="sliders" iconType="solid" href="/core-products/dbc/launch-configurations">
+    Every setting your config can hold, with its limit.
+  </Card>
+</CardGroup>

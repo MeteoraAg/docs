@@ -1,0 +1,345 @@
+---
+title: "Build a Portfolio Dashboard"
+sidebarTitle: "Portfolio Dashboard"
+description: "A TypeScript script that turns any wallet address into its Meteora totals, balances, daily PnL and open DLMM positions."
+llmsDescription: "End-to-end guide to a dependency-free TypeScript portfolio script that uses Node's built-in fetch and no API key. Reads GET /total, /balances and /chart/cumulative from the Portfolio API and GET /portfolio/open from the DLMM API, with typed responses, decimal string amounts, a shared get helper that waits on 429, IANA time zones for daily PnL, empty wallet handling and paging. Ends with a cached Next.js route handler that reuses the same code."
+---
+
+Give this script any wallet address and it prints what that wallet has done on Meteora. You get lifetime deposits, withdrawals and fees by product, what is still open, 30 days of realized PnL as a text chart and every open DLMM position with its pool name.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  wallet["Wallet address"] --> script["dashboard.ts"]
+  script -- "totals, balances, daily PnL" --> portfolio["Portfolio API"]
+  script -- "open positions" --> dlmm["DLMM API"]
+  script --> output["Report in your terminal"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class script accent
+  class portfolio,dlmm violet
+```
+
+## Before You Start
+
+You need Node.js `22.18` or later, which runs TypeScript files directly. You do not need a wallet, an RPC URL or an API key, because every request is a public `GET`.
+
+The script has no runtime dependencies. The two packages below are only for your editor and type checks.
+
+```bash
+mkdir meteora-dashboard && cd meteora-dashboard
+npm init -y
+npm pkg set type=module
+npm install --save-dev typescript@7 @types/node@24
+```
+
+Put every `dashboard.ts` block below into one file, in order.
+
+## Type the Responses
+
+Type only the fields you read. Every amount arrives as a decimal string such as `"5912.78298302339"`, so keep it a string until you display it.
+
+The `dlmm`, `dlmm_pro` and `damm_v2` blocks count positions only. Limit orders sit in their own blocks, which appear when the wallet has used them. The top-level fields include both.
+
+```typescript dashboard.ts
+/// <reference types="node" />
+
+const PORTFOLIO_API = "https://portfolio.datapi.meteora.ag";
+const DLMM_API = "https://dlmm.datapi.meteora.ag";
+
+type Flows = { total_deposit_usd: string; total_withdraw_usd: string };
+type PositionTotals = Flows & { total_fee_earned_usd: string };
+type TotalResponse = PositionTotals & {
+  dlmm?: PositionTotals | null;
+  dlmm_pro?: PositionTotals | null;
+  damm_v2?: PositionTotals | null;
+  limit_orders?: (Flows & { total_bonus_usd: string }) | null;
+  dlmm_pro_limit_orders?: (Flows & { total_fee_usd: string }) | null;
+};
+
+type Balance = { balance_usd: string; unclaimed_fee_usd: string };
+type BalancesResponse = Balance & {
+  dlmm?: Balance | null;
+  dlmm_pro?: Balance | null;
+  damm_v2?: Balance | null;
+  limit_orders?: { balance_usd: string; bonus_usd: string } | null;
+  dlmm_pro_limit_orders?: { balance_usd: string; fee_usd: string } | null;
+};
+
+type ChartResponse = {
+  data_points: { timestamp: number; pnl_usd: string; cumulative_pnl_usd: string }[];
+};
+
+type OpenPortfolioResponse = {
+  hasNext: boolean;
+  totalPositions: number;
+  pools: {
+    tokenX: string;
+    tokenY: string;
+    binStep: number;
+    balances: string;
+    unclaimedFees: string;
+    listPositions: string[];
+    positionsOutOfRange: string[];
+  }[];
+};
+```
+
+## Write One Request Helper
+
+Both APIs allow [30 requests per second](/api-reference#rate-limits), counted over 10 second windows. When you go over, you get a `429`. The helper waits until the time in `x-ratelimit-reset` and tries again. Any other failure throws with the status and the API's message.
+
+```typescript dashboard.ts
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function get<T>(url: string, params: Record<string, string> = {}): Promise<T> {
+  const target = `${url}?${new URLSearchParams(params)}`;
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(target, { signal: AbortSignal.timeout(10_000) });
+    if (response.ok) return (await response.json()) as T;
+    if (response.status !== 429 || attempt === 5) {
+      throw new ApiError(response.status, `${response.status} ${await response.text()}`);
+    }
+    const reset = Number(response.headers.get("x-ratelimit-reset"));
+    const seconds = reset ? reset - Date.now() / 1000 : attempt;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(seconds, 1), 10) * 1000));
+  }
+}
+```
+
+## Load the Portfolio
+
+Three [Portfolio API](/api-reference/portfolio/overview) calls cover the totals, the open balances and the chart, so send them together.
+
+The chart takes an IANA time zone such as `Asia/Singapore`, so each day starts at your user's midnight. A fixed offset such as `+08:00` returns `400`.
+
+```typescript dashboard.ts
+export async function loadPortfolio(wallet: string, timezone: string) {
+  const [total, balances, chart] = await Promise.all([
+    get<TotalResponse>(`${PORTFOLIO_API}/total/${wallet}`),
+    get<BalancesResponse>(`${PORTFOLIO_API}/balances/${wallet}`),
+    get<ChartResponse>(`${PORTFOLIO_API}/chart/cumulative/${wallet}`, { time_range: "30d", timezone }),
+  ]);
+  return { total, balances, chart };
+}
+
+type Portfolio = Awaited<ReturnType<typeof loadPortfolio>>;
+```
+
+## Print Totals and Balances
+
+`Number` is fine for showing a value on screen. If you add or compare amounts for accounting, parse the strings with a decimal library instead.
+
+```typescript dashboard.ts
+const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const usd = (amount = "0") => money.format(Number(amount));
+const row = (label: string, ...cells: string[]) =>
+  console.log(label.padEnd(22) + cells.map((cell) => cell.padStart(16)).join(""));
+
+function printTotals({ total, balances }: Portfolio) {
+  console.log("\nLifetime");
+  row("", "Deposits", "Withdrawals", "Fees earned");
+  const lifetime = [
+    ["DLMM", total.dlmm, total.dlmm?.total_fee_earned_usd],
+    ["DLMM Pro", total.dlmm_pro, total.dlmm_pro?.total_fee_earned_usd],
+    ["DAMM v2", total.damm_v2, total.damm_v2?.total_fee_earned_usd],
+    ["DLMM limit orders", total.limit_orders, total.limit_orders?.total_bonus_usd],
+    ["DLMM Pro limit orders", total.dlmm_pro_limit_orders, total.dlmm_pro_limit_orders?.total_fee_usd],
+    ["All", total, total.total_fee_earned_usd],
+  ] as const;
+  for (const [label, flows, fees] of lifetime) {
+    if (flows) row(label, usd(flows.total_deposit_usd), usd(flows.total_withdraw_usd), usd(fees));
+  }
+
+  console.log("\nOpen now");
+  row("", "Balance", "Unclaimed fees");
+  const open = [
+    ["DLMM", balances.dlmm, balances.dlmm?.unclaimed_fee_usd],
+    ["DLMM Pro", balances.dlmm_pro, balances.dlmm_pro?.unclaimed_fee_usd],
+    ["DAMM v2", balances.damm_v2, balances.damm_v2?.unclaimed_fee_usd],
+    ["DLMM limit orders", balances.limit_orders, balances.limit_orders?.bonus_usd],
+    ["DLMM Pro limit orders", balances.dlmm_pro_limit_orders, balances.dlmm_pro_limit_orders?.fee_usd],
+    ["All", balances, balances.unclaimed_fee_usd],
+  ] as const;
+  for (const [label, held, fees] of open) {
+    if (held) row(label, usd(held.balance_usd), usd(fees));
+  }
+}
+```
+
+## Draw the PnL Chart
+
+The chart returns one point per day, including days with no activity. `pnl_usd` is that day's realized PnL and `cumulative_pnl_usd` is the running total from the start of the range.
+
+Format each day from `timestamp` in the same time zone you sent, and do not rely on the offset in `date_time`. Gains draw as `+` and losses as `-`, scaled to the largest day.
+
+```typescript dashboard.ts
+function printPnl({ chart }: Portfolio, timeZone: string) {
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone, month: "2-digit", day: "2-digit" });
+  const largest = Math.max(0, ...chart.data_points.map((point) => Math.abs(Number(point.pnl_usd))));
+
+  console.log(`\nRealized PnL, last 30 days (${timeZone})`);
+  if (largest === 0) return console.log("No realized PnL in this range.");
+  for (const point of chart.data_points) {
+    const pnl = Number(point.pnl_usd);
+    const length = Math.round((Math.abs(pnl) / largest) * 30);
+    const bar = (pnl < 0 ? "-" : "+").repeat(length);
+    console.log(`${day.format(point.timestamp * 1000)} ${usd(point.pnl_usd).padStart(12)}  ${bar}`);
+  }
+  console.log(`Total: ${usd(chart.data_points.at(-1)?.cumulative_pnl_usd)}`);
+}
+```
+
+## List Open DLMM Positions
+
+The [DLMM API](/api-reference/dlmm/overview) groups a wallet's open positions by pool, with the token symbols, value, unclaimed fees and position addresses. It returns up to 50 pools a page, so follow `hasNext`.
+
+```typescript dashboard.ts
+async function printPositions(wallet: string) {
+  for (let page = 1, hasNext = true; hasNext; page++) {
+    const open = await get<OpenPortfolioResponse>(`${DLMM_API}/portfolio/open`, {
+      user: wallet,
+      page: String(page),
+      page_size: "50",
+    });
+    if (page === 1) console.log(`\nOpen DLMM positions: ${open.totalPositions}`);
+    for (const pool of open.pools) {
+      const name = `${pool.tokenX}-${pool.tokenY} (bin step ${pool.binStep})`;
+      console.log(`${name}: ${usd(pool.balances)}, ${usd(pool.unclaimedFees)} unclaimed`);
+      for (const position of pool.listPositions) {
+        const outOfRange = pool.positionsOutOfRange.includes(position);
+        console.log(`  ${position}${outOfRange ? "  out of range" : ""}`);
+      }
+    }
+    hasNext = open.hasNext;
+  }
+}
+```
+
+## Put It Together
+
+A wallet that has never used Meteora is not an error. The API answers `200` with zeros, so check for that before you print empty tables.
+
+The last block runs only when you start this file yourself. That lets other code import `loadPortfolio` without printing anything.
+
+```typescript dashboard.ts
+async function main(wallet: string, timeZone: string) {
+  const portfolio = await loadPortfolio(wallet, timeZone);
+  const { total, balances } = portfolio;
+  const amounts = [total.total_deposit_usd, balances.balance_usd, balances.unclaimed_fee_usd];
+  if (amounts.every((amount) => Number(amount) === 0)) {
+    console.log("No Meteora activity for this wallet.");
+    return;
+  }
+  printTotals(portfolio);
+  printPnl(portfolio, timeZone);
+  await printPositions(wallet);
+}
+
+if (process.argv[1]?.endsWith("dashboard.ts")) {
+  const [wallet, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone] = process.argv.slice(2);
+  try {
+    if (!wallet) throw new Error("Usage: node dashboard.ts <WALLET_ADDRESS> [TIME_ZONE]");
+    await main(wallet, timeZone);
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 1;
+  }
+}
+```
+
+## Run It
+
+Pass a wallet address and, if you like, a time zone. Without one, the script uses your computer's.
+
+```bash
+node dashboard.ts <WALLET_ADDRESS> Asia/Singapore
+```
+
+This is an example, rounded and cut short. Your figures and pools will differ.
+
+```text
+Lifetime
+                              Deposits     Withdrawals     Fees earned
+DLMM                     $1,377,000.00   $1,371,000.00       $5,800.00
+DLMM Pro                         $0.00           $0.00           $0.00
+DAMM v2                          $0.00           $0.00           $0.00
+DLMM limit orders           $68,000.00      $69,600.00          $94.00
+All                      $1,445,000.00   $1,440,600.00       $5,894.00
+
+Open now
+                               Balance  Unclaimed fees
+DLMM                           $470.00           $4.00
+DLMM Pro                         $0.00           $0.00
+DAMM v2                          $0.00           $0.00
+All                            $470.00           $4.00
+
+Realized PnL, last 30 days (Asia/Singapore)
+...
+12-15       $12.00  ++++
+12-16      -$32.00  ----------
+12-17       $99.00  ++++++++++++++++++++++++++++++
+12-18      -$42.00  -------------
+...
+Total: $336.00
+
+Open DLMM positions: 1
+SOL-USDC (bin step 10): $470.00, $4.00 unclaimed
+  <POSITION_ADDRESS>
+```
+
+A wallet with no history prints `No Meteora activity for this wallet.`
+
+## Cache It in Next.js
+
+On a website, call the APIs from your server and cache the result, so a popular wallet does not cost three requests per visitor. Copy `dashboard.ts` to the root of an App Router project and add this route handler. It caches each wallet's response for 60 seconds.
+
+```typescript app/api/portfolio/[wallet]/route.ts
+import { ApiError, loadPortfolio } from "../../../../dashboard";
+
+export const revalidate = 60;
+
+export function generateStaticParams() {
+  return [];
+}
+
+export async function GET(_request: Request, { params }: { params: Promise<{ wallet: string }> }) {
+  const { wallet } = await params;
+  try {
+    return Response.json(await loadPortfolio(wallet, "UTC"));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 400) {
+      return Response.json({ message: "Invalid wallet address" }, { status: 400 });
+    }
+    throw error;
+  }
+}
+```
+
+The empty `generateStaticParams` lets Next.js cache wallets the first time someone asks for them. The route uses `UTC` so one cached copy serves everyone.
+
+## Before You Go Live
+
+The data is already mainnet data. Before real users see it:
+
+- Validate the wallet address and time zone before you call the APIs, and rate limit your own route. All your visitors share your server's request limit.
+- Set the cache time from how fresh the page has to be.
+- Show a "no activity" state for new wallets and a retry for failed requests.
+- Use a decimal library for any sums, tax or accounting figures.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Portfolio API" icon="chart-pie" href="/api-reference/portfolio/overview">
+    Add win rate and unrealized PnL with `/performances`, or a month heatmap with the calendar chart.
+  </Card>
+  <Card title="DLMM API" icon="layer-group" href="/api-reference/dlmm/overview">
+    Show one position's price range, PnL and event history.
+  </Card>
+</CardGroup>

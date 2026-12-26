@@ -1,138 +1,685 @@
 ---
 title: "DAMM v2 Program Events"
 sidebarTitle: "Events"
-description: "Understand DAMM v2 cp-amm events emitted by pool, config, position, liquidity, lock, swap, fee, reward, and operator flows."
-llmsDescription: "Explains the DAMM v2 program event reference for the Meteora cp-amm program. Covers Anchor event-CPI delivery, event authority PDA requirements, pool and config events, position lifecycle events, liquidity and lock events, EvtSwap2 swap payloads, fee and reward events, operator events, deprecated EvtSplitPosition2 compatibility behavior, EvtSplitPosition3 split payloads, fee-parameter decoding formats, and indexing considerations for charting and analytics."
+description: "Turn a DAMM v2 transaction into trades, deposits, claims and locks: how events are delivered, a decoder you can copy and every field."
+llmsDescription: "Reference for the events of the DAMM v2 cp-amm program. Covers event CPI delivery through inner instructions, the one event written as a program log (EvtClaimProtocolFee2), the event authority PDA, an event table with emitting instructions and 8-byte discriminators, a TypeScript decoder built on @meteora-ag/cp-amm-sdk, a field table for every pool, config, position, liquidity, lock, swap, fee, reward and operator event, nested types including SwapResult2 and the split position structs, base fee data decoding and indexing notes on state changes that emit no event."
 ---
 
-The `cp-amm` program emits most Anchor events through event CPI. Use this page when building indexers, analytics pipelines, charting systems, or low-level clients that need to map transactions back to DAMM v2 pool activity.
+Build trade history, liquidity accounting and fee reports from transaction data. This page shows how to read the events of the `cp-amm` program and what every field means.
 
-## Event CPI
+## Delivery
 
-| Item | Value |
-| --- | --- |
-| Program ID | `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` |
-| Event authority PDA seed | `__event_authority` |
-| Event source | Anchor event CPI inner instructions |
-| Client account planning | Event-emitting instructions include `event_authority` and the program account. SDK builders and generated clients derive these accounts. |
-| Swap hot path | The optimized swap entrypoint emits the same Anchor event-CPI payload for `EvtSwap2`. |
-| Log-event exception | `EvtClaimProtocolFee2` is emitted with `emit!`, not event CPI. |
-
-Low-level builders should pass the event authority account and the `cp-amm` program account when the IDL requires them. The program signs the self-CPI with the event authority PDA internally.
-
-## Pool And Config Events
-
-| Event | Emitted by | Payload |
+| Delivery | Events | Where to read it |
 | --- | --- | --- |
-| `EvtCreateConfig` | `create_config` | Static config fees, vault config, pool creator authority, activation type, sqrt price range, collect-fee mode, index, config address, and `permission` (`u128` bitmask). |
-| `EvtCreateDynamicConfig` | `create_dynamic_config` | Dynamic config address, pool creator authority, index, and `permission` (`u128` bitmask). |
-| `EvtCloseConfig` | `close_config` | Config address and admin. |
-| `EvtCreateTokenBadge` | `create_token_badge` | Token mint that received a badge. From release 0.2.6, nothing emits it, because `create_token_badge` fails with `DeprecatedEndpoint`. |
-| `EvtInitializePool` | `initialize_pool`, `initialize_pool_with_dynamic_config`, `initialize_customizable_pool` | Pool address, token mints, creator, payer, alpha vault, fee parameters, sqrt price range, activation fields, token flags, initial token amounts, initial reserves, liquidity, and pool type. |
+| Event CPI | Every event except `EvtClaimProtocolFee2` | An inner instruction in which `cp-amm` calls itself |
+| Program log | `EvtClaimProtocolFee2` | A `Program data:` line in the transaction logs |
 
-`EvtInitializePool` is the primary pool-creation event. Indexers should treat it as the source of pool metadata at creation time, then reconcile current mutable state from the pool account.
+An event CPI instruction holds an 8-byte event tag (`e445a52e51cb9a1d` in hex), the 8-byte event discriminator and the Borsh-encoded fields. Instructions that emit this way take two extra accounts after their own: `event_authority` (PDA with seed `__event_authority`) and `program` (the `cp-amm` program). SDK builders add them for you.
+
+Inner instructions are not cut by the log size limit. Program logs can be truncated, so do not count on `EvtClaimProtocolFee2` being there.
+
+## Reading Events
+
+This reads one transaction and decodes both kinds with the decoders the SDK exports.
+
+```typescript
+import {
+  createSolanaRpc,
+  getBase58Encoder,
+  getBase64Encoder,
+  signature as toSignature,
+  type ReadonlyUint8Array,
+  type Signature,
+} from "@solana/kit";
+import * as sdk from "@meteora-ag/cp-amm-sdk";
+
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+
+// First 8 bytes of every Anchor event CPI instruction
+const EVENT_IX_TAG = "e445a52e51cb9a1d";
+
+// The bytes start at the event discriminator
+function decodeEvent(bytes: ReadonlyUint8Array) {
+  const name = sdk.CpAmmEvent[sdk.identifyCpAmmEvent(bytes)]!;
+  const decoders = sdk as unknown as Record<
+    string,
+    () => { decode(bytes: ReadonlyUint8Array): unknown }
+  >;
+  return { name, data: decoders[`get${name}EventDecoder`]!().decode(bytes) };
+}
+
+async function readEvents(signature: Signature) {
+  const tx = await rpc
+    .getTransaction(signature, {
+      commitment: "confirmed",
+      encoding: "json",
+      maxSupportedTransactionVersion: 1,
+    })
+    .send();
+  if (!tx?.meta) throw new Error(`Transaction ${signature} not found`);
+
+  const keys = [
+    ...tx.transaction.message.accountKeys,
+    ...(tx.meta.loadedAddresses?.writable ?? []),
+    ...(tx.meta.loadedAddresses?.readonly ?? []),
+  ];
+  const events: ReturnType<typeof decodeEvent>[] = [];
+
+  // Event CPI: inner instructions that call cp-amm with the event tag
+  for (const inner of tx.meta.innerInstructions ?? []) {
+    for (const ix of inner.instructions) {
+      if (keys[ix.programIdIndex] !== sdk.CP_AMM_PROGRAM_ADDRESS) continue;
+      const data = getBase58Encoder().encode(ix.data);
+      const tag = Buffer.from(data.slice(0, 8)).toString("hex");
+      if (tag === EVENT_IX_TAG) events.push(decodeEvent(data.slice(8)));
+    }
+  }
+
+  // Log events: "Program data:" lines written while cp-amm is executing
+  const stack: string[] = [];
+  for (const line of tx.meta.logMessages ?? []) {
+    const invoke = /^Program (\w+) invoke \[\d+\]$/.exec(line);
+    if (invoke) stack.push(invoke[1]!);
+    else if (/^Program \w+ (success|failed)/.test(line)) stack.pop();
+    else if (
+      line.startsWith("Program data: ") &&
+      stack.at(-1) === sdk.CP_AMM_PROGRAM_ADDRESS
+    ) {
+      const base64 = line.slice("Program data: ".length);
+      events.push(decodeEvent(getBase64Encoder().encode(base64)));
+    }
+  }
+
+  return events;
+}
+
+console.log(await readEvents(toSignature(process.env.SIGNATURE!)));
+```
+
+Decoded field names are camel case (`reserveAAmount`). The tables below use the IDL names (`reserve_a_amount`).
+
+## All Events
+
+| Event | Emitted by | Discriminator |
+| --- | --- | --- |
+| `EvtInitializePool` | `initialize_pool`, `initialize_pool_with_dynamic_config`, `initialize_customizable_pool` | `e432f655cb428625` |
+| `EvtCreateConfig` | `create_config` | `83cfb4aeb449a536` |
+| `EvtCreateDynamicConfig` | `create_dynamic_config` | `e7c50da4f8d58598` |
+| `EvtCloseConfig` | `close_config` | `241eef2d3a840e05` |
+| `EvtCreateTokenBadge` | `create_token_badge` | `8d788674221c72a0` |
+| `EvtCreatePosition` | `create_position` and the three pool initialization instructions | `9c0f77c61db5dd37` |
+| `EvtClosePosition` | `close_position` | `149190448f8ed6b2` |
+| `EvtUpdateDelegatePermission` | `update_delegate_permission` | `42bc4b9796e8575d` |
+| `EvtLiquidityChange` | `add_liquidity`, `remove_liquidity`, `remove_all_liquidity` | `c5ab4e7fe0d3570d` |
+| `EvtLockPosition` | `lock_position`, `lock_inner_position` | `a83f6c53db5202c8` |
+| `EvtPermanentLockPosition` | `permanent_lock_position` | `918fa2dada50430b` |
+| `EvtSplitPosition3` | `split_position`, `split_position2` | `e875beda55a2cf4e` |
+| `EvtSplitPosition2` | `split_position`, `split_position2` | `a520cbae4864e967` |
+| `EvtSwap2` | `swap`, `swap2` | `bd4233a826507599` |
+| `EvtClaimPositionFee` | `claim_position_fee` | `c6b6b734610c3138` |
+| `EvtClaimProtocolFee2` | `claim_protocol_fee2` | `bb854209cda1540d` |
+| `EvtInitializeReward` | `initialize_reward` | `815bbc03f634b9f9` |
+| `EvtFundReward` | `fund_reward` | `68e9ed7ac7bf7955` |
+| `EvtClaimReward` | `claim_reward` | `da5693c8ebbcd7e7` |
+| `EvtUpdateRewardDuration` | `update_reward_duration` | `958741e781994139` |
+| `EvtUpdateRewardFunder` | `update_reward_funder` | `4c9ad00d2873f692` |
+| `EvtWithdrawIneligibleReward` | `withdraw_ineligible_reward` | `f8d7b84e1fb4b3a8` |
+| `EvtWithdrawDeadLiquidityReward` | `withdraw_dead_liquidity_reward` (only when the amount is above `0`) | `e44296c32a3ea30d` |
+| `EvtSetPoolStatus` | `set_pool_status` | `64d54a035f5be492` |
+| `EvtUpdatePoolFees` | `update_pool_fees` | `4ca5f66666d99c2c` |
+| `EvtZeroPoolRateLimiter` | `zero_pool_rate_limiter` (only when it changes the pool) | `13d2119f90925ecf` |
+
+## Pool and Config Events
+
+### EvtInitializePool
+
+One per new pool. Use it as the source of pool metadata at creation, then read mutable state from the pool account. The same transaction carries an `EvtCreatePosition` for the first position.
+
+Emitted by `initialize_pool`, `initialize_pool_with_dynamic_config`, `initialize_customizable_pool`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The new pool. |
+| `token_a_mint` | `Pubkey` | Token A mint. |
+| `token_b_mint` | `Pubkey` | Token B mint. |
+| `creator` | `Pubkey` | The pool creator. Receives the first position NFT. |
+| `payer` | `Pubkey` | Signer that paid rent and deposited the initial tokens. |
+| `alpha_vault` | `Pubkey` | The Alpha Vault allowed to buy before activation. The default public key means none. |
+| `pool_fees` | `PoolFeeParameters` | Fee parameters in the Borsh layout. See [`PoolFeeParameters`](#poolfeeparameters). |
+| `sqrt_min_price`, `sqrt_max_price` | `u128` | Price range as Q64.64 square-root prices. `0` and `u128::MAX` on a compounding pool. |
+| `activation_type` | `u8` | Unit of `activation_point`: `0` slot, `1` Unix timestamp. |
+| `collect_fee_mode` | `u8` | `0` `BothToken`, `1` `OnlyB`, `2` `Compounding`. |
+| `liquidity` | `u128` | Initial pool liquidity. On a compounding pool it includes the `DEAD_LIQUIDITY` that no position owns. |
+| `sqrt_price` | `u128` | Initial square-root price, Q64.64. On a compounding pool it is recomputed from the two deposited amounts. |
+| `activation_point` | `u64` | Slot or timestamp at which swaps open. |
+| `token_a_flag`, `token_b_flag` | `u8` | Token program of each mint: `0` SPL Token, `1` Token 2022. |
+| `token_a_amount`, `token_b_amount` | `u64` | Amount the vaults received, in each mint's smallest unit. Excludes Token 2022 transfer fees. |
+| `total_amount_a`, `total_amount_b` | `u64` | Amount taken from the payer, including transfer fees. `initialize_customizable_pool` takes at least `1` of each token, so this can be `1` while the matching `token_a_amount` or `token_b_amount` is `0`. |
+| `pool_type` | `u8` | `0` `Permissionless` for `initialize_pool`, `1` `Customizable` for the other two. |
+
+### EvtCreateConfig
+
+A new static config.
+
+Emitted by `create_config`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool_fees` | `PoolFeeParameters` | Fee parameters stored in the config. See [`PoolFeeParameters`](#poolfeeparameters). |
+| `vault_config_key` | `Pubkey` | Alpha Vault base key of the config. The default public key means none. |
+| `pool_creator_authority` | `Pubkey` | The only payer allowed to create pools with this config. The default public key means anyone. |
+| `activation_type` | `u8` | `0` slot, `1` timestamp. |
+| `sqrt_min_price`, `sqrt_max_price` | `u128` | Price range of pools created with this config, Q64.64. |
+| `collect_fee_mode` | `u8` | `0` `BothToken`, `1` `OnlyB`, `2` `Compounding`. |
+| `index` | `u64` | Config index, the seed of the config PDA. |
+| `config` | `Pubkey` | The config account. |
+| `permission` | `u128` | `ConfigPermission` bitmask. `0` means none. |
+
+### EvtCreateDynamicConfig
+
+A new dynamic config.
+
+Emitted by `create_dynamic_config`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `config` | `Pubkey` | The config account. |
+| `pool_creator_authority` | `Pubkey` | Signer required to create pools with this config. |
+| `index` | `u64` | Config index, the seed of the config PDA. |
+| `permission` | `u128` | `ConfigPermission` bitmask. `0` means none. |
+
+### EvtCloseConfig
+
+A config account was closed. Pools created from it are unaffected.
+
+Emitted by `close_config`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `config` | `Pubkey` | The closed config. |
+| `admin` | `Pubkey` | Signer of the instruction, an operator. |
+
+### EvtCreateTokenBadge
+
+Deprecated from release 0.2.6: `create_token_badge` fails with `DeprecatedEndpoint`, so only older transactions carry this event.
+
+Emitted by `create_token_badge`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `token_mint` | `Pubkey` | Mint that received a badge. |
 
 ## Position Events
 
-| Event | Emitted by | Payload |
+### EvtCreatePosition
+
+A new position and its NFT.
+
+Emitted by `create_position` and the three pool initialization instructions.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtCreatePosition` | Pool initialization instructions and `create_position` | Pool, owner, position account, and position NFT mint. |
-| `EvtClosePosition` | `close_position` | Pool, owner, position account, and position NFT mint. |
-| `EvtSplitPosition2` | `split_position`, `split_position2` | Deprecated compatibility event with split amounts and position snapshots without vested-liquidity fields. |
-| `EvtSplitPosition3` | `split_position`, `split_position2` | Current split event with owners, source and destination positions, current sqrt price, split amounts, position snapshots, and split parameters. |
-| `EvtUpdateDelegatePermission` | `update_delegate_permission` | Position, owner, new `permission` bitmask, and the SPL `delegate` on the position NFT account (`None` when no delegate is set). |
+| `pool` | `Pubkey` | The pool. |
+| `owner` | `Pubkey` | Wallet that received the position NFT. |
+| `position` | `Pubkey` | The position account. |
+| `position_nft_mint` | `Pubkey` | Mint of the position NFT. |
 
-New indexers should use `EvtSplitPosition3`. The current split handler emits `EvtSplitPosition2` for backward compatibility, but `EvtSplitPosition3` carries the current payload shape.
+### EvtClosePosition
 
-## Liquidity And Lock Events
+The position account, NFT mint and NFT token account were closed.
 
-| Event | Emitted by | Payload |
+Emitted by `close_position`.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtLiquidityChange` | `add_liquidity`, `remove_liquidity`, `remove_all_liquidity` | Pool, position, owner, token A/B amounts, transfer-fee-included token amounts, reserve snapshots, liquidity delta, token amount thresholds, and `change_type`. |
-| `EvtLockPosition` | `lock_position`, `lock_inner_position` | Pool, position, owner, vesting account, cliff point, period frequency, cliff unlock liquidity, liquidity per period, and number of periods. |
-| `EvtPermanentLockPosition` | `permanent_lock_position` | Pool, position, newly locked liquidity, and total permanent locked liquidity. |
+| `pool` | `Pubkey` | The pool. |
+| `owner` | `Pubkey` | NFT holder that signed. |
+| `position` | `Pubkey` | The closed position. |
+| `position_nft_mint` | `Pubkey` | The closed NFT mint. |
 
-`EvtLiquidityChange.change_type` is `0` for add liquidity and `1` for remove liquidity.
+### EvtUpdateDelegatePermission
+
+The holder replaced the position's delegate bitmask.
+
+Emitted by `update_delegate_permission`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `position` | `Pubkey` | The position. |
+| `owner` | `Pubkey` | NFT holder that signed. |
+| `permission` | `u32` | New `delegate_permission` bitmask. `0` means a delegate can do nothing. |
+| `delegate` | `Option<Pubkey>` | SPL delegate on the NFT token account when the instruction ran. `None` when there is none. |
+
+## Liquidity and Lock Events
+
+### EvtLiquidityChange
+
+Every deposit and withdrawal by a position. Read `change_type` first: it decides the direction of the amounts.
+
+Emitted by `add_liquidity`, `remove_liquidity`, `remove_all_liquidity`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `position` | `Pubkey` | The position. |
+| `owner` | `Pubkey` | Holder of the position NFT, even when a delegate signed. |
+| `token_a_amount`, `token_b_amount` | `u64` | On add, what the vaults received. On remove, what the destination accounts received. Both exclude Token 2022 transfer fees. |
+| `transfer_fee_included_token_a_amount`, `transfer_fee_included_token_b_amount` | `u64` | On add, what left the signer. On remove, what left the vaults. Both include transfer fees. |
+| `reserve_a_amount`, `reserve_b_amount` | `u64` | Pool reserves (`token_a_amount`, `token_b_amount`) after the change. |
+| `liquidity_delta` | `u128` | Liquidity added or removed. |
+| `token_a_amount_threshold`, `token_b_amount_threshold` | `u64` | Limits the caller passed: maximums on add, minimums on remove. |
+| `change_type` | `u8` | `0` add, `1` remove. |
+
+### EvtLockPosition
+
+Unlocked liquidity moved under a vesting schedule.
+
+Emitted by `lock_position`, `lock_inner_position`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `position` | `Pubkey` | The position. |
+| `owner` | `Pubkey` | Holder of the position NFT. |
+| `vesting` | `Pubkey` | The `Vesting` account. For `lock_inner_position` it is the position address. |
+| `cliff_point` | `u64` | Slot or timestamp of the cliff, in the pool's activation unit. Filled with the current point when the caller passed none. |
+| `period_frequency` | `u64` | Slots or seconds between releases. |
+| `cliff_unlock_liquidity` | `u128` | Liquidity released at the cliff. |
+| `liquidity_per_period` | `u128` | Liquidity released each period. |
+| `number_of_period` | `u16` | Number of periods after the cliff. Total locked is `cliff_unlock_liquidity + liquidity_per_period * number_of_period`. |
+
+### EvtPermanentLockPosition
+
+Unlocked liquidity became permanently locked.
+
+Emitted by `permanent_lock_position`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `position` | `Pubkey` | The position. |
+| `lock_liquidity_amount` | `u128` | Liquidity locked by this instruction. |
+| `total_permanent_locked_liquidity` | `u128` | Permanently locked liquidity of the whole pool after this instruction. |
+
+### EvtSplitPosition3
+
+One position moved part of its holdings to another. Index this event for splits.
+
+Emitted by `split_position`, `split_position2`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `first_owner` | `Pubkey` | Holder of the source position. |
+| `second_owner` | `Pubkey` | Holder of the destination position. |
+| `first_position` | `Pubkey` | Source position. |
+| `second_position` | `Pubkey` | Destination position. |
+| `current_sqrt_price` | `u128` | Pool square-root price at the split, Q64.64. |
+| `amount_splits` | `SplitAmountInfo2` | Amounts moved from source to destination. See [`SplitAmountInfo2`](#splitamountinfo2). |
+| `first_position_info`, `second_position_info` | `SplitPositionInfo2` | State of each position after the split. See [`SplitPositionInfo2`](#splitpositioninfo2). |
+| `split_position_parameters` | `SplitPositionParameters3` | Shares requested, as numerators over `1_000_000_000`. See [`SplitPositionParameters3`](#splitpositionparameters3). |
+
+### EvtSplitPosition2
+
+Deprecated. Emitted next to `EvtSplitPosition3` for older consumers. It has no vested liquidity fields.
+
+Emitted by `split_position`, `split_position2`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `first_owner` | `Pubkey` | Holder of the source position. |
+| `second_owner` | `Pubkey` | Holder of the destination position. |
+| `first_position` | `Pubkey` | Source position. |
+| `second_position` | `Pubkey` | Destination position. |
+| `current_sqrt_price` | `u128` | Pool square-root price at the split, Q64.64. |
+| `amount_splits` | `SplitAmountInfo` | Amounts moved. See [`SplitAmountInfo`](#splitamountinfo). |
+| `first_position_info`, `second_position_info` | `SplitPositionInfo` | State of each position after the split. See [`SplitPositionInfo`](#splitpositioninfo). |
+| `split_position_parameters` | `SplitPositionParameters2` | Shares requested. See [`SplitPositionParameters2`](#splitpositionparameters2). |
 
 ## Swap Events
 
-| Event | Emitted by | Payload |
+### EvtSwap2
+
+One per swap. Use it for trades, volume and candles: it separates transfer fees, the trading fee and each fee share, which token transfer logs cannot.
+
+The trading fee is charged in the output token when `collect_fee_mode` is `0`, and in token B when it is `1` or `2`.
+
+Emitted by `swap`, `swap2`.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtSwap2` | `swap`, `swap2` | Pool, trade direction, collect-fee mode, referral flag, swap parameters, swap result, transfer-fee fields, timestamp, and reserve snapshots. |
+| `pool` | `Pubkey` | The pool. |
+| `trade_direction` | `u8` | `0` token A to token B, `1` token B to token A. |
+| `collect_fee_mode` | `u8` | `0` `BothToken`, `1` `OnlyB`, `2` `Compounding`. |
+| `has_referral` | `bool` | A referral token account was passed. |
+| `params` | `SwapParameters2` | What the caller asked for. See [`SwapParameters2`](#swapparameters2). A `swap` instruction shows up as `swap_mode` `0`. |
+| `swap_result` | `SwapResult2` | What the pool computed. See [`SwapResult2`](#swapresult2). |
+| `included_transfer_fee_amount_in` | `u64` | Amount debited from the input token account, including any transfer fee. The amount actually consumed on a partial fill. |
+| `included_transfer_fee_amount_out` | `u64` | Amount sent out of the output vault, before the transfer fee. |
+| `excluded_transfer_fee_amount_out` | `u64` | Amount the output token account received, after the transfer fee. |
+| `current_timestamp` | `u64` | Unix time of the swap, in seconds. |
+| `reserve_a_amount`, `reserve_b_amount` | `u64` | Pool reserves after the swap. |
 
-`EvtSwap2` is the canonical swap event for charting and analytics. Prefer it over SPL token transfer logs because DAMM v2 swaps can include Token-2022 transfer fees, protocol fees, compounding fees, and referral fees.
+## Fee and Reward Events
 
-| Field | Meaning |
-| --- | --- |
-| `trade_direction` | `0` means token A to token B. `1` means token B to token A. |
-| `has_referral` | Whether a referral account participated in the swap. |
-| `params.amount_0` | Input amount for exact-in and partial-fill swaps. Desired output amount for exact-out swaps. |
-| `params.amount_1` | Minimum output for exact-in and partial-fill swaps. Maximum input for exact-out swaps. |
-| `params.swap_mode` | `0` exact in, `1` partial fill, `2` exact out. |
-| `swap_result.included_fee_input_amount` | Input amount including transfer fee accounting. |
-| `swap_result.excluded_fee_input_amount` | Input amount after excluded transfer fee accounting. |
-| `swap_result.amount_left` | Unused input for partial-fill or exact-out execution. |
-| `swap_result.output_amount` | Swap output amount before external transfer-fee effects. |
-| `swap_result.next_sqrt_price` | Pool sqrt price after the swap. |
-| `swap_result.claiming_fee` | LP fee component. |
-| `swap_result.protocol_fee` | Protocol fee component. |
-| `swap_result.compounding_fee` | Compounding fee component. |
-| `swap_result.referral_fee` | Referral fee component. |
-| `included_transfer_fee_amount_in` | Transfer fee included on input side. |
-| `included_transfer_fee_amount_out` | Transfer fee included on output side. |
-| `excluded_transfer_fee_amount_out` | Output amount excluded by transfer fee accounting. |
-| `reserve_a_amount`, `reserve_b_amount` | Pool reserve snapshots after execution. |
+### EvtClaimPositionFee
 
-## Fee And Reward Events
+A position claimed its LP fees. Amounts are what left the vaults, so a Token 2022 transfer fee reduces what arrives. Both can be `0`.
 
-| Event | Emitted by | Payload |
+Emitted by `claim_position_fee`.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtClaimPositionFee` | `claim_position_fee` | Pool, position, owner, claimed token A fee, and claimed token B fee. |
-| `EvtClaimProtocolFee` | Historical `claim_protocol_fee` | Pool and protocol fee amounts claimed from token A and token B. Kept for historical transactions. New claims use `claim_protocol_fee2`. |
-| `EvtClaimProtocolFee2` | `claim_protocol_fee2` | Pool, receiver token account, token mint, and claimed amount for one pool token. |
-| `EvtInitializeReward` | `initialize_reward` | Pool, reward mint, funder, creator, reward index, and reward duration. |
-| `EvtFundReward` | `fund_reward` | Pool, funder, reward mint, reward index, funded amount, transfer-fee-excluded input amount, reward duration end, previous reward rate, and new reward rate. |
-| `EvtClaimReward` | `claim_reward` | Pool, position, owner, reward mint, reward index, and claimed reward amount. |
-| `EvtUpdateRewardDuration` | `update_reward_duration` | Pool, reward index, old duration, and new duration. |
-| `EvtUpdateRewardFunder` | `update_reward_funder` | Pool, reward index, old funder, and new funder. |
-| `EvtWithdrawIneligibleReward` | `withdraw_ineligible_reward` | Pool, reward mint, and withdrawn amount. |
-| `EvtWithdrawDeadLiquidityReward` | `withdraw_dead_liquidity_reward` | Pool, reward mint, and amount paid to the funder for the `DEAD_LIQUIDITY` reward share. |
+| `pool` | `Pubkey` | The pool. |
+| `position` | `Pubkey` | The position. |
+| `owner` | `Pubkey` | Holder of the position NFT. |
+| `fee_a_claimed`, `fee_b_claimed` | `u64` | Fees paid out, in each mint's smallest unit. |
 
-Reward indexes are limited to the two DAMM v2 reward slots, `0` and `1`.
+### EvtClaimProtocolFee2
+
+The protocol claimed one token of its fees. This event is a program log, not an inner instruction. A claim of `0` emits nothing.
+
+Emitted by `claim_protocol_fee2`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `receiver_token_account` | `Pubkey` | Token account that received the fees. |
+| `token_mint` | `Pubkey` | Mint claimed, token A or token B of the pool. |
+| `amount` | `u64` | Amount that left the vault, before any transfer fee. |
+
+### EvtInitializeReward
+
+A reward slot was opened. No tokens move until `EvtFundReward`.
+
+Emitted by `initialize_reward`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `reward_mint` | `Pubkey` | Reward token mint. |
+| `funder` | `Pubkey` | Wallet allowed to fund this slot. |
+| `creator` | `Pubkey` | Signer that initialized the slot. |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `reward_duration` | `u64` | Length of each campaign in seconds. |
+
+### EvtFundReward
+
+A campaign started or restarted. The new rate covers this funding, what was left of a running campaign and any carried forward amount.
+
+Emitted by `fund_reward`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `funder` | `Pubkey` | Funder that signed. |
+| `mint_reward` | `Pubkey` | Reward mint. |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `amount` | `u64` | Amount from this funding after the transfer fee, plus any carried forward ineligible reward. It does not include the remainder of a running campaign. |
+| `transfer_fee_excluded_amount_in` | `u64` | Amount the vault received from this funding, after the transfer fee. |
+| `reward_duration_end` | `u64` | Unix timestamp at which the campaign ends. |
+| `pre_reward_rate`, `post_reward_rate` | `u128` | Emission rate before and after, in smallest units per second as Q64.64. |
+
+### EvtClaimReward
+
+A position claimed a reward.
+
+Emitted by `claim_reward`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `position` | `Pubkey` | The position. |
+| `owner` | `Pubkey` | Holder of the position NFT. |
+| `mint_reward` | `Pubkey` | Reward mint. |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `total_reward` | `u64` | Pending reward cleared, before any transfer fee. Can be `0`. If the reward vault was frozen and the caller skipped, nothing was transferred. |
+
+### EvtUpdateRewardDuration
+
+The campaign length changed. It applies from the next funding.
+
+Emitted by `update_reward_duration`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `old_reward_duration`, `new_reward_duration` | `u64` | Duration in seconds. |
+
+### EvtUpdateRewardFunder
+
+The funder of a slot changed.
+
+Emitted by `update_reward_funder`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `reward_index` | `u8` | Slot, `0` or `1`. |
+| `old_funder`, `new_funder` | `Pubkey` | Funder before and after. |
+
+### EvtWithdrawIneligibleReward
+
+The funder took back rewards emitted while the pool had no liquidity.
+
+Emitted by `withdraw_ineligible_reward`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `reward_mint` | `Pubkey` | Reward mint. |
+| `amount` | `u64` | Amount that left the vault. Can be `0`. |
+
+### EvtWithdrawDeadLiquidityReward
+
+The funder took the reward share of the `DEAD_LIQUIDITY` on a compounding pool.
+
+Emitted by `withdraw_dead_liquidity_reward` (only when the amount is above `0`).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `reward_mint` | `Pubkey` | Reward mint. |
+| `amount` | `u64` | Amount paid to the funder. |
 
 ## Operator Events
 
-| Event | Emitted by | Payload |
+### EvtSetPoolStatus
+
+A pool was disabled or enabled.
+
+Emitted by `set_pool_status`.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtSetPoolStatus` | `set_pool_status` | Pool and status byte. |
-| `EvtUpdatePoolFees` | `update_pool_fees` | Pool, operator, and update parameters. |
-| `EvtZeroPoolRateLimiter` | `zero_pool_rate_limiter` | Pool and operator. Emitted only when the instruction changes the pool. Added in release 0.2.6. |
+| `pool` | `Pubkey` | The pool. |
+| `status` | `u8` | `0` enabled, `1` disabled. |
 
-`EvtUpdatePoolFees.params.cliff_fee_numerator` is optional. `EvtUpdatePoolFees.params.dynamic_fee` is also optional; `None` skips dynamic-fee updates, while a default dynamic-fee value disables dynamic fees.
+### EvtUpdatePoolFees
 
-## Fee Parameter Decoding
+An operator changed pool fees. Fields left as `None` did not change.
 
-`EvtInitializePool.pool_fees.base_fee.data` uses the Borsh event format. Pool account state uses the Pod-aligned account format.
+Emitted by `update_pool_fees`.
 
-| Source | Format | TypeScript decoder family |
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtInitializePool` event | Borsh | `decodeFeeTimeSchedulerParams`, `decodeFeeRateLimiterParams`, `decodeFeeMarketCapSchedulerParams` |
-| Pool state account | Pod-aligned | `decodePodAlignedFeeTimeScheduler`, `decodePodAlignedFeeRateLimiter`, `decodePodAlignedFeeMarketCapScheduler` |
+| `pool` | `Pubkey` | The pool. |
+| `operator` | `Pubkey` | Operator wallet that signed. |
+| `params` | `UpdatePoolFeesParameters` | The requested change. See [`UpdatePoolFeesParameters`](#updatepoolfeesparameters). |
 
-Choose the decoder from the pool fee mode. Do not decode an event payload with a pool-state decoder, or pool account data with an event decoder.
+### EvtZeroPoolRateLimiter
+
+The unused rate limiter fields of a `RateLimiter` pool were set to `0`. The fee charged is unchanged.
+
+Emitted by `zero_pool_rate_limiter` (only when it changes the pool).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | The pool. |
+| `operator` | `Pubkey` | Operator wallet that signed. |
+
+## Shared Types
+
+### PoolFeeParameters
+
+Fee parameters in `EvtInitializePool` and `EvtCreateConfig`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `base_fee` | `BaseFeeParameters` | 27 bytes of Borsh-encoded base fee parameters in `data`. See [Base Fee Data](#base-fee-data). |
+| `compounding_fee_bps` | `u16` | Share of the LP fee added to reserves on a compounding pool, in basis points. `0` on other modes. |
+| `padding` | `u8` | Unused. |
+| `dynamic_fee` | `Option<DynamicFeeParameters>` | `None` when the dynamic fee is off. See [`DynamicFeeParameters`](#dynamicfeeparameters). |
+
+### DynamicFeeParameters
+
+Volatility fee settings. In `EvtUpdatePoolFees`, a value with every field `0` turns the dynamic fee off.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `bin_step` | `u16` | Price step used to measure volatility, in basis points. Always `1`. |
+| `bin_step_u128` | `u128` | `bin_step` as a Q64.64 fraction. Always `1844674407370955`. |
+| `filter_period` | `u16` | Seconds during which consecutive swaps keep the same price reference. |
+| `decay_period` | `u16` | Seconds after which accumulated volatility resets to `0`. |
+| `reduction_factor` | `u16` | Share of accumulated volatility kept between the two periods, in basis points. |
+| `max_volatility_accumulator` | `u32` | Cap on accumulated volatility. |
+| `variable_fee_control` | `u32` | Multiplier that turns volatility into a fee. |
+
+### SwapParameters2
+
+The meaning of the two amounts depends on `swap_mode`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `amount_0` | `u64` | Input amount for exact in and partial fill. Output amount for exact out. |
+| `amount_1` | `u64` | Minimum output for exact in and partial fill. Maximum input for exact out. |
+| `swap_mode` | `u8` | `0` exact in, `1` partial fill, `2` exact out. |
+
+### SwapResult2
+
+Amounts here are what the pool sees, after the input transfer fee and before the output transfer fee.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `included_fee_input_amount` | `u64` | Input the pool took, including the trading fee when the fee is charged on the input. |
+| `excluded_fee_input_amount` | `u64` | Input that traded against the liquidity, without the trading fee. Equal to `included_fee_input_amount` when the fee is charged on the output. |
+| `amount_left` | `u64` | Input not used by a partial fill. Measured on the amount traded against the liquidity. |
+| `output_amount` | `u64` | Output after the trading fee. |
+| `next_sqrt_price` | `u128` | Square-root price after the swap, Q64.64. |
+| `claiming_fee` | `u64` | LP share that positions can claim. |
+| `protocol_fee` | `u64` | Protocol share, after the referral share is taken out. |
+| `compounding_fee` | `u64` | LP share added to the token B reserve on a compounding pool. |
+| `referral_fee` | `u64` | Share paid to the referral token account. `0` without one. |
+
+### SplitAmountInfo2
+
+Amounts moved to the destination position.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `permanent_locked_liquidity` | `u128` | Permanently locked liquidity. |
+| `unlocked_liquidity` | `u128` | Unlocked liquidity. |
+| `vested_liquidity` | `u128` | Inner vesting liquidity still locked on the destination. |
+| `fee_a`, `fee_b` | `u64` | Pending LP fees. |
+| `reward_0`, `reward_1` | `u64` | Pending rewards of slot `0` and slot `1`. |
+
+### SplitPositionInfo2
+
+A position after the split.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `unlocked_liquidity` | `u128` | Liquidity that can be withdrawn. |
+| `permanent_locked_liquidity` | `u128` | Liquidity locked forever. |
+| `vested_liquidity` | `u128` | Liquidity still under vesting. |
+| `fee_a`, `fee_b` | `u64` | Pending LP fees. |
+| `reward_0`, `reward_1` | `u64` | Pending rewards. |
+
+### SplitPositionParameters3
+
+Numerators over `1_000_000_000`, so `500_000_000` is half.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `unlocked_liquidity_numerator` | `u32` | Share of unlocked liquidity. |
+| `permanent_locked_liquidity_numerator` | `u32` | Share of permanently locked liquidity. |
+| `fee_a_numerator`, `fee_b_numerator` | `u32` | Share of pending fees. |
+| `reward_0_numerator`, `reward_1_numerator` | `u32` | Share of pending rewards. |
+| `inner_vesting_liquidity_numerator` | `u32` | Share of the inner vesting schedule. |
+
+### SplitAmountInfo
+
+Used by `EvtSplitPosition2`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `permanent_locked_liquidity` | `u128` | Permanently locked liquidity moved. |
+| `unlocked_liquidity` | `u128` | Unlocked liquidity moved. |
+| `fee_a`, `fee_b` | `u64` | Pending fees moved. |
+| `reward_0`, `reward_1` | `u64` | Pending rewards moved. |
+
+### SplitPositionInfo
+
+Used by `EvtSplitPosition2`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `liquidity` | `u128` | Total liquidity: unlocked, vested and permanently locked. |
+| `fee_a`, `fee_b` | `u64` | Pending LP fees. |
+| `reward_0`, `reward_1` | `u64` | Pending rewards. |
+
+### SplitPositionParameters2
+
+Used by `EvtSplitPosition2`. Numerators over `1_000_000_000`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `unlocked_liquidity_numerator` | `u32` | Share of unlocked liquidity. |
+| `permanent_locked_liquidity_numerator` | `u32` | Share of permanently locked liquidity. |
+| `fee_a_numerator`, `fee_b_numerator` | `u32` | Share of pending fees. |
+| `reward_0_numerator`, `reward_1_numerator` | `u32` | Share of pending rewards. |
+
+### UpdatePoolFeesParameters
+
+`None` leaves a setting as it is.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `cliff_fee_numerator` | `Option<u64>` | New base fee numerator over `1_000_000_000`. |
+| `dynamic_fee` | `Option<DynamicFeeParameters>` | New dynamic fee settings. All fields `0` turns it off. |
+| `compounding_fee_bps` | `Option<u16>` | New compounding share in basis points. |
+
+## Base Fee Data
+
+`pool_fees.base_fee.data` in `EvtInitializePool` and `EvtCreateConfig` uses the Borsh layout. Pool and config accounts store the same settings in a different, aligned layout. Use the decoder that matches the source.
+
+| Source | TypeScript decoders |
+| --- | --- |
+| Event | `decodeFeeTimeSchedulerParams`, `decodeFeeMarketCapSchedulerParams`, `decodeFeeRateLimiterParams` |
+| Pool or config account | `decodePodAlignedFeeTimeScheduler`, `decodePodAlignedFeeMarketCapScheduler`, `decodePodAlignedFeeRateLimiter` |
+
+The base fee mode is byte `26` of the event data and byte `8` of the account data. The values are listed under [Base Fee Data](/developer-guides/damm-v2/program/accounts#base-fee-data) on the accounts page.
 
 ## Indexing Notes
 
-| Use case | Event to index |
+| You are tracking | Read |
 | --- | --- |
-| Pool discovery | `EvtInitializePool` |
-| Position lifecycle | `EvtCreatePosition`, `EvtClosePosition` |
-| LP accounting | `EvtLiquidityChange`, `EvtClaimPositionFee` |
-| Protocol fees | `EvtClaimProtocolFee2`. Historical `EvtClaimProtocolFee` for older `claim_protocol_fee` transactions. |
-| Swap history and candles | `EvtSwap2` |
-| Rewards | `EvtInitializeReward`, `EvtFundReward`, `EvtClaimReward`, `EvtUpdateRewardDuration`, `EvtUpdateRewardFunder`, `EvtWithdrawIneligibleReward`, `EvtWithdrawDeadLiquidityReward` |
-| Position delegates | `EvtUpdateDelegatePermission` |
-| Locks and vesting | `EvtLockPosition`, `EvtPermanentLockPosition`, `EvtSplitPosition3` |
-| Operator changes | `EvtSetPoolStatus`, `EvtUpdatePoolFees`, `EvtZeroPoolRateLimiter`, config events |
+| New pools | `EvtInitializePool` |
+| Positions | `EvtCreatePosition`, `EvtClosePosition` and the split events. A position NFT can also be transferred with a plain token transfer, which emits no event |
+| Deposits and withdrawals | `EvtLiquidityChange` |
+| LP fee claims | `EvtClaimPositionFee` |
+| Swaps and candles | `EvtSwap2` |
+| Protocol fee claims | `EvtClaimProtocolFee2`. Older transactions can carry `EvtClaimProtocolFee`, from the removed `claim_protocol_fee` instruction, with the amounts claimed of both tokens |
+| Rewards | The reward events above |
+| Locks | `EvtLockPosition`, `EvtPermanentLockPosition` |
 
-Most events include `pool` and can be joined directly to pool state. Config and token-badge events do not necessarily include a pool, so index them by config address or token mint.
+Some changes emit no event. Reload the account if you depend on them:
+
+| Change | Instruction |
+| --- | --- |
+| Vested liquidity becomes unlocked | `refresh_vesting`, and the release of inner vesting during a removal, lock or split |
+| Base fee parameters replaced | `fix_pool_fee_params` |
+| Legacy token badge closed | `close_token_badge` |
+| Operator account created or closed | `create_operator_account`, `close_operator_account` |

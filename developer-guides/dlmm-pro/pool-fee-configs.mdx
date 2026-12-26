@@ -33,7 +33,7 @@ Three rules follow from how static-config pools are created:
 
 - A pool address comes from the config and the mint pair, so each config allows one pool per pair. Two pools for the same pair need two different configs.
 - A static-config pool has no `ActivationAccess` extension. It is open for swaps, deposits and withdrawals as soon as it is created, and its activation point is the moment of creation. A time scheduler therefore starts counting when the pool is created.
-- A static-config pool has no partner, and the protocol takes 10% of the LP part of each fee. See [Fees](/core-products/dlmm-pro/fees#where-the-fee-goes).
+- A static-config pool has no partner, and the protocol takes 10% of the LP part of each fee. See [Fees](/core-products/dlmm-pro/fees#fee-split).
 
 On a config whose `collect_fee_mode` is `OnlyY`, token Y must be wrapped SOL, USDC or a mint with a token badge. See [Token 2022 Support](/core-products/dlmm-pro/token-2022-support#fee-token-rule).
 
@@ -151,7 +151,7 @@ For example, tick spacing 16 with a 0.15% base fee is tier 12. A config for that
 Derive the address from the index, then read the account to confirm it holds the settings you expect before creating a pool:
 
 ```typescript
-import { Connection } from "@solana/web3.js";
+import { createSolanaRpc } from "@solana/kit";
 import {
   CollectFeeMode,
   DlmmProClient,
@@ -160,8 +160,8 @@ import {
   isSupportExtension,
 } from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const client = new DlmmProClient(connection);
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const client = new DlmmProClient(rpc);
 
 const extension = 1; // LiquidityMining
 const schedule = 5; // exponential from 50%
@@ -169,10 +169,10 @@ const tier = 12; // tick spacing 16, 0.15%
 const variant = 1; // OnlyY, dynamic fee on
 const index = 924 * extension + 132 * schedule + 4 * tier + variant;
 
-const config = deriveStaticConfig(index);
+const config = await deriveStaticConfig(index);
 const staticConfig = await client.state.fetchStaticConfig(config);
 
-console.log(config.toBase58());
+console.log(config);
 console.log("tick spacing", staticConfig.tickSpacing);
 console.log("OnlyY", staticConfig.collectFeeMode === CollectFeeMode.OnlyY);
 console.log(
@@ -189,45 +189,73 @@ The formula describes the configs listed on this page. A config created later ma
 To read the current set of configs from the chain, fetch every `StaticConfig` account. This uses `getProgramAccounts`, which some public RPC endpoints limit or disable.
 
 ```typescript
-import { Connection, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
 import {
-  DlmmProClient,
+  createSolanaRpc,
+  decodeAccount,
+  getBase58Decoder,
+  parseBase64RpcAccount,
+  type Base58EncodedBytes,
+} from "@solana/kit";
+import {
+  DEFAULT_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+  STATIC_CONFIG_DISCRIMINATOR,
   getBaseFeeNumerator,
   getSqrtPriceFromTickId,
+  getStaticConfigDecoder,
 } from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const client = new DlmmProClient(connection);
+const rpc = createSolanaRpc(process.env.RPC_URL!);
 
-const configs = await client.program.account.staticConfig.all();
-configs.sort((a, b) => a.account.index.cmp(b.account.index));
+const accounts = await rpc
+  .getProgramAccounts(DLMM_PRO_PROGRAM_ADDRESS, {
+    encoding: "base64",
+    filters: [
+      {
+        memcmp: {
+          offset: 0n,
+          bytes: getBase58Decoder().decode(
+            STATIC_CONFIG_DISCRIMINATOR,
+          ) as Base58EncodedBytes,
+          encoding: "base58",
+        },
+      },
+    ],
+  })
+  .send();
+const configs = accounts.map(({ pubkey, account }) =>
+  decodeAccount(
+    parseBase64RpcAccount(pubkey, account),
+    getStaticConfigDecoder(),
+  ),
+);
+configs.sort((a, b) => Number(a.data.index - b.data.index));
 
 const sqrtPrice = getSqrtPriceFromTickId(0);
-for (const { publicKey, account } of configs) {
-  const { baseFee, dynamicFee } = account.feeConfig;
+for (const { address, data } of configs) {
+  const { baseFee, dynamicFee } = data.feeConfig;
   // Fee at the activation point, and long after every period has passed
   const startingFee = getBaseFeeNumerator(
     baseFee,
-    new BN(0),
-    new BN(0),
+    0n,
+    0n,
     sqrtPrice,
     sqrtPrice,
   );
   const settledFee = getBaseFeeNumerator(
     baseFee,
-    new BN(1_000_000_000_000),
-    new BN(0),
+    1_000_000_000_000n,
+    0n,
     sqrtPrice,
     sqrtPrice,
   );
   console.log({
-    index: account.index.toString(),
-    address: publicKey.toBase58(),
-    public: account.poolCreatorAuthority.equals(PublicKey.default),
-    tickSpacing: account.tickSpacing,
-    collectFeeMode: account.collectFeeMode,
-    extensions: account.extensions,
+    index: data.index.toString(),
+    address,
+    public: data.poolCreatorAuthority === DEFAULT_ADDRESS,
+    tickSpacing: data.tickSpacing,
+    collectFeeMode: data.collectFeeMode,
+    extensions: data.extensions,
     baseFeeMode: baseFee.baseFeeMode,
     startingFee: startingFee.toString(),
     settledFee: settledFee.toString(),
@@ -236,7 +264,7 @@ for (const { publicKey, account } of configs) {
 }
 ```
 
-Without `getProgramAccounts`, derive the addresses with `deriveStaticConfig` for a range of indexes and read them with `getMultipleAccountsInfo`, 100 addresses per call.
+Without `getProgramAccounts`, derive the addresses with `deriveStaticConfig` for a range of indexes and read them with `getMultipleAccounts`, 100 addresses per call.
 
 ## Static Config Addresses
 
@@ -2188,7 +2216,7 @@ A dynamic config does not fix a pool's settings. It authorizes one wallet, its `
 | `permission` | Bitmask. Bit 0, `CreatePoolWithoutMintValidation`, skips the token badge and Token 2022 extension checks for the config's pools. The `OnlyY` rule for token Y still applies. |
 | `partner_fee_bps` | Share of the protocol fee that accrues to the partner on the config's pools. An operator can change it per pool later. |
 
-With a dynamic config, the creator passes the pool's fee schedule, dynamic fee, tick spacing, fee token, initial price, activation type, activation point, extensions and activation rules in the instruction. The [instruction reference](/developer-guides/dlmm-pro/program/instructions) lists each parameter and the limits the program enforces, and [Pool Parameters with a Dynamic Config](/developer-guides/dlmm-pro/typescript-sdk/reference#pool-parameters-with-a-dynamic-config) shows them in the SDK.
+With a dynamic config, the creator passes the pool's fee schedule, dynamic fee, tick spacing, fee token, initial price, activation type, activation point, extensions and activation rules in the instruction. The [instruction reference](/developer-guides/dlmm-pro/program/instructions) lists each parameter and the limits the program enforces, and [`initializePoolWithDynamicConfig`](/developer-guides/dlmm-pro/typescript-sdk/reference/pool-functions#initializepoolwithdynamicconfig) shows them in the SDK.
 
 Dynamic configs are created by Meteora for one authority at a time and are not listed here. Launchpads and integrators that want one can ask in the [Meteora Discord](https://discord.gg/meteora).
 

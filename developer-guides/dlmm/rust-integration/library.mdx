@@ -1,23 +1,22 @@
 ---
-title: "DLMM Rust Integration Library"
+title: "Quote DLMM Swaps in Rust"
 sidebarTitle: "Library"
-description: "Learn how to use the DLMM Rust library for installation, account decoding, PDA helpers, bin arrays, swap quotes, and tests."
-llmsDescription: "Explains the DLMM Rust integration library in the MeteoraAg/dlmm-sdk commons crate. Covers installation, provided modules, program ID, account decoding, PDA helpers, bin arrays, swap quote math, building swap instructions, Token 2022 remaining-account handling, position and limit order reads, program-test helpers, integration testing patterns, best practices, and why the library is intended for off-chain clients rather than CPI execution."
+description: "Quote DLMM swaps in Rust against live pool state, then build the instruction with the same crate."
+llmsDescription: "Explains the DLMM Rust integration library in the MeteoraAg/dlmm-sdk commons crate. Covers installation, provided modules, program ID, account decoding, PDA helpers, bin arrays, swap quote math, building swap instructions, Token 2022 remaining-account handling, position and limit order reads, program-test helpers, integration testing patterns, best practices and why the library is intended for off-chain clients rather than CPI execution."
 ---
 
-Use the `commons` crate when you need Rust tooling around DLMM.
+Use the `commons` crate to quote DLMM swaps, derive addresses, decode accounts and build instructions from off-chain Rust, such as a router or a backend. To call DLMM from inside a program, see [CPI](/developer-guides/dlmm/rust-integration/cpi).
 
 ## Install
 
-If your project is in the same workspace as `dlmm-sdk`, depend on the local
-crate by path:
+The crate is not published to crates.io. Clone [dlmm-sdk](https://github.com/MeteoraAg/dlmm-sdk) next to your project and depend on it by path:
 
 ```toml
 [dependencies]
 commons = { path = "../dlmm-sdk/commons" }
 ```
 
-The crate uses the generated Anchor client module from the DLMM IDL:
+The current version is `commons` 0.3.4, built on Anchor 0.31 and Solana 2.1 crates. It includes a client generated from the DLMM IDL:
 
 ```rust
 use commons::dlmm;
@@ -29,17 +28,17 @@ use commons::{derive_bin_array_pda, quote_exact_in, BinArrayExtension, LbPairExt
 
 | Module | Main exports | Use |
 | --- | --- | --- |
-| `dlmm` | Generated accounts, instructions, args, and types from the DLMM IDL. | Build off-chain instructions or decode IDL account layouts. |
+| `dlmm` | Generated accounts, instructions, args and types from the DLMM IDL. | Build off-chain instructions or decode IDL account layouts. |
 | `quote` | `quote_exact_in`, `quote_exact_out`, `get_bin_array_pubkeys_for_swap`. | Quote swaps in Rust before building a transaction. |
-| `pda` | `derive_lb_pair_with_preset_parameter_key`, `derive_bin_array_pda`, `derive_position_pda`, `derive_reserve_pda`, and related helpers. | Derive DLMM PDAs without duplicating seed logic. |
-| `extensions` | `LbPairExtension`, `BinArrayExtension`, `BinExtension`, `PositionExtension`, `DynamicPosition`, `LimitOrderExtension`. | Work with decoded account data using higher-level methods. |
-| `token_2022` | Transfer-fee math and transfer-hook account helpers. | Build Token-2022-aware quotes and remaining account lists. |
-| `account_filters` | `position_filter_by_wallet_and_pair`, `limit_order_filter_by_owner_and_pair`. | Query user positions and limit orders with memcmp filters. |
+| `pda` | `derive_lb_pair_with_preset_parameter_key`, `derive_bin_array_pda`, `derive_position_pda`, `derive_reserve_pda` and related helpers. | Derive DLMM PDAs without duplicating seed logic. |
+| `extensions` | `LbPairExtension`, `BinArrayExtension`, `BinExtension`, `PositionExtension`, `DynamicPosition`, `LimitOrderExtension`. | Work with decoded accounts through higher-level methods. |
+| `token_2022` | Transfer fee math and transfer hook account helpers. | Quote Token 2022 swaps and build remaining account lists. |
+| `account_filters` | `position_filter_by_wallet_and_pair`, `limit_order_filter_by_owner_and_pair`. | Find the positions and limit orders of a wallet with `memcmp` filters. |
 | `rpc_client_extension` | `RpcClientExtension`. | Fetch and deserialize accounts with one async helper. |
 
 ## Program ID
 
-The generated `dlmm` module points at the public DLMM program:
+`dlmm::ID` is `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`, the DLMM program on mainnet and devnet:
 
 ```rust
 use commons::dlmm;
@@ -47,20 +46,9 @@ use commons::dlmm;
 let program_id = dlmm::ID;
 ```
 
-Mainnet and devnet use the same public program ID:
-
-```rust
-pub const DLMM_PROGRAM_ID: &str = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
-```
-
 ## Account Decoding
 
-The generated `commons::dlmm` module exposes IDL account types such as
-`LbPair`, `BinArray`, `BinArrayBitmapExtension`, `PositionV2`, and
-`LimitOrder`.
-
-Use `pod_read_unaligned_skip_disc` for zero-copy account layouts that start with
-the Anchor 8-byte discriminator:
+`commons::dlmm::accounts` has a type for every account, such as `LbPair`, `BinArray`, `BinArrayBitmapExtension`, `PositionV2` and `LimitOrder`. Decode one with `pod_read_unaligned_skip_disc`:
 
 ```rust
 use commons::dlmm::accounts::LbPair;
@@ -72,12 +60,11 @@ fn decode_lb_pair(account: &Account) -> anyhow::Result<LbPair> {
 }
 ```
 
-The helper checks that the account data is long enough, skips the discriminator,
-and reads exactly `size_of::<T>()` bytes.
+The helper checks that the data is long enough, skips the 8-byte discriminator and reads exactly `size_of::<T>()` bytes. It does not check the owner of the account or its discriminator.
 
 ## PDA Helpers
 
-Use `commons::pda` helpers instead of duplicating DLMM seeds:
+Derive addresses with the crate, so you do not repeat the seeds in your code:
 
 ```rust
 use commons::{
@@ -87,36 +74,33 @@ use commons::{
 use solana_sdk::pubkey::Pubkey;
 
 let lb_pair = Pubkey::new_unique();
-let owner = Pubkey::new_unique();
+let base = Pubkey::new_unique();
 let token_x_mint = Pubkey::new_unique();
 
 let (oracle, _) = derive_oracle_pda(lb_pair);
 let (bitmap_extension, _) = derive_bin_array_bitmap_extension(lb_pair);
 let (bin_array, _) = derive_bin_array_pda(lb_pair, 0);
 let (reserve_x, _) = derive_reserve_pda(token_x_mint, lb_pair);
-let (position, _) = derive_position_pda(lb_pair, owner, -34, 69);
+let (position, _) = derive_position_pda(lb_pair, base, -34, 69);
 let (event_authority, _) = derive_event_authority_pda();
 ```
 
-Common derivation helpers:
-
 | Helper | Derives |
 | --- | --- |
-| `derive_lb_pair_with_preset_parameter_key` | Current v2 permissionless pool PDA using `PresetParameter2`. |
-| `derive_lb_pair_pda2` | Legacy-style pool PDA from mints, `bin_step`, and `base_factor`. |
-| `derive_customizable_permissionless_lb_pair` | Customizable permissionless pool PDA. |
-| `derive_permission_lb_pair_pda` | Permissioned pool PDA. |
-| `derive_position_pda` | Position PDA from pool, base, lower bin ID, and width. |
-| `derive_bin_array_pda` | Bin array PDA by pool and bin array index. |
-| `derive_bin_array_bitmap_extension` | Bitmap extension PDA for out-of-default-range bin arrays. |
-| `derive_reserve_pda` | Pool reserve PDA for a token mint. |
-| `derive_reward_vault_pda` | Reward vault PDA for a reward index. |
-| `derive_token_badge_pda` | Token badge PDA for Token-2022 pool creation. |
+| `derive_lb_pair_with_preset_parameter_key` | Pool created from a `PresetParameter2`. |
+| `derive_lb_pair_pda2` | Older permissionless pool, from the mints, `bin_step` and `base_factor`. |
+| `derive_customizable_permissionless_lb_pair` | Customizable permissionless pool. |
+| `derive_permission_lb_pair_pda` | Permissioned pool. |
+| `derive_position_pda` | Position at a PDA, from the pool, base, lower bin ID and width. |
+| `derive_bin_array_pda` | Bin array, from the pool and the bin array index. |
+| `derive_bin_array_bitmap_extension` | Bitmap extension, for bin arrays outside indexes -512 to 511. |
+| `derive_reserve_pda` | Pool reserve of a mint. |
+| `derive_reward_vault_pda` | Vault of a reward slot. |
+| `derive_token_badge_pda` | Token badge of a Token 2022 mint. |
 
 ## Bin Arrays
 
-DLMM liquidity is organized in bin arrays. `BinArrayExtension` gives you the
-same index and coverage helpers used by the quote code:
+A bin array holds 70 consecutive bins. `BinArrayExtension` converts between bin IDs and bin arrays:
 
 ```rust
 use commons::BinArrayExtension;
@@ -130,8 +114,7 @@ let account_metas =
     BinArray::get_bin_array_account_metas_coverage(lower_bin_id, upper_bin_id, lb_pair)?;
 ```
 
-For swaps, use `get_bin_array_pubkeys_for_swap`. It walks the pool bitmap and,
-when supplied, the bitmap extension:
+For a swap, `get_bin_array_pubkeys_for_swap` finds the next bin arrays with liquidity. It reads the pool bitmap and, when you pass it, the bitmap extension. The last argument is how many to return:
 
 ```rust
 use commons::quote::get_bin_array_pubkeys_for_swap;
@@ -146,22 +129,19 @@ let bin_arrays = get_bin_array_pubkeys_for_swap(
 )?;
 ```
 
-`swap_for_y = true` means token X is swapped for token Y. `swap_for_y = false`
-means token Y is swapped for token X.
+`swap_for_y` is `true` when token X goes in and token Y comes out, `false` for the other direction.
 
 ## Swap Quotes
 
-The quote functions simulate DLMM swap execution against decoded account state.
-They support:
+The quote functions run the swap against the accounts you decoded. They include:
 
-- Current pool status and activation checks.
-- Base and variable fee updates.
-- Bin traversal and bitmap extension lookup.
-- Limit-order liquidity when the pool supports it.
-- Token-2022 transfer fees on input and output mints.
-- From `commons` 0.3.4, the fee split of program release 0.13.1 and partial fills of low-price bins whose whole-bin input exceeds `u64::MAX`.
+- The pool status and activation checks.
+- Base and variable fees, updated bin by bin.
+- Limit order liquidity, when the pool takes limit orders.
+- Token 2022 transfer fees on both mints.
+- The fee split of the current program and partial fills of low-price bins, from `commons` 0.3.4.
 
-### Exact-In
+### Exact Input
 
 ```rust
 use commons::quote::quote_exact_in;
@@ -185,7 +165,7 @@ println!(
 );
 ```
 
-### Exact-Out
+### Exact Output
 
 ```rust
 use commons::quote::quote_exact_out;
@@ -208,15 +188,11 @@ println!(
 );
 ```
 
-`bin_arrays_by_pubkey` is a `HashMap<Pubkey, BinArray>` keyed by the bin array
-accounts you fetched for the route. If the quote returns `Active bin array not
-found` or `Pool out of liquidity`, fetch more bin arrays in the swap direction.
+`bin_arrays_by_pubkey` is a `HashMap<Pubkey, BinArray>` of the bin arrays you fetched for the route. If the quote fails with `Active bin array not found` or `Pool out of liquidity`, fetch more bin arrays in the swap direction.
 
-## Building Swap Instructions
+## Build a Swap Instruction
 
-The generated `dlmm::client` module can build account metas and instruction
-data. The integration tests in `commons/tests/integration/test_swap.rs` show the
-full pattern.
+`dlmm::client` builds the account metas and the instruction data. The example also needs the `spl-memo` crate for the memo program ID. For the full pattern, see the integration test [test_swap.rs](https://github.com/MeteoraAg/dlmm-sdk/blob/main/commons/tests/integration/test_swap.rs).
 
 ```rust
 use anchor_lang::InstructionData;
@@ -264,23 +240,21 @@ let ix = Instruction {
 };
 ```
 
-For Token-2022 transfer hooks, populate `remaining_accounts_info` and append the
-extra account metas described in the next section.
+Set `bin_array_bitmap_extension` to `None` when the pool has none. For mints with a transfer hook, fill in `remaining_accounts_info` as the next section shows. The hook accounts go before the bin arrays.
 
-## Token-2022
+## Token 2022
 
-`commons::token_2022` handles two separate concerns:
+`commons::token_2022` covers transfer fees and transfer hooks:
 
 | Helper | Use |
 | --- | --- |
-| `get_epoch_transfer_fee` | Read the active transfer-fee config for a mint account and epoch. |
-| `calculate_transfer_fee_excluded_amount` | Convert a transfer-fee-included amount into the amount that reaches the receiver. |
-| `calculate_transfer_fee_included_amount` | Compute the pre-fee amount required for a target post-fee amount. |
-| `get_extra_account_metas_for_transfer_hook` | Fetch transfer-hook extra account metas for one mint. |
-| `get_potential_token_2022_related_ix_data_and_accounts` | Build `RemainingAccountsSlice` data and account metas for liquidity or reward actions. |
+| `get_epoch_transfer_fee` | Read the transfer fee of a mint that applies in an epoch. |
+| `calculate_transfer_fee_excluded_amount` | Amount the receiver gets when the sender transfers a given amount. |
+| `calculate_transfer_fee_included_amount` | Amount the sender has to transfer for the receiver to get a given amount. |
+| `get_extra_account_metas_for_transfer_hook` | Fetch the hook accounts of one mint. |
+| `get_potential_token_2022_related_ix_data_and_accounts` | Build the slices and hook accounts for a liquidity or reward instruction. |
 
-For v2 instructions that may transfer Token-2022 mints, pass the extra account
-metas after the main accounts and encode the matching `RemainingAccountsInfo`:
+Add the hook accounts after the named accounts and pass the matching `RemainingAccountsInfo`:
 
 ```rust
 use commons::{
@@ -304,14 +278,11 @@ let remaining_accounts_info = if let Some((slices, metas)) = token_2022_accounts
 };
 ```
 
-Use `ActionType::Reward(index)` when building remaining accounts for a reward
-claim or reward-aware flow.
+For a reward claim, use `ActionType::Reward(index)`.
 
-## Position And Limit Order Reads
+## Read Positions and Limit Orders
 
-Use `DynamicPosition::parse` when you need a backend-friendly view of a
-position. It combines the base `PositionV2` account, dynamic extension bytes,
-pool state, bin arrays, fee checkpoints, and reward checkpoints.
+`DynamicPosition::parse` returns the token amounts, pending fees and pending rewards of a position. It reads the base account, the extra bins of a wide position, the pool and the bin arrays.
 
 ```rust
 use commons::dlmm::accounts::PositionV2;
@@ -333,7 +304,7 @@ println!(
 );
 ```
 
-Use account filters when scanning positions or limit orders:
+To find the accounts of a wallet in one pool, pass these filters to `getProgramAccounts`:
 
 ```rust
 use commons::{limit_order_filter_by_owner_and_pair, position_filter_by_wallet_and_pair};
@@ -344,28 +315,37 @@ let limit_order_filters = limit_order_filter_by_owner_and_pair(owner, lb_pair);
 
 ## Testing
 
-The `commons` crate includes integration tests that load DLMM program fixtures
-and serialized account data into `solana-program-test`:
+The integration tests run quotes and swaps against the DLMM program with saved account data:
 
 | Test | What it covers |
 | --- | --- |
-| `tests/integration/test_swap.rs` | Exact-in and exact-out swap quotes and generated `Swap2` / `SwapExactOut2` instructions. |
-| `tests/integration/test_swap_token2022.rs` | Token-2022 swap behavior. |
-| `tests/integration/test_swap_quote_with_limit_order.rs` | Quote behavior when limit order liquidity is part of the pool. |
+| `tests/integration/test_swap.rs` | Exact input and exact output quotes, and the `Swap2` and `SwapExactOut2` instructions. |
+| `tests/integration/test_swap_token2022.rs` | Swaps of Token 2022 mints. |
+| `tests/integration/test_swap_quote_with_limit_order.rs` | Quotes on a pool with limit orders. |
 
-Run the commons tests from the SDK repository:
+Run them from the SDK repository:
 
 ```bash
 cargo test -p commons --test integration
 ```
 
-## Best Practices
+## Before You Ship
 
-| Practice | Detail |
+| Check | Why |
 | --- | --- |
-| Fetch fresh state before quoting | Quotes depend on `active_id`, fees, bin liquidity, limit orders, token transfer fees, and the current clock. |
-| Fetch enough bin arrays | `get_bin_array_pubkeys_for_swap` takes a count. Larger swaps may need more arrays, but every extra array increases account and compute pressure. |
-| Include bitmap extension when needed | Pass `Some(&bitmap_extension)` when route discovery can leave the default bitmap range. |
-| Keep slippage explicit | Use `quote.amount_out` or `quote.amount_in` to derive user-facing `min_amount_out` or `max_in_amount`; do not send unbounded swaps. |
-| Treat Token-2022 separately | Transfer fees change quoted amounts, and transfer hooks require extra account metas and matching `RemainingAccountsInfo`. |
-| Compare with TypeScript SDK output | When in doubt, build the same transaction with `@meteora-ag/dlmm` and compare account order, remaining accounts, and instruction data. |
+| Fetch fresh accounts before each quote | The quote depends on the active bin, fees, bin liquidity, limit orders, transfer fees and the clock. |
+| Fetch enough bin arrays | Large swaps cross more of them. Each one adds an account and compute, so do not fetch more than you need. |
+| Pass the bitmap extension when the pool has one | Without it, the quote cannot see bin arrays outside indexes -512 to 511. |
+| Send a limit with every swap | Take `min_amount_out` or `max_in_amount` from the quote and your slippage. |
+| Compare with the TypeScript SDK | Build the same swap with `@meteora-ag/dlmm` and compare the account order, remaining accounts and data. |
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Program Accounts" icon="table-cells" iconType="solid" href="/developer-guides/dlmm/program/accounts">
+    Every field of the accounts you decode.
+  </Card>
+  <Card title="CPI" icon="code" iconType="solid" href="/developer-guides/dlmm/rust-integration/cpi">
+    Call DLMM from your own program.
+  </Card>
+</CardGroup>

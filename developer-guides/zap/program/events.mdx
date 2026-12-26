@@ -1,11 +1,15 @@
 ---
 title: "Zap Program Events"
 sidebarTitle: "Events"
-description: "Understand the event emitted by the Zap program for crossed limit orders on DLMM Pro, its fields and statuses, and how to read it."
-llmsDescription: "Explains the Zap program event reference. Covers EvtDlmmProCrossedLimitOrder emitted by dlmm_pro_crossed_limit_order as an Anchor program log, its discriminator, the pool, owner, status, limit_order, is_ask_side, tick_id, amount, filled_amount, output_amount, and order_amount fields, the CrossedLimitOrderStatus variants Filled, OrderPlaced, TickIdNotReached, and OrderAmountZero, how the amounts relate with Token 2022 transfer fees, truncated logs and the limit order account check, decoding with the Zap SDK, and the downstream DAMM v2, DLMM, and DLMM Pro events of zap-in and zap-out flows."
+description: "Decode the crossed limit order result from a transaction: what filled, what was placed and why."
+llmsDescription: "Explains the Zap program event reference. Covers EvtDlmmProCrossedLimitOrder emitted by dlmm_pro_crossed_limit_order as an Anchor program log, its discriminator, the pool, owner, status, limit_order, is_ask_side, tick_id, amount, filled_amount, output_amount and order_amount fields, the CrossedLimitOrderStatus variants Filled, OrderPlaced, TickIdNotReached and OrderAmountZero, how the amounts relate with Token 2022 transfer fees, truncated logs and the limit order account check, decoding with the Zap SDK and the downstream DAMM v2, DLMM and DLMM Pro events of zap-in and zap-out flows."
 ---
 
-The `zap` program emits one event of its own, `EvtDlmmProCrossedLimitOrder`. Zap-in and zap-out instructions emit no Zap event: the DAMM v2, DLMM, and DLMM Pro programs emit their own events for the swaps, deposits, and orders Zap makes through CPI.
+The `zap` program emits one event of its own, `EvtDlmmProCrossedLimitOrder`. Zap-in and zap-out instructions emit no Zap event: the DAMM v2, DLMM and DLMM Pro programs emit their own events for the swaps, deposits and orders Zap makes through CPI.
+
+| Event | Emitted by | Delivery |
+| --- | --- | --- |
+| `EvtDlmmProCrossedLimitOrder` | `dlmm_pro_crossed_limit_order` | Program log |
 
 ## Delivery
 
@@ -22,20 +26,20 @@ The `zap` program emits one event of its own, `EvtDlmmProCrossedLimitOrder`. Zap
 
 ## EvtDlmmProCrossedLimitOrder
 
-Emitted by `dlmm_pro_crossed_limit_order` on every call that succeeds, whether or not an order was placed.
+Emitted on every `dlmm_pro_crossed_limit_order` call that succeeds, whether or not an order was placed. Amounts are in the token's smallest unit. The input token is token X for an ask and token Y for a bid.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `pool` | `Pubkey` | DLMM Pro pool of the order. |
-| `owner` | `Pubkey` | Owner of the tokens and of the limit order. |
-| `status` | `CrossedLimitOrderStatus` | How the crossed limit order ended. |
-| `limit_order` | `Option<Pubkey>` | Limit order account. `Some` only when `status` is `OrderPlaced`. |
-| `is_ask_side` | `bool` | `true` for an ask that sells token X, `false` for a bid that buys token X with token Y. |
-| `tick_id` | `i32` | Tick of the order and price limit of the swap. |
-| `amount` | `u64` | Input amount, including the Token 2022 transfer fee. |
-| `filled_amount` | `u64` | Input the swap took, including the Token 2022 transfer fee. `0` when the swap is skipped. |
-| `output_amount` | `u64` | Output the owner received from the swap, after the Token 2022 transfer fee. |
-| `order_amount` | `u64` | Amount the order holds, after the Token 2022 transfer fee. `0` when no order was placed. |
+| `pool` | `Pubkey` | DLMM Pro pool of the order |
+| `owner` | `Pubkey` | Owner of the tokens and of the limit order |
+| `status` | `CrossedLimitOrderStatus` | How the call ended. `0` `Filled`, `1` `OrderPlaced`, `2` `TickIdNotReached`, `3` `OrderAmountZero`. |
+| `limit_order` | `Option<Pubkey>` | Limit order account. Set only when `status` is `OrderPlaced` |
+| `is_ask_side` | `bool` | `true` for an ask that sells token X, `false` for a bid that buys token X with token Y |
+| `tick_id` | `i32` | Tick of the order and price limit of the swap |
+| `amount` | `u64` | Input you asked for, including the Token 2022 transfer fee |
+| `filled_amount` | `u64` | Input the swap took, including the Token 2022 transfer fee and the trading fee when the pool charges it on input. `0` when the swap is skipped |
+| `output_amount` | `u64` | What the swap paid you, after the Token 2022 transfer fee and the trading fee |
+| `order_amount` | `u64` | What the order holds, after the Token 2022 transfer fee. `0` when no order was placed |
 
 ## CrossedLimitOrderStatus
 
@@ -58,10 +62,14 @@ Emitted by `dlmm_pro_crossed_limit_order` on every call that succeeds, whether o
 The SDK's Anchor program decodes the event from the transaction logs. The event name and its fields are camelCase in TypeScript.
 
 ```typescript
+import { Connection } from "@solana/web3.js";
 import { EventParser } from "@anchor-lang/core";
 import { Zap, ZAP_PROGRAM_ID } from "@meteora-ag/zap-sdk";
 
+const connection = new Connection("https://api.mainnet-beta.solana.com");
 const zap = new Zap(connection);
+// The signature of a crossed limit order transaction.
+const signature = "TRANSACTION_SIGNATURE";
 
 const transaction = await connection.getTransaction(signature, {
   commitment: "confirmed",
@@ -84,7 +92,7 @@ When the event is missing, read the limit order account instead. It is at `deriv
 
 | Zap instruction | Events emitted by the downstream program |
 | --- | --- |
-| `dlmm_pro_crossed_limit_order` | DLMM Pro `EvtSwap` when the swap transfers tokens, `EvtPoolUpdate` when it moves the price to `tick_id` without filling any input, and `EvtOpenLimitOrder` when the order is placed. See [DLMM Pro events](/developer-guides/dlmm-pro/program/events). |
+| `dlmm_pro_crossed_limit_order` | DLMM Pro `EvtSwap` when the swap transfers tokens, `EvtPoolUpdate` when it moves the price to `tick_id` without filling any input and `EvtOpenLimitOrder` when the order is placed. See [DLMM Pro events](/developer-guides/dlmm-pro/program/events). |
 | `zap_in_dlmm_pro` | DLMM Pro `EvtOpenPosition` and `EvtAddLiquidity`. |
 | `zap_in_damm2`, `zap_in_damm_v2` | DAMM v2 `EvtLiquidityChange` for each add liquidity, and `EvtSwap2` when Zap swaps the surplus. See [DAMM v2 events](/developer-guides/damm-v2/program/events). |
 | `zap_in_dlmm_for_initialized_position`, `zap_in_dlmm_for_uninitialized_position` | DLMM position and liquidity events. See [DLMM events](/developer-guides/dlmm/program/events). |

@@ -1,0 +1,608 @@
+---
+title: "Met Lock TypeScript SDK Examples"
+sidebarTitle: "Examples"
+description: "Copy a working snippet for each task, from a four-year team lock to one Merkle root for thousands of recipients."
+llmsDescription: "Task-based examples for @meteora-ag/met-lock-sdk 1.0.1: setup with a send helper, create a vesting escrow with a 12 month cliff and 36 monthly unlocks, split any total into equal periods without losing the remainder, lock until one date, add metadata, calculate unlocked and claimable amounts, claim, claim to another wallet, find locks by recipient, creator or mint, change the recipient, cancel, close and recover rent, build a Merkle tree and create, fund and open batch locks with createRootEscrow, fundRootEscrow and createVestingEscrowFromRoot, pass transfer hook accounts and lock from a multisig."
+---
+
+Each section is one task. The SDK builds unsigned transactions, and the `send` helper below signs and submits them. Parameters are in the [SDK Reference](/developer-guides/met-lock/typescript-sdk/reference).
+
+## Setup
+
+The later blocks use these names. `client.program` is the Anchor program behind the client. Some tasks call it directly, because the SDK has no method for them.
+
+```typescript
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  sendAndConfirmTransaction,
+  Transaction,
+} from "@solana/web3.js";
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  getAssociatedTokenAddressSync,
+  TOKEN_PROGRAM_ID,
+} from "@solana/spl-token";
+import BN from "bn.js";
+import {
+  CancelMode,
+  deriveEscrow,
+  deriveEscrowMetadata,
+  type Escrow,
+  getTokenProgram,
+  LockClient,
+  MEMO_PROGRAM_ID,
+  UpdateRecipientMode,
+} from "@meteora-ag/met-lock-sdk";
+
+const connection = new Connection(
+  "https://api.mainnet-beta.solana.com",
+  "confirmed",
+);
+const client = new LockClient(connection, "confirmed");
+
+const loadKeypair = (name: string) =>
+  Keypair.fromSecretKey(Uint8Array.from(JSON.parse(process.env[name]!)));
+
+const creator = loadKeypair("CREATOR_KEY"); // holds the tokens, as a JSON byte array
+const recipient = loadKeypair("RECIPIENT_KEY"); // receives them
+const tokenMint = new PublicKey("TOKEN_MINT"); // an SPL Token mint
+
+const send = (tx: Transaction, signers: Keypair[]) =>
+  sendAndConfirmTransaction(connection, tx, signers);
+
+const MONTH = 2_629_800; // a twelfth of a year, in seconds
+const tokens = (amount: number) => new BN(amount).mul(new BN(1_000_000)); // 6 decimals
+```
+
+## Create a Lock
+
+This locks 48,000,000 tokens. A quarter unlocks after 12 months and the rest over the next 36 months. The creator and the new `base` keypair sign.
+
+```typescript
+const base = Keypair.generate();
+const escrow = deriveEscrow(base.publicKey);
+const start = Math.floor(Date.now() / 1000); // seconds, not milliseconds
+
+await send(
+  await client.createVestingEscrowV2({
+    base: base.publicKey,
+    sender: creator.publicKey,
+    isSenderMultiSig: false,
+    payer: creator.publicKey,
+    recipient: recipient.publicKey,
+    tokenMint,
+    tokenProgram: TOKEN_PROGRAM_ID, // TOKEN_2022_PROGRAM_ID for a Token 2022 mint
+    vestingStartTime: new BN(start),
+    cliffTime: new BN(start + 12 * MONTH),
+    cliffUnlockAmount: tokens(12_000_000),
+    frequency: new BN(MONTH),
+    amountPerPeriod: tokens(1_000_000),
+    numberOfPeriod: new BN(36),
+    updateRecipientMode: UpdateRecipientMode.RECIPIENT_ONLY,
+    cancelMode: CancelMode.CREATOR_ONLY,
+  }),
+  [creator, base],
+);
+
+console.log("Lock:", escrow.toBase58());
+```
+
+Save the lock address. The `base` keypair is not needed again.
+
+<Warning>
+  Nothing in this call can be edited later except the recipient, and only if `updateRecipientMode` allows it. Check the times, the amounts and both modes before you sign.
+</Warning>
+
+### Split Any Total Into Periods
+
+Few totals divide evenly. This keeps the sum exact by adding the remainder to the cliff.
+
+```typescript
+function splitTotal(total: BN, cliffPercent: number, periods: number) {
+  const amountPerPeriod = total
+    .muln(100 - cliffPercent)
+    .divn(100)
+    .divn(periods);
+
+  return {
+    cliffUnlockAmount: total.sub(amountPerPeriod.muln(periods)),
+    amountPerPeriod,
+    numberOfPeriod: new BN(periods),
+  };
+}
+
+const amounts = splitTotal(tokens(10_000_000), 0, 36);
+console.log(amounts.amountPerPeriod.toString()); // 277777777777
+console.log(amounts.cliffUnlockAmount.toString()); // 28
+```
+
+Spread the result into `createVestingEscrowV2` with `...amounts`.
+
+## Lock Until One Date
+
+Put the whole amount at the cliff and leave the periods at zero.
+
+```typescript
+const treasuryBase = Keypair.generate();
+const unlockDate = Math.floor(Date.parse("2028-01-01T00:00:00Z") / 1000);
+
+await send(
+  await client.createVestingEscrowV2({
+    base: treasuryBase.publicKey,
+    sender: creator.publicKey,
+    isSenderMultiSig: false,
+    payer: creator.publicKey,
+    recipient: recipient.publicKey,
+    tokenMint,
+    tokenProgram: TOKEN_PROGRAM_ID,
+    vestingStartTime: new BN(Math.floor(Date.now() / 1000)),
+    cliffTime: new BN(unlockDate),
+    cliffUnlockAmount: tokens(5_000_000),
+    frequency: new BN(0),
+    amountPerPeriod: new BN(0),
+    numberOfPeriod: new BN(0),
+    updateRecipientMode: UpdateRecipientMode.NONE,
+    cancelMode: CancelMode.NONE,
+  }),
+  [creator, treasuryBase],
+);
+```
+
+## Name a Lock
+
+Metadata gives a lock a label that apps can show. The lock's creator signs, once per lock.
+
+```typescript
+await send(
+  await client.createVestingEscrowMetadata({
+    escrow,
+    creator: creator.publicKey,
+    payer: creator.publicKey,
+    name: "Core team",
+    description: "Four-year vesting for the core team",
+    creatorEmail: "",
+    recipientEmail: "",
+  }),
+  [creator],
+);
+```
+
+<Warning>
+  Metadata is public and stays on-chain until the lock is closed. Leave the email fields empty unless both people agree to publish them.
+</Warning>
+
+## Check What Can Be Claimed
+
+The lock stores the schedule and what was claimed so far. This runs the program's unlock math on it.
+
+```typescript
+function unlockedAt(lock: Escrow, now: number): BN {
+  const elapsed = new BN(now).sub(lock.cliffTime);
+  if (elapsed.isNeg()) return new BN(0);
+
+  const periods = lock.frequency.isZero()
+    ? new BN(0)
+    : BN.min(elapsed.div(lock.frequency), lock.numberOfPeriod);
+  return lock.cliffUnlockAmount.add(lock.amountPerPeriod.mul(periods));
+}
+
+const state = await client.getEscrow(escrow);
+const unlocked = unlockedAt(state, Math.floor(Date.now() / 1000));
+
+console.log("Unlocked: ", unlocked.toString());
+console.log("Claimable:", unlocked.sub(state.totalClaimedAmount).toString());
+```
+
+The result holds for a lock that was not cancelled. When `state.cancelledAt` is above 0, everything has been paid out.
+
+## Claim
+
+The recipient signs. `maxAmount` is a limit, so a large number claims everything that has unlocked. The SDK creates the recipient's token account if it is missing.
+
+```typescript
+await send(
+  await client.claimV2({
+    escrow,
+    recipient: recipient.publicKey,
+    payer: recipient.publicKey,
+    maxAmount: new BN("18446744073709551615"), // the largest u64
+  }),
+  [recipient],
+);
+```
+
+A claim before the first unlock succeeds and pays 0.
+
+### Claim to Another Wallet
+
+The recipient can send a claim to any token account. Call the program directly and name the destination, which must exist.
+
+```typescript
+const destination = getAssociatedTokenAddressSync(
+  tokenMint,
+  new PublicKey("DESTINATION_WALLET"),
+);
+
+await send(
+  await client.program.methods
+    .claimV2(tokens(500_000), null)
+    .accountsPartial({
+      escrow,
+      tokenMint,
+      escrowToken: getAssociatedTokenAddressSync(tokenMint, escrow, true),
+      recipient: recipient.publicKey,
+      recipientToken: destination,
+      memoProgram: MEMO_PROGRAM_ID,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    })
+    .transaction(),
+  [recipient],
+);
+```
+
+## Find Locks
+
+Filter the program's accounts by recipient, creator or mint. Your RPC must allow `getProgramAccounts`.
+
+```typescript
+const locksBy = (offset: number, address: PublicKey) =>
+  client.program.account.vestingEscrow.all([
+    { memcmp: { offset, bytes: address.toBase58() } },
+  ]);
+
+const toClaim = await locksBy(8, recipient.publicKey); // recipient
+const ofToken = await locksBy(40, tokenMint); // mint
+const created = await locksBy(72, creator.publicKey); // creator
+
+for (const { publicKey, account } of toClaim) {
+  console.log(publicKey.toBase58(), account.totalClaimedAmount.toString());
+}
+console.log(ofToken.length, created.length);
+```
+
+## Change the Recipient
+
+The lock's `updateRecipientMode` decides who can sign. This lock allows its recipient.
+
+```typescript
+const newRecipient = new PublicKey("NEW_RECIPIENT_WALLET");
+
+await send(
+  await client.program.methods
+    .updateVestingEscrowRecipient(newRecipient, null)
+    .accountsPartial({
+      escrow,
+      escrowMetadata: null,
+      signer: recipient.publicKey,
+    })
+    .transaction(),
+  [recipient],
+);
+```
+
+<Note>
+  Unlocked tokens that were not claimed move with the lock. Claim first if they should stay with the current recipient.
+</Note>
+
+## Cancel a Lock
+
+The lock's `cancelMode` decides who can sign. Unlocked tokens go to the recipient, the rest goes back to the creator and the rent of the token account goes to `rentReceiver`. Both token accounts must exist, so the transaction creates them first.
+
+```typescript
+const lock = await client.getEscrow(escrow);
+const tokenProgram = getTokenProgram(lock.tokenProgramFlag);
+
+const tokenAccountOf = (owner: PublicKey) =>
+  getAssociatedTokenAddressSync(lock.tokenMint, owner, true, tokenProgram);
+
+const createTokenAccount = (owner: PublicKey) =>
+  createAssociatedTokenAccountIdempotentInstruction(
+    creator.publicKey, // pays the rent
+    tokenAccountOf(owner),
+    owner,
+    lock.tokenMint,
+    tokenProgram,
+  );
+
+await send(
+  await client.program.methods
+    .cancelVestingEscrow(null)
+    .accountsPartial({
+      escrow,
+      tokenMint: lock.tokenMint,
+      escrowToken: tokenAccountOf(escrow),
+      creatorToken: tokenAccountOf(lock.creator),
+      recipientToken: tokenAccountOf(lock.recipient),
+      rentReceiver: lock.creator,
+      signer: creator.publicKey,
+      memoProgram: MEMO_PROGRAM_ID,
+      tokenProgram,
+    })
+    .preInstructions([
+      createTokenAccount(lock.creator),
+      createTokenAccount(lock.recipient),
+    ])
+    .transaction(),
+  [creator],
+);
+```
+
+## Close a Lock
+
+After a lock is cancelled or fully claimed, its creator can close it. The rent of the lock and its metadata goes to the creator. This uses the names from [Cancel a Lock](#cancel-a-lock).
+
+```typescript
+await send(
+  await client.program.methods
+    .closeVestingEscrow(null)
+    .accountsPartial({
+      escrow,
+      escrowMetadata: deriveEscrowMetadata(escrow),
+      tokenMint: lock.tokenMint,
+      escrowToken: tokenAccountOf(escrow),
+      creatorToken: tokenAccountOf(lock.creator),
+      creator: creator.publicKey,
+      tokenProgram,
+      memoProgram: MEMO_PROGRAM_ID,
+    })
+    .preInstructions([createTokenAccount(lock.creator)])
+    .transaction(),
+  [creator],
+);
+```
+
+Pass the metadata address even when the lock has none.
+
+## Create Locks in Batches
+
+One Merkle root can stand for thousands of locks. You publish the root, fund it once, and each lock opens when someone presents its proof. [Batch Locks](/helper-products/met-lock/batch-locks) explains the design.
+
+### Build the Tree
+
+The leaf holds every setting of a lock in this exact order, so a proof only opens the lock you planned.
+
+```typescript
+import { createHash } from "node:crypto";
+
+type PlannedLock = {
+  recipient: PublicKey;
+  vestingStartTime: BN;
+  cliffTime: BN;
+  frequency: BN;
+  cliffUnlockAmount: BN;
+  amountPerPeriod: BN;
+  numberOfPeriod: BN;
+  updateRecipientMode: UpdateRecipientMode;
+  cancelMode: CancelMode;
+};
+
+const sha256 = (...parts: Uint8Array[]) =>
+  createHash("sha256").update(Buffer.concat(parts)).digest();
+const u64 = (value: BN) => value.toArrayLike(Buffer, "le", 8);
+
+const leafOf = (lock: PlannedLock) =>
+  sha256(
+    Buffer.from([0]),
+    sha256(
+      lock.recipient.toBuffer(),
+      u64(lock.vestingStartTime),
+      u64(lock.cliffTime),
+      u64(lock.frequency),
+      u64(lock.cliffUnlockAmount),
+      u64(lock.amountPerPeriod),
+      u64(lock.numberOfPeriod),
+      Buffer.from([lock.updateRecipientMode, lock.cancelMode]),
+    ),
+  );
+
+const parentOf = (a: Buffer, b: Buffer) =>
+  sha256(Buffer.from([1]), ...[a, b].sort(Buffer.compare));
+
+function buildTree(leaves: Buffer[]) {
+  const levels = [leaves];
+  while (levels[levels.length - 1].length > 1) {
+    const level = levels[levels.length - 1];
+    const next: Buffer[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      const [left, right] = [level[i], level[i + 1]];
+      next.push(right ? parentOf(left, right) : left);
+    }
+    levels.push(next);
+  }
+
+  return {
+    root: levels[levels.length - 1][0],
+    proofOf(index: number) {
+      const proof: Buffer[] = [];
+      for (const level of levels.slice(0, -1)) {
+        const sibling = level[index ^ 1];
+        if (sibling) proof.push(sibling);
+        index >>= 1;
+      }
+      return proof;
+    },
+  };
+}
+```
+
+### Create and Fund the Root Escrow
+
+`maxClaimAmount` is the total of every lock and `maxEscrow` is their number. The total must be exact: tokens that no lock claims cannot be withdrawn from a root escrow.
+
+```typescript
+import {
+  calculateTotalLockedVestingAmount,
+  deriveBase,
+  deriveRootEscrow,
+} from "@meteora-ag/met-lock-sdk";
+
+const wallets = [
+  new PublicKey("MEMBER_1"),
+  new PublicKey("MEMBER_2"),
+  new PublicKey("MEMBER_3"),
+];
+const launch = new BN(Math.floor(Date.now() / 1000));
+
+const planned: PlannedLock[] = wallets.map((wallet) => ({
+  recipient: wallet,
+  vestingStartTime: launch,
+  cliffTime: launch,
+  frequency: new BN(MONTH),
+  cliffUnlockAmount: tokens(100),
+  amountPerPeriod: tokens(100),
+  numberOfPeriod: new BN(4),
+  updateRecipientMode: UpdateRecipientMode.NONE,
+  cancelMode: CancelMode.NONE,
+}));
+
+const tree = buildTree(planned.map(leafOf));
+const total = planned.reduce(
+  (sum, lock) =>
+    sum.add(
+      calculateTotalLockedVestingAmount(
+        lock.cliffUnlockAmount,
+        lock.amountPerPeriod,
+        lock.numberOfPeriod,
+      ),
+    ),
+  new BN(0),
+);
+
+const rootBase = Keypair.generate();
+const rootEscrow = deriveRootEscrow(rootBase.publicKey, tokenMint, 0);
+
+const fund = await client.program.methods
+  .fundRootEscrow(total, null)
+  .accountsPartial({
+    rootEscrow,
+    tokenMint,
+    payer: creator.publicKey,
+    payerToken: getAssociatedTokenAddressSync(tokenMint, creator.publicKey),
+    tokenProgram: TOKEN_PROGRAM_ID,
+  })
+  .instruction();
+
+await send(
+  await client.program.methods
+    .createRootEscrow({
+      maxClaimAmount: total,
+      maxEscrow: new BN(planned.length),
+      version: new BN(0),
+      root: [...tree.root],
+    })
+    .accountsPartial({
+      base: rootBase.publicKey,
+      rootEscrow,
+      tokenMint,
+      payer: creator.publicKey,
+      creator: creator.publicKey, // the creator of every lock in the batch
+    })
+    .postInstructions([fund])
+    .transaction(),
+  [creator, rootBase],
+);
+```
+
+### Open a Lock From the Root
+
+Anyone can send this with a valid proof. The payer covers the rent, and the lock always goes to the planned recipient.
+
+```typescript
+async function openLock(index: number, payer: Keypair) {
+  const { recipient: owner, ...params } = planned[index];
+  const lockBase = deriveBase(rootEscrow, owner);
+
+  const instruction = await client.program.methods
+    .createVestingEscrowFromRoot(
+      params,
+      tree.proofOf(index).map((hash) => [...hash]),
+      null,
+    )
+    .accountsPartial({
+      rootEscrow,
+      base: lockBase,
+      escrow: deriveEscrow(lockBase),
+      tokenMint,
+      payer: payer.publicKey,
+      recipient: owner,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    })
+    .instruction();
+
+  // The program creates `base`, and SDK 1.0.1 passes it as read-only
+  instruction.keys.find(({ pubkey }) => pubkey.equals(lockBase))!.isWritable = true;
+
+  await send(new Transaction().add(instruction), [payer]);
+  return deriveEscrow(lockBase);
+}
+
+const opened = await openLock(0, creator);
+console.log("Lock:", opened.toBase58());
+
+const batch = await client.getRootEscrow(rootEscrow);
+console.log(`${batch.totalEscrowCreated} of ${batch.maxEscrow} locks opened`);
+```
+
+To let recipients open their own locks, host each wallet's settings and proof on your site and build this instruction in the browser with the recipient as `payer`. After that, a batch lock is claimed, cancelled and closed like any other.
+
+## Transfer Hook Mints
+
+`createVestingEscrowV2` and `claimV2` find the hook's extra accounts for you. When you call the program directly, pass them as remaining accounts. A cancel makes two transfers, so it needs the accounts of both.
+
+```typescript
+import {
+  RemainingAccountsBuilder,
+  RemainingAccountsType,
+  TokenExtensionUtil,
+} from "@meteora-ag/met-lock-sdk";
+
+const hookAccountsFor = async (destination: PublicKey) =>
+  (await TokenExtensionUtil.getExtraAccountMetasForTransferHook(
+    connection,
+    lock.tokenMint,
+    tokenAccountOf(escrow),
+    destination,
+    escrow, // authority of the transfer
+    tokenProgram,
+  )) ?? [];
+
+const [hookInfo, hookAccounts] = new RemainingAccountsBuilder()
+  .addSlice(RemainingAccountsType.TransferHookEscrow, [
+    ...(await hookAccountsFor(tokenAccountOf(lock.recipient))),
+    ...(await hookAccountsFor(tokenAccountOf(lock.creator))),
+  ])
+  .build();
+```
+
+Then use `.cancelVestingEscrow(hookInfo)` and add `.remainingAccounts(hookAccounts ?? [])`. For a mint without a hook, both are empty and the call works the same.
+
+## Lock From a Multisig
+
+Set `isSenderMultiSig` to `true` when the sender is a program-owned address, such as a Squads vault. The SDK then accepts it as the owner of the source token account.
+
+```typescript
+const vault = new PublicKey("MULTISIG_VAULT");
+const vaultBase = Keypair.generate();
+
+const proposal = await client.createVestingEscrowV2({
+  base: vaultBase.publicKey,
+  sender: vault,
+  isSenderMultiSig: true,
+  payer: vault,
+  recipient: recipient.publicKey,
+  tokenMint,
+  tokenProgram: TOKEN_PROGRAM_ID,
+  vestingStartTime: launch,
+  cliffTime: launch.addn(12 * MONTH),
+  frequency: new BN(MONTH),
+  ...splitTotal(tokens(10_000_000), 25, 36),
+  updateRecipientMode: UpdateRecipientMode.NONE,
+  cancelMode: CancelMode.CREATOR_ONLY,
+});
+```
+
+Submit `proposal.instructions` through your multisig. The `base` keypair signs too, so check that your multisig supports extra signers.
+
+`claimV2` does not accept a program-owned recipient. For a multisig or a program that receives a lock, build the claim with `client.program.methods.claimV2`, or [claim by CPI](/developer-guides/met-lock/rust-integration/cpi#claim-to-a-pda).

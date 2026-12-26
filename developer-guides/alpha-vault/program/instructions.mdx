@@ -1,92 +1,630 @@
 ---
 title: "Alpha Vault Program Instructions"
 sidebarTitle: "Instructions"
-description: "Explore Alpha Vault instructions for initialization, escrow creation, deposits, withdrawals, claims, fills, configs, metadata, and admin flows."
-llmsDescription: "Explains the Alpha Vault instruction surface from the Anchor source and IDL. Covers direct and config-based vault initialization, Pro Rata and FCFS config management, permissionless and permissioned escrow creation, deposits, Pro Rata withdrawals, remaining quote refunds, token claims, DLMM Dynamic AMM and DAMM v2 fill instructions, Merkle root metadata, crank fee whitelist instructions, authority transfer, accounts, parameters, signers, and integration notes."
+description: "Find the instruction you need, then see its arguments, accounts and the rules that make it fail."
+llmsDescription: "Reference for every Alpha Vault instruction in release 0.4.2: direct Pro Rata and FCFS vault creation, the three escrow creation instructions, deposit, Pro Rata withdraw, remaining quote withdrawal, claim, close escrow, DLMM, DAMM v2 and DynamicPool fills, Merkle root and proof URL instructions, authority transfer, plus admin and deprecated instructions. Lists arguments, accounts, signers, remaining accounts, checks, effects and errors."
 ---
 
-The `alpha-vault` IDL exposes the instructions below. Integrators should use the TypeScript SDK for transaction construction or build through CPI.
+Build transactions with the [TypeScript SDK](/developer-guides/alpha-vault/typescript-sdk/getting-started), or call the program [through CPI](/developer-guides/alpha-vault/rust-integration/cpi). Errors are listed by name. See [Errors](/developer-guides/alpha-vault/program/errors) for codes.
 
-## Vault Initialization
+## Vault and Escrow
 
-| Instruction | Parameters | Main signers and accounts | Behavior |
-| --- | --- | --- | --- |
-| `initialize_prorata_vault` | `pool_type`, `quote_mint`, `base_mint`, `depositing_point`, `start_vesting_point`, `end_vesting_point`, `max_buying_cap`, `escrow_fee`, `whitelist_mode` | `funder`, `base` signer, `vault`, `pool`, `system_program` | Creates a direct Pro Rata vault PDA from `base` and `pool`. Validates pool linkage, mints, timing, cap, escrow fee, and whitelist mode. |
-| `initialize_fcfs_vault` | `pool_type`, `quote_mint`, `base_mint`, `depositing_point`, `start_vesting_point`, `end_vesting_point`, `max_depositing_cap`, `individual_depositing_cap`, `escrow_fee`, `whitelist_mode` | `funder`, `base` signer, `vault`, `pool`, `system_program` | Creates a direct FCFS vault PDA from `base` and `pool`. Validates pool linkage, mints, timing, caps, escrow fee, and whitelist mode. |
-| `initialize_vault_with_prorata_config` | `pool_type`, `quote_mint`, `base_mint`, `whitelist_mode` | `funder`, `vault`, `pool`, `quote_mint`, `config`, `system_program` | Deprecated. From release 0.4.2, always fails with `Deprecated`. Before, creates a Pro Rata vault PDA from a reusable config and pool. Computes vesting points from pool activation plus config durations. |
-| `initialize_vault_with_fcfs_config` | `pool_type`, `quote_mint`, `base_mint`, `whitelist_mode` | `funder`, `vault`, `pool`, `quote_mint`, `config`, `system_program` | Deprecated. From release 0.4.2, always fails with `Deprecated`. Before, creates an FCFS vault PDA from a reusable config and pool. Computes deposit start from pool `last_join_point` minus config deposit duration. |
-| `transfer_vault_authority` | `new_authority` | Current `vault_authority`, `vault` | Updates the vault authority. |
+| Instruction | Signer(s) | Use |
+| --- | --- | --- |
+| [`initialize_prorata_vault`](#initialize_prorata_vault) | `funder`, `base` | Create a Pro Rata vault |
+| [`initialize_fcfs_vault`](#initialize_fcfs_vault) | `funder`, `base` | Create a first come, first served vault |
+| [`create_new_escrow`](#create_new_escrow) | `payer` | Open an escrow on a permissionless vault |
+| [`create_permissioned_escrow`](#create_permissioned_escrow) | `payer` | Open an escrow with a Merkle proof |
+| [`create_permissioned_escrow_with_authority`](#create_permissioned_escrow_with_authority) | `payer` (vault authority) | Open an escrow for an approved wallet |
+| [`close_escrow`](#close_escrow) | `owner` | Close a finished escrow and recover rent |
 
-## Config Management
+## Money and Tokens
 
-| Instruction | Parameters | Authority | Behavior |
-| --- | --- | --- | --- |
-| `create_prorata_config` | `max_buying_cap`, `start_vesting_duration`, `end_vesting_duration`, `escrow_fee`, `activation_type`, `index` | Program admin | Deprecated. From release 0.4.2, always fails with `Deprecated`. Before, creates a reusable Pro Rata config PDA from `index`. |
-| `close_prorata_config` | None | Program admin | Closes a Pro Rata config and sends rent to `rent_receiver`. |
-| `create_fcfs_config` | `max_depositing_cap`, `start_vesting_duration`, `end_vesting_duration`, `depositing_duration_until_last_join_point`, `individual_depositing_cap`, `escrow_fee`, `activation_type`, `index` | Program admin | Deprecated. From release 0.4.2, always fails with `Deprecated`. Before, creates a reusable FCFS config PDA from `index`. |
-| `close_fcfs_config` | None | Program admin | Closes an FCFS config and sends rent to `rent_receiver`. |
-| `update_prorata_vault_parameters` | `max_buying_cap`, `start_vesting_point`, `end_vesting_point` | Program admin | Updates Pro Rata vault cap and vesting points before pool timing constraints expire. |
-| `update_fcfs_vault_parameters` | `max_depositing_cap`, `depositing_point`, `individual_depositing_cap`, `start_vesting_point`, `end_vesting_point` | Program admin | Updates FCFS vault caps and timing. `max_depositing_cap` cannot be below current `total_deposit`. |
+| Instruction | Signer(s) | Use |
+| --- | --- | --- |
+| [`deposit`](#deposit) | `owner` | Deposit quote |
+| [`withdraw`](#withdraw) | `owner` | Take back a Pro Rata deposit or excess |
+| [`withdraw_remaining_quote`](#withdraw_remaining_quote) | `owner` | Take back unspent quote after the buy window |
+| [`claim_token`](#claim_token) | `owner` | Claim unlocked tokens |
 
-## Escrow Creation
+## Fills
 
-| Instruction | Parameters | Main accounts | Behavior |
-| --- | --- | --- | --- |
-| `create_new_escrow` | None | `vault`, `pool`, `escrow`, `owner`, `payer`, optional `escrow_fee_receiver`, `system_program` | Creates a permissionless escrow during the deposit window. Transfers `escrow_fee` to the treasury when the vault charges one. |
-| `create_permissioned_escrow` | `max_cap`, `proof` | `vault`, `pool`, `escrow`, `owner`, `merkle_root_config`, `payer`, optional `escrow_fee_receiver`, `system_program` | Creates a Merkle-proof escrow after verifying that the owner and `max_cap` leaf belongs to the root. |
-| `create_permissioned_escrow_with_authority` | `max_cap` | `vault`, `pool`, `escrow`, `owner`, `payer`, `system_program` | Creates an authority-permissioned escrow. The payer must equal `vault_authority`, and `max_cap` must be greater than zero. |
-| `close_escrow` | None | `vault`, `escrow`, `owner`, `rent_receiver` | Closes an escrow when it is empty or when all required claims and quote refunds are complete. |
+| Instruction | Signer(s) | Use |
+| --- | --- | --- |
+| [`fill_dlmm`](#fill_dlmm) | `cranker` | Buy from a DLMM pool |
+| [`fill_damm_v2`](#fill_damm_v2) | `cranker` | Buy from a DAMM v2 pool |
+| [`fill_dynamic_amm`](#fill_dynamic_amm) | `cranker` | Buy from a DAMM v1 `DynamicPool` |
 
-## User Token Actions
+## Vault Management
 
-| Instruction | Parameters | Main accounts | Behavior |
-| --- | --- | --- | --- |
-| `deposit` | `max_amount` | `vault`, `pool`, `escrow`, `source_token`, `token_vault`, `token_mint`, `token_program`, `owner` | Deposits quote during the deposit window. FCFS deposits are clipped to remaining vault capacity; all modes are clipped to escrow quota. |
-| `withdraw` | `amount` | `vault`, `pool`, `escrow`, `destination_token`, `token_vault`, `token_mint`, `token_program`, `owner` | Pro Rata only. During the deposit window, withdraws deposited quote. After the join window and before the buying window ends, withdraws deposit overflow. |
-| `withdraw_remaining_quote` | None | `vault`, `pool`, `escrow`, `token_vault`, `destination_token`, `token_mint`, `token_program`, `owner` | After the buying window, withdraws the escrow's unused quote share once. |
-| `claim_token` | None | `vault`, `escrow`, `token_out_vault`, `destination_token`, `token_mint`, `token_program`, `owner` | Claims vested bought base tokens after `start_vesting_point`. |
+| Instruction | Signer(s) | Use |
+| --- | --- | --- |
+| [`create_merkle_root_config`](#create_merkle_root_config) | Vault authority or admin | Publish a whitelist root |
+| [`create_merkle_proof_metadata`](#create_merkle_proof_metadata) | Vault authority or admin | Publish the proof URL |
+| [`close_merkle_proof_metadata`](#close_merkle_proof_metadata) | Vault authority or admin | Remove the proof URL |
+| [`transfer_vault_authority`](#transfer_vault_authority) | Vault authority | Hand the vault to another wallet |
 
-`withdraw`, `withdraw_remaining_quote` and `claim_token` read these remaining accounts, in this order:
+## Admin
 
-1. The memo program, only when the destination Token 2022 account requires incoming memos.
-2. From release 0.4.2, the transfer hook accounts, only when the mint has an active transfer hook. Pass the extra accounts that the hook needs, the hook program and its extra account meta list. The program resolves them from the actual transfer, so derive them from the token vault, the mint, the destination, the vault as the authority, and the amount.
+Only Meteora admins can call these.
 
-## Fill Instructions
-
-Fill instructions can run during the connected pool's pre-activation buy window. They swap from the vault quote token account into the vault base token account.
-
-| Instruction | Parameters | Pool accounts | Behavior |
-| --- | --- | --- | --- |
-| `fill_dlmm` | `max_amount`, `remaining_accounts_info` | DLMM pair, reserves, bin array bitmap extension, oracle, token mint programs, DLMM event authority, memo program, optional Token 2022 transfer-hook remaining accounts | Calls DLMM `swap2`. The SDK estimates a partial quote, passes transfer-hook remaining accounts, and returns `null` when a partial DLMM fill has insufficient liquidity. From release 0.4.2, `bin_array_bitmap_extension` must be writable when the pool has one. When the pool has none, pass the DLMM program ID. |
-| `fill_dynamic_amm` | `max_amount` | Dynamic AMM pool, vault A/B accounts, LP mints, LP vaults, admin token fee, Dynamic Vault program | Calls DAMM v1 / Dynamic AMM `swap`. |
-| `fill_damm_v2` | `max_amount` | DAMM v2 pool authority, pool, token A/B vaults, token A/B mints and programs, DAMM v2 event authority | Calls DAMM v2 `swap`. |
-
-Each fill validates the expected `PoolType`, caps the amount by remaining swappable quote, updates `swapped_amount` and `bought_token`, emits `SwapFill`, and charges the crank fee unless a valid `CrankFeeWhitelist` is supplied.
-
-## Merkle Proof Metadata
-
-| Instruction | Parameters | Authority | Behavior |
-| --- | --- | --- | --- |
-| `create_merkle_root_config` | `root`, `version` | Program admin or `vault_authority` | Creates a Merkle root config for `PermissionWithMerkleProof` vaults. |
-| `create_merkle_proof_metadata` | `proof_url` | Program admin or `vault_authority` | Stores an optional proof URL for SDK clients. |
-| `close_merkle_proof_metadata` | None | Program admin or `vault_authority` | Closes Merkle proof metadata and returns rent. |
-
-## Crank Fee Whitelist
-
-| Instruction | Parameters | Authority | Behavior |
-| --- | --- | --- | --- |
-| `create_crank_fee_whitelist` | None | Program admin | Creates a whitelist PDA for a cranker public key. |
-| `close_crank_fee_whitelist` | None | Program admin | Closes the whitelist PDA and emits the removed cranker. |
-
-## Validation
-
-| Area | Rule |
+| Instruction | What it does |
 | --- | --- |
-| Pool linkage | The connected pool must store the derived Alpha Vault address before initialization succeeds. |
-| Mint order | `quote_mint` must match pool token Y or token B; `base_mint` must match pool token X or token A. |
-| Permissioned fees | Merkle-proof and authority-permissioned vaults must set `escrow_fee` to zero. |
-| Deposit window | Escrow creation and deposits require current slot or timestamp between `depositing_point` and pool `last_join_point`. |
-| Deposit duration | A new vault needs `depositing_point` to be at least `6,000` slots or `1,200` seconds before pool `last_join_point`. Before release 0.4.2, the slot minimum is `3,000`. |
-| Fill window | Fills require current slot or timestamp between pool `pre_activation_start_point` and `last_buying_point`. |
-| Claims | Claims require current slot or timestamp at or after `start_vesting_point`. |
-| Remaining quote | `withdraw_remaining_quote` requires current slot or timestamp after `last_buying_point` and can only run once per escrow. |
+| `update_prorata_vault_parameters` | Changes `max_buying_cap` and the vesting points while deposits have not closed. Once a depositor has withdrawn excess quote, the cap can be lowered but not raised (`NotPermitToDoThisAction`). |
+| `update_fcfs_vault_parameters` | Changes the caps, `depositing_point` and the vesting points while deposits have not closed. `max_depositing_cap` cannot go below what is already deposited. |
+| `create_crank_fee_whitelist` | Exempts a cranker from the crank fee |
+| `close_crank_fee_whitelist` | Removes that exemption |
+| `close_prorata_config`, `close_fcfs_config` | Close a config account |
+
+## Deprecated
+
+From release 0.4.2, these always fail with `Deprecated`. Use `initialize_prorata_vault` or `initialize_fcfs_vault`. Vaults that were created from a config keep working.
+
+| Instruction | What it was for |
+| --- | --- |
+| `initialize_vault_with_prorata_config` | Creating a Pro Rata vault from a config |
+| `initialize_vault_with_fcfs_config` | Creating an FCFS vault from a config |
+| `create_prorata_config` | Creating a Pro Rata config |
+| `create_fcfs_config` | Creating an FCFS config |
+
+## Instruction Reference
+
+Instructions that emit an event also take `event_authority` and `program`. All amounts are raw token units. "Now" means the current slot or timestamp, whichever the vault uses. The pool points are defined in [Timing Windows](/developer-guides/alpha-vault/program/accounts#timing-windows).
+
+### `initialize_prorata_vault`
+
+Creates a Pro Rata vault for one pool.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializeProrataVaultParams` | Creation parameters, listed below |
+| `params.pool_type` | `u8` | 0 DLMM, 1 `DynamicPool`, 2 DAMM v2. Must match the pool. |
+| `params.quote_mint` | `Pubkey` | The pool's token Y or token B |
+| `params.base_mint` | `Pubkey` | The pool's token X or token A |
+| `params.depositing_point` | `u64` | First slot or timestamp for escrows and deposits. 0 means right away. |
+| `params.start_vesting_point` | `u64` | First slot or timestamp for claims |
+| `params.end_vesting_point` | `u64` | Slot or timestamp when everything is unlocked |
+| `params.max_buying_cap` | `u64` | Most quote the vault may spend, in raw units |
+| `params.escrow_fee` | `u64` | Lamports charged per escrow |
+| `params.whitelist_mode` | `u8` | 0 permissionless, 1 Merkle proof, 2 vault authority |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The new vault, PDA of `vault`, `base` and `pool` |
+| `pool` | No | No | The pool the vault buys from. It must already store this vault's address. |
+| `funder` | Yes | Yes | Pays the rent and becomes the vault authority |
+| `base` | No | Yes | Seeds the vault address. Use the wallet that paid for the pool. |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+The checks in [Vault Creation Rules](#vault-creation-rules) apply, plus `max_buying_cap` above 0 (`MaxBuyingCapIsZero`). Emits `ProrataVaultCreated`.
+
+### `initialize_fcfs_vault`
+
+Creates a first come, first served vault for one pool.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializeFcfsVaultParams` | Creation parameters, listed below |
+| `params.pool_type` | `u8` | 0 DLMM, 1 `DynamicPool`, 2 DAMM v2. Must match the pool. |
+| `params.quote_mint` | `Pubkey` | The pool's token Y or token B |
+| `params.base_mint` | `Pubkey` | The pool's token X or token A |
+| `params.depositing_point` | `u64` | First slot or timestamp for escrows and deposits. 0 means right away. |
+| `params.start_vesting_point` | `u64` | First slot or timestamp for claims |
+| `params.end_vesting_point` | `u64` | Slot or timestamp when everything is unlocked |
+| `params.max_depositing_cap` | `u64` | Most quote the vault accepts, in raw units |
+| `params.individual_depositing_cap` | `u64` | Most one wallet can deposit on a permissionless vault, in raw units |
+| `params.escrow_fee` | `u64` | Lamports charged per escrow |
+| `params.whitelist_mode` | `u8` | 0 permissionless, 1 Merkle proof, 2 vault authority |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The new vault, PDA of `vault`, `base` and `pool` |
+| `pool` | No | No | The pool the vault buys from. It must already store this vault's address. |
+| `funder` | Yes | Yes | Pays the rent and becomes the vault authority |
+| `base` | No | Yes | Seeds the vault address. Use the wallet that paid for the pool. |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+The checks in [Vault Creation Rules](#vault-creation-rules) apply, plus `max_depositing_cap` above 0 (`MaxDepositingCapIsInValid`) and `individual_depositing_cap` above 0 (`IndividualDepositingCapIsZero`). Emits `FcfsVaultCreated`.
+
+### Vault Creation Rules
+
+| Rule | Error |
+| --- | --- |
+| `pool_type` is 0, 1 or 2 | `PoolTypeIsNotSupported` |
+| A `DynamicPool` is owned by its program | `PoolOwnerIsMismatched` |
+| The pool stores this vault's address as its allowed early buyer | `InvalidPool` |
+| `quote_mint` is the pool's token Y or B, and `base_mint` its token X or A | `IncorrectTokenMint` |
+| `escrow_fee` is 0 on whitelisted vaults | `PermissionedVaultCannotChargeEscrowFee` |
+| `escrow_fee` is at most 10,000,000 lamports | `EscrowFeeTooHigh` |
+| `start_vesting_point` is after the activation point, and `end_vesting_point` is not before it | `TimePointOrdersAreIncorrect` |
+| `depositing_point` is at least 6,000 slots or 1,200 seconds before `last_join_point` | `DepositingTimePointIsInvalid` |
+| `last_join_point` is in the future (not enforced on devnet) | `TimePointNotInFuture` |
+| `start_vesting_point` is at most one year after the activation point | `LockDurationInvalid` |
+| `end_vesting_point` is at most one year after `start_vesting_point` | `VestingDurationIsInValid` |
+
+The vault takes its `activation_type` from the pool. It records the addresses of its two associated token accounts but does not create them. Create them before the first deposit and the first fill. The SDK does this for you.
+
+### `create_new_escrow`
+
+Opens an escrow on a permissionless vault. Anyone can pay for another wallet's escrow.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `pool` | No | No | The vault's pool |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `owner` | No | No | The wallet the escrow belongs to. It does not sign. |
+| `payer` | Yes | Yes | Pays the rent and the escrow fee |
+| `escrow_fee_receiver` (optional) | Yes | No | Meteora treasury. Required when the vault charges an escrow fee. |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+- The vault must be permissionless, or `NotPermitToDoThisAction`.
+- Now must be from `depositing_point` through `last_join_point`, or `NotPermitThisActionInThisTimePoint`.
+- When `escrow_fee` is above 0, `payer` sends it to the treasury. It is not returned.
+- Adds 1 to `total_escrow` and emits `EscrowCreated`.
+
+### `create_permissioned_escrow`
+
+Opens an escrow on a Merkle proof vault.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_cap` | `u64` | The wallet's deposit limit, in raw units |
+| `proof` | `Vec<[u8; 32]>` | The Merkle proof for this wallet and `max_cap` |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `pool` | No | No | The vault's pool |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `owner` | No | No | The wallet in the Merkle leaf. It does not sign. |
+| `merkle_root_config` | No | No | A root published for this vault |
+| `payer` | Yes | Yes | Pays the rent |
+| `escrow_fee_receiver` (optional) | Yes | No | Meteora treasury. Not needed, since these vaults charge no fee. |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+- The proof must lead from the leaf of `owner` and `max_cap` to the stored root, or `InvalidProof`.
+- `merkle_root_config` must belong to the vault.
+- Same time window as `create_new_escrow`.
+- Stores `max_cap` in the escrow and emits `EscrowCreated`.
+
+The leaf is `sha256(0x00, sha256(owner, max_cap as 8 bytes little-endian))`. A parent is `sha256(0x01, smaller child, larger child)`.
+
+### `create_permissioned_escrow_with_authority`
+
+The vault authority opens an escrow for a wallet it approves.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_cap` | `u64` | The wallet's deposit limit, in raw units |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `pool` | No | No | The vault's pool |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `owner` | No | No | The approved wallet. It does not sign. |
+| `payer` | Yes | Yes | The vault authority. Pays the rent. |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+- `max_cap` above 0, or `MaxDepositingCapIsTooSmall`.
+- The vault must be authority-managed, or `InvalidWhitelistWalletMode`.
+- `payer` must be `vault_authority`, or `InvalidCreator`.
+- Same time window as `create_new_escrow`. Emits `EscrowCreated`.
+
+### `deposit`
+
+Moves quote from the owner into the vault.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | Most quote to deposit, including any transfer fee, in raw units |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `pool` | No | No | The vault's pool |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `source_token` | Yes | No | The owner's quote token account |
+| `token_vault` | Yes | No | The vault's quote token account |
+| `token_mint` | No | No | Quote mint |
+| `token_program` | No | No | Token program of the quote mint |
+| `owner` | No | Yes | The escrow owner |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+- Now must be from `depositing_point` through `last_join_point`, or `NotPermitThisActionInThisTimePoint`.
+- The credited amount is `max_amount` after any transfer fee, reduced to the wallet's remaining quota and, on FCFS, to the room left in the vault.
+- A credited amount of 0 fails with `DepositAmountIsZero`.
+- The vault receives the credited amount in full. Adds it to the escrow and vault `total_deposit` and emits `EscrowDeposit`.
+
+### `withdraw`
+
+Takes money back from a Pro Rata vault. The time decides what it returns.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `amount` | `u64` | Most quote to withdraw, in raw units |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `pool` | No | No | The vault's pool |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `destination_token` | Yes | No | Quote token account that receives the money |
+| `token_vault` | Yes | No | The vault's quote token account |
+| `token_mint` | No | No | Quote mint |
+| `token_program` | No | No | Token program of the quote mint |
+| `owner` | No | Yes | The escrow owner |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Remaining Accounts
+
+The memo program when `destination_token` requires memos, then the transfer hook accounts when the mint has an active hook.
+
+#### Checks and Effects
+
+- The vault must be Pro Rata, or `VaultModeIsIncorrect`.
+- Through `last_join_point`: returns up to `amount` of the deposit and lowers both `total_deposit` values. This requires the vault's `total_refund` to be 0 (`NotPermitToDoThisAction`).
+- After that and through `last_buying_point`: returns up to `amount` of the escrow's [excess](/helper-products/alpha-vault/formulas#pro-rata-excess-refund) not yet withdrawn and adds it to the vault's `total_refund`. `total_deposit` does not change.
+- Later: `NotPermitThisActionInThisTimePoint`.
+- Nothing to return: `WithdrawAmountIsZero`. Emits `EscrowWithdraw`.
+
+### `withdraw_remaining_quote`
+
+Returns the escrow's share of quote the vault did not spend, less any excess already withdrawn.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `pool` | No | No | The vault's pool |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `token_vault` | Yes | No | The vault's quote token account |
+| `destination_token` | Yes | No | Quote token account that receives the money |
+| `token_mint` | No | No | Quote mint |
+| `token_program` | No | No | Token program of the quote mint |
+| `owner` | No | Yes | The escrow owner |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Remaining Accounts
+
+Same as `withdraw`.
+
+#### Checks and Effects
+
+- Now must be after `last_buying_point`, or `NotPermitThisActionInThisTimePoint`.
+- Works once per escrow, or `EscrowHasRefunded`. It succeeds even when the amount is 0.
+- Marks the escrow refunded and emits `EscrowRemainingWithdraw`.
+
+### `claim_token`
+
+Sends the unlocked tokens the escrow has not claimed yet.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `token_out_vault` | Yes | No | The vault's launch token account |
+| `destination_token` | Yes | No | Launch token account that receives the tokens |
+| `token_mint` | No | No | Launch token mint |
+| `token_program` | No | No | Token program of the launch token |
+| `owner` | No | Yes | The escrow owner |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Remaining Accounts
+
+The memo program when `destination_token` requires memos, then the transfer hook accounts when the mint has an active hook.
+
+#### Checks and Effects
+
+- Now must be at or after `start_vesting_point`, or `NotPermitThisActionInThisTimePoint`.
+- The amount follows [the vesting formula](/helper-products/alpha-vault/formulas#vesting) and can be 0.
+- Updates `claimed_token`, `last_claimed_point` and `total_claimed_token`, and emits `EscrowClaimToken`.
+
+### `close_escrow`
+
+Closes an escrow and returns its rent.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `escrow` | Yes | No | The wallet's escrow, PDA of `escrow`, vault and owner |
+| `owner` | No | Yes | The escrow owner |
+| `rent_receiver` | Yes | No | Receives the escrow rent |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+An escrow with a `total_deposit` of 0 can close at any time. Otherwise all of this must be true, or the call fails with `EscrowIsNotClosable`:
+
+- The last claim was made at or after `end_vesting_point`.
+- If the vault spent less than it was allowed to, `withdraw_remaining_quote` has run.
+- If the vault has an excess, the escrow has withdrawn all of its part or run `withdraw_remaining_quote`.
+
+Lowers `total_escrow` and emits `EscrowClosed`.
+
+### `fill_dlmm`
+
+Makes the vault buy from its DLMM pool with a `swap2` call.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | Most quote this fill may spend, in raw units |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | How the transfer hook remaining accounts are split |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of accounts |
+| `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which token the group belongs to. Fills use `TransferHookX` and `TransferHookY`. |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `token_vault` | Yes | No | The vault's quote token account |
+| `token_out_vault` | Yes | No | The vault's launch token account |
+| `amm_program` | No | No | The pool's program. Fixed: `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`. |
+| `pool` | Yes | No | DLMM pool |
+| `bin_array_bitmap_extension` | No | No | The pool's bitmap extension. Mark it writable when the pool has one, even though the IDL does not. Pass the DLMM program ID when it has none. |
+| `reserve_x` | Yes | No | Pool reserve of token X |
+| `reserve_y` | Yes | No | Pool reserve of token Y |
+| `token_x_mint` | No | No | Token X mint |
+| `token_y_mint` | No | No | Token Y mint |
+| `oracle` | Yes | No | Pool oracle |
+| `token_x_program` | No | No | Token program of token X |
+| `token_y_program` | No | No | Token program of token Y |
+| `dlmm_event_authority` | No | No | DLMM event authority PDA |
+| `crank_fee_whitelist` (optional) | No | No | The cranker's whitelist PDA. Pass it to skip the crank fee. |
+| `crank_fee_receiver` (optional) | Yes | No | Meteora treasury. Required without a whitelist PDA. |
+| `cranker` | Yes | Yes | Sends the fill and pays the crank fee |
+| `system_program` | No | No | System program |
+| `memo_program` | No | No | Memo program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Remaining Accounts
+
+The transfer hook accounts described by `remaining_accounts_info` (token X, then token Y), followed by the writable bin arrays the swap crosses.
+
+#### Checks and Effects
+
+See [Fill Rules](#fill-rules).
+
+### `fill_damm_v2`
+
+Makes the vault buy from its DAMM v2 pool.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | Most quote this fill may spend, in raw units |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `token_vault` | Yes | No | The vault's quote token account |
+| `token_out_vault` | Yes | No | The vault's launch token account |
+| `amm_program` | No | No | The pool's program. Fixed: `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`. |
+| `pool_authority` | No | No | DAMM v2 pool authority |
+| `pool` | Yes | No | DAMM v2 pool |
+| `token_a_vault` | Yes | No | Pool vault of token A |
+| `token_b_vault` | Yes | No | Pool vault of token B |
+| `token_a_mint` | No | No | Token A mint |
+| `token_b_mint` | No | No | Token B mint |
+| `token_a_program` | No | No | Token program of token A |
+| `token_b_program` | No | No | Token program of token B |
+| `damm_event_authority` | No | No | DAMM v2 event authority PDA |
+| `crank_fee_whitelist` (optional) | No | No | The cranker's whitelist PDA. Pass it to skip the crank fee. |
+| `crank_fee_receiver` (optional) | Yes | No | Meteora treasury. Required without a whitelist PDA. |
+| `cranker` | Yes | Yes | Sends the fill and pays the crank fee |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+See [Fill Rules](#fill-rules).
+
+### `fill_dynamic_amm`
+
+Makes the vault buy from its DAMM v1 `DynamicPool`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | Most quote this fill may spend, in raw units |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `token_vault` | Yes | No | The vault's quote token account |
+| `token_out_vault` | Yes | No | The vault's launch token account |
+| `amm_program` | No | No | The pool's program. Fixed: `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB`. |
+| `pool` | Yes | No | DAMM v1 `DynamicPool` |
+| `a_vault` | Yes | No | Dynamic vault of token A |
+| `b_vault` | Yes | No | Dynamic vault of token B |
+| `a_token_vault` | Yes | No | Token account of dynamic vault A |
+| `b_token_vault` | Yes | No | Token account of dynamic vault B |
+| `a_vault_lp_mint` | Yes | No | LP mint of dynamic vault A |
+| `b_vault_lp_mint` | Yes | No | LP mint of dynamic vault B |
+| `a_vault_lp` | Yes | No | The pool's LP token account for dynamic vault A |
+| `b_vault_lp` | Yes | No | The pool's LP token account for dynamic vault B |
+| `admin_token_fee` | Yes | No | The pool's protocol fee account for the quote token |
+| `vault_program` | No | No | Dynamic vault program |
+| `token_program` | No | No | SPL Token program |
+| `crank_fee_whitelist` (optional) | No | No | The cranker's whitelist PDA. Pass it to skip the crank fee. |
+| `crank_fee_receiver` (optional) | Yes | No | Meteora treasury. Required without a whitelist PDA. |
+| `cranker` | Yes | Yes | Sends the fill and pays the crank fee |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+See [Fill Rules](#fill-rules).
+
+### Fill Rules
+
+- The vault's `pool_type` must match the instruction, or `PoolTypeIsNotSupported`.
+- Now must be from `pre_activation_start_point` through `last_buying_point`, or `NotPermitThisActionInThisTimePoint`.
+- The amount spent is the smaller of `max_amount` and what the vault may still spend.
+- The swap sets no minimum output. Errors from the pool's program fail the fill.
+- Adds to `swapped_amount` and `bought_token` and emits `SwapFill`.
+- `cranker` pays 0.0001 SOL to the treasury unless it passes its own whitelist PDA. Another wallet's PDA fails with `InvalidCrankFeeWhitelist`, and a missing treasury account with `InvalidFeeReceiverAccount`.
+
+### `create_merkle_root_config`
+
+Publishes one version of a whitelist root. One root account exists per vault and version.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `CreateMerkleRootConfigParams` | Creation parameters, listed below |
+| `params.root` | `[u8; 32]` | The 32-byte Merkle root |
+| `params.version` | `u64` | Version number. It seeds the account address. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | No | No | The vault |
+| `merkle_root_config` | Yes | No | The new root account, PDA of `merkle_root`, vault and version |
+| `admin` | Yes | Yes | The vault authority or a Meteora admin. Pays the rent. |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+The signer must be the vault authority or an admin (`InvalidAdmin`), and the vault must use Merkle proofs (`InvalidWhitelistWalletMode`). Emits `MerkleRootConfigCreated`.
+
+### `create_merkle_proof_metadata`
+
+Stores the URL that serves proofs for the vault. One account exists per vault. To change the URL, close it and create it again.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `proof_url` | `String` | Base URL that serves the proofs |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | No | No | The vault |
+| `merkle_proof_metadata` | Yes | No | The new account, PDA of `merkle_proof_metadata` and vault |
+| `admin` | Yes | Yes | The vault authority or a Meteora admin. Pays the rent. |
+| `system_program` | No | No | System program |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+Same signer and vault rules as `create_merkle_root_config`. Emits `MerkleProofMetadataCreated`.
+
+### `close_merkle_proof_metadata`
+
+Removes the proof URL and returns rent.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | No | No | The vault |
+| `merkle_proof_metadata` | Yes | No | The account to close |
+| `admin` | No | Yes | The vault authority or a Meteora admin |
+| `rent_receiver` | Yes | No | Receives the rent |
+| `event_authority` | No | No | PDA `__event_authority` of this program |
+| `program` | No | No | This program |
+
+#### Checks and Effects
+
+The signer must be the vault authority or an admin (`InvalidAdmin`).
+
+### `transfer_vault_authority`
+
+Sets a new `vault_authority`. The vault address does not change.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `new_authority` | `Pubkey` | The new vault authority |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `vault` | Yes | No | The vault |
+| `vault_authority` | No | Yes | The current vault authority |
+
+#### Checks and Effects
+
+The current authority must sign. No event is emitted.

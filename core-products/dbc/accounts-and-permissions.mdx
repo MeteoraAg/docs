@@ -1,110 +1,126 @@
 ---
 title: "DBC Accounts and Permissions"
 sidebarTitle: "Accounts and Permissions"
-description: "Review the main DBC on-chain accounts, lifecycle flags, permissions, transfer-hook accounts, limits, and claim gates."
-llmsDescription: "DBC account and permission reference covering PoolConfig, ConfigWithTransferHook, VirtualPool, TransferHookPool, TokenBadge, partner and creator metadata, operator permissions including CreateTokenBadge and CloseTokenBadge, the public Token 2022 Whitelist Request Form for quote-mint badges, collect fee modes, migration progress states, deprecated rate limiter and DAMM v1 options, config limits, token limits, fee limits, liquidity lock requirements, claim gates, transfer-hook claim gates, permissionless Token 2022 quote mints, create_config2 transfer-fee restrictions, and the leftover_receiver signature when leftover charges a transfer fee."
+description: "See who signs each action in a DBC launch and when each party can claim."
+llmsDescription: "DBC account and permission reference covering PoolConfig, ConfigWithTransferHook, VirtualPool, TransferHookPool, PartnerMetadata, VirtualPoolMetadata, TokenBadge and Operator accounts, a worked claim timeline with amounts, lifecycle states, permissions for every action including pool creator transfer and permissionless migration steps, operator permissions including CreateTokenBadge and CloseTokenBadge, the public Token 2022 Whitelist Request Form for quote-mint badges, claim gates by lifecycle stage, core limits, token support, permissionless Token 2022 quote mints, create_config2 transfer-fee restrictions, the leftover_receiver signature when leftover charges a transfer fee and config validation rules."
 ---
 
-This page summarizes the DBC implementation details that are useful when reading pool state, building integrations, or checking whether a claim or migration action is allowed.
+A DBC launch involves a partner, a creator, a leftover receiver, the protocol and, for migration, anyone willing to send the transaction. Each action has a fixed signer and opens at a fixed stage of the launch.
+
+## Who Gets Paid and When
+
+A launch with a 0.1 SOL pool creation fee, a 2% migration fee on a 61.22 SOL raise and a creator share of 50% opens its claims in this order:
+
+| Moment | Claimant | Amount |
+| --- | --- | --- |
+| Pool created | Partner | 0.09 SOL of the pool creation fee |
+| Pool created | Protocol | 0.01 SOL of the pool creation fee |
+| Any time trading fees accrue | Partner, creator and protocol | Of each 1 SOL of fees without a referral: 0.4, 0.4 and 0.2 SOL |
+| Curve complete | Partner and creator | About 0.61 SOL of migration fee each |
+| Curve complete | Partner, creator and protocol | The [surplus](/core-products/dbc/surplus-and-leftover#surplus), if any |
+| DAMM v2 pool created | Leftover receiver | The leftover of a fixed supply launch |
 
 ## Main Accounts
 
-| Account | What It Stores |
+| Account | Contents |
 | --- | --- |
-| `PoolConfig` | Reusable launch template: quote mint, fee claimer, leftover receiver, bonding curve, fees, migration target, token settings, liquidity distribution, migration fee settings, and migrated-pool fee settings. |
-| `ConfigWithTransferHook` | Transfer-hook launch template: a `PoolConfig` plus the executable transfer-hook program configured by the partner. |
-| `VirtualPool` | Live launch state: creator, base and quote vaults, reserves, current square-root price, activation point, fee balances, migration progress, surplus and claim flags, and protocol migration fee balances. |
-| `TransferHookPool` | Transfer-hook pool state. It stores the same `PoolState` fields as `VirtualPool` with a separate discriminator. |
-| `PartnerMetadata` | Optional partner metadata used by launchpad partners. |
-| `VirtualPoolMetadata` | Optional metadata account for a launched virtual pool, created by the pool creator. |
-| `TokenBadge` | Operator-created allowlist account for a Token 2022 quote mint that is not permissionless-supported. |
-| `Operator` | Admin-created permission account used for protocol pool creation fee claims and token badge management. |
+| `PoolConfig` | The reusable launch template: quote mint, fee claimer, leftover receiver, curve, fees, migration target, token settings, liquidity distribution, migration fee settings and migrated pool fee settings |
+| `ConfigWithTransferHook` | A `PoolConfig` plus the transfer hook program configured by the partner |
+| `VirtualPool` | The live launch: creator, base and quote vaults, reserves, current square-root price, activation point, fee balances, migration progress, surplus and claim flags and protocol migration fee balances |
+| `TransferHookPool` | The same `PoolState` fields as `VirtualPool`, under a separate discriminator |
+| `PartnerMetadata` | Optional name, website and logo of a launchpad partner |
+| `VirtualPoolMetadata` | Optional metadata of a launched pool, created by the pool creator |
+| `TokenBadge` | Operator-created allowlist account for a Token 2022 quote mint that is not permissionless |
+| `Operator` | Admin-created permission account for protocol pool creation fee claims and token badge management |
 
-SDK state readers normalize standard and transfer-hook account variants. Raw account readers and indexers should still distinguish `PoolConfig` from `ConfigWithTransferHook`, and `VirtualPool` from `TransferHookPool`.
+SDK state readers normalize the standard and transfer hook variants. Raw account readers and indexers must still tell `PoolConfig` from `ConfigWithTransferHook`, and `VirtualPool` from `TransferHookPool`. See [DBC Program Accounts](/developer-guides/dbc/program/accounts) for every field.
 
-## Lifecycle State
+## Lifecycle States
 
-The shared `PoolState` inside `VirtualPool` and `TransferHookPool` tracks migration progress with four states.
+The `PoolState` inside `VirtualPool` and `TransferHookPool` tracks migration progress.
 
 | State | Meaning |
 | --- | --- |
-| `PreBondingCurve` | The pool is still trading on the DBC curve. |
-| `PostBondingCurve` | The curve is complete and a locker step is still needed. This is used when locked vesting is configured. |
-| `LockedVesting` | The pool is ready for DAMM pool creation, or vesting/locker setup has been completed. |
-| `CreatedPool` | The migrated DAMM pool has been created. |
+| `PreBondingCurve` | The pool is trading on the curve. |
+| `PostBondingCurve` | The curve is complete and a locker step is still needed. Used when locked vesting is configured. |
+| `LockedVesting` | The pool is ready for DAMM v2 pool creation. |
+| `CreatedPool` | The DAMM v2 pool exists. |
 
-When the quote reserve reaches `migration_quote_threshold`, normal curve trading stops. If locked vesting is configured, the pool moves to `PostBondingCurve`; otherwise it moves directly to `LockedVesting`.
-
-## Core Limits
-
-| Setting | Program Constraint |
-| --- | --- |
-| Active curve points | `1` to `16` points. The account stores 20 slots for compatibility and future capacity. |
-| Token decimals | `6` to `9`. |
-| Bonding-curve minimum base fee | `0.25%`, stored as `2_500_000` over `1_000_000_000`. |
-| Bonding-curve maximum total fee | `99%`, stored as `990_000_000` over `1_000_000_000`. |
-| Rate limiter duration | Existing rate-limiter pools use up to `43,200` seconds for timestamp activation or `108,000` slots for slot activation. New configs cannot select this mode. |
-| Migration fee percentage | Up to `99%`. If the migration fee is `0`, the creator migration fee percentage must also be `0`. |
-| Pool creation fee | If non-zero, from `0.001 SOL` to `100 SOL`, paid in lamports. |
-| Migrated pool fee | `0.1%` to `10%` when custom DAMM v2 migrated-pool fees are configured. |
-| Day-one locked liquidity | At least `10%` of migrated liquidity must still be locked after one day. |
-| DAMM v2 vesting lock duration | At most `2` years. |
-| Transfer hook program | Must be executable and cannot be DBC, SPL Token, Token 2022, or the default pubkey. |
+When the quote reserve reaches `migration_quote_threshold`, curve trading stops. With locked vesting the pool moves to `PostBondingCurve`, and otherwise straight to `LockedVesting`.
 
 ## Permissions
 
-| Action | Required Authority |
+| Action | Who signs |
 | --- | --- |
-| Create config | Any payer can create a config account, but the config fixes the `fee_claimer` and `leftover_receiver`. |
-| Create transfer-hook config | Any payer can create it, but the config must be Token 2022 and stores an executable transfer-hook program. |
-| Initialize virtual pool | Creator signs and launches from an existing config. |
-| Initialize transfer-hook pool | Creator signs and launches from an existing transfer-hook config. |
-| Create virtual pool metadata | Current pool creator. |
-| Transfer pool creator | Current pool creator. |
-| Claim partner trading fee | Config `fee_claimer`. Transfer-hook pools use the transfer-hook-aware claim path. |
-| Claim creator trading fee | Current pool creator. Transfer-hook pools use the transfer-hook-aware claim path. |
-| Partner withdraw surplus | Config `fee_claimer`. |
-| Creator withdraw surplus | Current pool creator. |
-| Withdraw partner migration fee | Config `fee_claimer`. |
-| Withdraw creator migration fee | Current pool creator. |
-| Withdraw leftover | Funds can only go to the config `leftover_receiver` after migration. The instruction is permissionless when the transfer fee on the leftover is zero. When that fee is non-zero, `leftover_receiver` must sign. |
-| Claim protocol trading or migration fees | `claim_protocol_fee2` uses the fixed `protocol_fee_authority` signer. The older `claim_protocol_fee` and `zap_protocol_fee` instructions are removed. |
-| Claim protocol pool creation fee | Operator with `ClaimProtocolFee` permission. |
-| Create or close a quote-mint token badge | Operator with `CreateTokenBadge` or `CloseTokenBadge` permission. |
+| Create a config | Any payer, with the new config account. The config fixes `fee_claimer` and `leftover_receiver`. |
+| Create a transfer hook config | Any payer. The config must be Token 2022 and stores an executable transfer hook program. |
+| Create partner metadata | The `fee_claimer` wallet |
+| Initialize a pool | The creator, launching from an existing config of the matching kind |
+| Create pool metadata | Current pool creator |
+| Transfer the pool creator role | Current pool creator, before the curve completes or after `CreatedPool` |
+| Claim partner trading fees | Config `fee_claimer` |
+| Claim creator trading fees | Current pool creator |
+| Claim the partner pool creation fee | Config `fee_claimer` |
+| Withdraw partner surplus or migration fee | Config `fee_claimer` |
+| Withdraw creator surplus or migration fee | Current pool creator |
+| Create the locker and migrate to DAMM v2 | Anyone |
+| Withdraw leftover | Anyone when the transfer fee on the leftover is zero, otherwise `leftover_receiver`. The funds only go to `leftover_receiver`. |
+| Claim protocol trading or migration fees | `claim_protocol_fee2`, with the fixed `protocol_fee_authority` signer. The older `claim_protocol_fee` and `zap_protocol_fee` instructions no longer exist. |
+| Claim the protocol pool creation fee | Operator with the `ClaimProtocolFee` permission |
+| Create or close a quote mint token badge | Operator with the `CreateTokenBadge` or `CloseTokenBadge` permission |
 
-Several claim paths also use one-time flags on the pool state, so a valid signer cannot claim the same surplus, migration fee, pool creation fee, or leftover more than once.
+Transfer hook pools claim trading fees through the [transfer hook claim paths](/core-products/dbc/transfer-hook-pools#fee-claims).
+
+Changing the pool creator moves the right to claim and withdraw. It does not move token metadata authorities held by the old wallet.
 
 ## Claims by Lifecycle Stage
 
-| Lifecycle Stage | Claim Paths |
+| Stage | Claims |
 | --- | --- |
-| After virtual pool creation | Partner and protocol pool creation fees can be claimed once, when configured. |
-| During bonding curve trading | Partner, creator, and protocol trading fees can be claimed as fees accrue. |
-| After curve completion | Surplus and partner or creator migration fees become available. |
-| After migrated pool creation | Fixed-supply leftover withdrawal, DAMM v1 LP-token claims, and DAMM v2 migrated position ownership are finalized. |
+| Pool created | Partner and protocol pool creation fees, once each, when configured |
+| Curve trading | Partner, creator and protocol trading fees, as they accrue |
+| Curve complete | Surplus and the partner and creator migration fees |
+| DAMM v2 pool created | Fixed supply leftover, and the DAMM v2 position NFTs are with their owners |
+
+Surplus, migration fee, pool creation fee and leftover claims are recorded on the pool, so each happens only once.
+
+## Core Limits
+
+| Setting | Limit |
+| --- | --- |
+| Active curve points | 1 to 16. The account has 20 slots for compatibility. |
+| Token decimals | 6 to 9 |
+| Minimum base fee on the curve | 0.25%, stored as `2_500_000` over `1_000_000_000` |
+| Maximum total fee on the curve | 99%, stored as `990_000_000` over `1_000_000_000` |
+| Migration fee percentage | Up to 99%. If it is `0`, the creator migration fee percentage must also be `0`. |
+| Pool creation fee | `0`, or 0.001 to 100 SOL |
+| Custom migrated pool fee | 0.1% to 10% |
+| Locked liquidity one day after migration | At least 10% |
+| Liquidity vesting duration | At most 2 years |
+| Transfer hook program | Executable, and not DBC, SPL Token, Token 2022 or the default pubkey |
 
 ## Token Support
 
-DBC can launch SPL Token or Token 2022 base mints. New configs must migrate to DAMM v2. From DAMM v1 release 0.6.0, existing pools set to DAMM v1 can no longer migrate.
+The base mint is SPL Token or Token 2022. New configs migrate to DAMM v2.
 
-Transfer-hook launches are Token 2022 only. They use `ConfigWithTransferHook`, `TransferHookPool`, `swap2_with_transfer_hook`, and transfer-hook-aware trading fee claims. The base mint's transfer hook is revoked when the curve completes.
+Transfer hook launches are Token 2022 only. They use `ConfigWithTransferHook`, `TransferHookPool`, `swap2_with_transfer_hook` and transfer hook aware fee claims. The hook is revoked when the curve completes.
 
-Quote mints can be SPL Token mints. A Token 2022 quote mint is permissionless when its extensions are limited to `MetadataPointer`, `TokenMetadata`, and a `TransferFeeConfig` whose current fee is zero and whose transfer fee config authority is revoked. Other extensions, a non-zero transfer fee, or a live transfer fee config authority need a `TokenBadge`. A non-zero fee or a live authority is accepted only by `create_config2`. The Token 2022 native mint is rejected as a quote mint.
+Quote mints can be SPL Token mints. A Token 2022 quote mint is permissionless when its extensions are limited to `MetadataPointer`, `TokenMetadata` and a `TransferFeeConfig` whose current fee is zero and whose transfer fee config authority is revoked. Other extensions, a non-zero transfer fee or a live transfer fee config authority need a `TokenBadge`. A non-zero fee or a live authority is accepted only by `create_config2`. The Token 2022 native mint is rejected as a quote mint.
 
-Token teams apply for that badge with the [Token 2022 Whitelist Request Form](https://forms.gle/59n3zDiGS2C6qMfd7). Do not include the token launch date or time. An operator with `CreateTokenBadge` calls `create_token_badge` after review. See [Quote mint token badges](/core-products/dbc/token-2022-support#quote-mint-token-badges).
+Token teams apply for a badge with the [Token 2022 Whitelist Request Form](https://forms.gle/59n3zDiGS2C6qMfd7). Do not include the token launch date or time. An operator with `CreateTokenBadge` calls `create_token_badge` after review. See [Quote Mint Token Badges](/core-products/dbc/token-2022-support#quote-mint-token-badges).
 
-## Config Validation Highlights
+## Config Validation
 
-DBC validates the launch template before it can be used:
+A config is rejected unless it passes these rules:
 
-- The quote mint must be permissionless, or a valid token badge must be supplied at remaining account index `0`. A missing badge returns `InvalidQuoteMint`. A badge that does not match the mint returns `InvalidTokenBadge`.
-- A quote mint with a non-zero transfer fee or a live transfer fee config authority is accepted only by `create_config2`.
-- A base transfer fee, or that quote-mint case, requires constant token supply, no locked vesting, `MigrationFeeOption::Customizable`, and `MigratedCollectFeeMode::Compounding`.
-- The collect fee mode must be `QuoteToken` or `OutputToken`.
-- The migration target must be DAMM v2. `MeteoraDamm` is rejected for new configs and new pools.
-- `BaseFeeMode::RateLimiter` is rejected for new configs and new pools.
-- Transfer-hook configs must use Token 2022 and a valid executable transfer-hook program.
-- Mint-authority token authority options are only valid for transfer-hook configs.
-- Liquidity percentages across partner, creator, permanent locks, and vesting must add to `100%`.
-- Curve prices must strictly increase and every active curve point must have positive liquidity.
-- Fixed-supply configs must set a non-default leftover receiver and must provide enough supply for the curve, migration liquidity, locked vesting, and the 25% swap buffer.
+- The quote mint is permissionless, or a valid token badge is at remaining account index `0`. A missing badge returns `InvalidQuoteMint`. A badge that does not match the mint returns `InvalidTokenBadge`.
+- A quote mint with a non-zero transfer fee or a live transfer fee config authority uses `create_config2`.
+- A base transfer fee, or that quote mint case, requires constant token supply, no locked vesting, `MigrationFeeOption::Customizable` and `MigratedCollectFeeMode::Compounding`.
+- The collect fee mode is `QuoteToken` or `OutputToken`.
+- The migration target is DAMM v2. DAMM v1 is deprecated, and `MeteoraDamm` is rejected for new configs and pools.
+- The base fee mode is a fee scheduler. The rate limiter is deprecated, and `BaseFeeMode::RateLimiter` is rejected for new configs and pools.
+- Transfer hook configs use Token 2022 and a valid executable transfer hook program.
+- Mint authority options are only valid for transfer hook configs.
+- The partner and creator liquidity shares, unlocked, permanently locked and vesting, add up to 100%.
+- Curve prices strictly increase, and every curve point has liquidity above zero.
+- Fixed supply configs set a leftover receiver and enough supply for the curve with its 25% buffer, the migration liquidity and the locked vesting.

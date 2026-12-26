@@ -1,5 +1,7 @@
 # Documentation for Meteora
 
+Mintlify's agent does not read this file. When you change a rule here, change it in `.mintlify/AGENTS.md` too.
+
 ## Working relationship
 
 - You can push back on ideas-this can lead to better documentation. Cite sources and explain your reasoning when you do so
@@ -22,11 +24,17 @@ Meteora builds liquidity pools and DeFi infrastructure on Solana. This documenta
 Core products documented:
 
 - **DLMM (Dynamic Liquidity Market Maker)**: Concentrated liquidity with bin-based architecture, dynamic fees, zero-slippage bins
-- **DAMM v1 & v2 (Dynamic AMM)**: Constant product AMMs with different feature sets
+- **DLMM Pro**: Concentrated liquidity with ticks, multi-range NFT positions and on-chain limit orders. In beta
+- **DAMM v2 (Dynamic AMM)**: Constant product AMM with position NFTs and launch fee schedules
 - **DBC (Dynamic Bonding Curve)**: Customizable virtual curves for token launches
-- **Dynamic Vault**: Yield optimization infrastructure that rebalances across lending platforms
 - **Alpha Vault**: Anti-sniper mechanism for token launches
-- **Anti-Sniper Suite (A.S.S.)**: Fee scheduler, rate limiter, and other anti-bot tools
+- **Presale Vault**: Fixed Price, FCFS and Pro Rata token sales
+- **Met Lock**: Token vesting locks, one by one or in batches from a Merkle root. Jupiter Lock is now Meteora Lock, or Met Lock for short
+- **Dynamic Fee Sharing**: Splits claimed fees between wallets
+- **Zap**: Deposits and withdrawals with any token
+- **Anti-Sniper Suite (A.S.S.)**: Fee scheduler and other anti-bot tools
+
+DAMM v1, Dynamic Vault and Stake2Earn are no longer documented. Do not add pages for them.
 
 ### Documentation structure
 
@@ -34,12 +42,12 @@ Core products documented:
 - Config: docs.json for navigation, theme, settings
 - Components: Mintlify components (Card, CardGroup, Steps, Note, Warning, Info, etc.)
 - Organization:
-  - `/get-started` - Introduction and program IDs
+  - `/get-started` - Introduction and how to choose a product
   - `/user-guides` - Guides to the Meteora app
   - `/core-products` - DLMM, DLMM Pro, DAMM v2 and DBC
-  - `/helper-products` - Alpha Vault, Dynamic Fee Sharing, Presale Vault and Zap
-  - `/legacy-products` - DAMM v1, Dynamic Vault and Stake2Earn
-  - `/developer-guides` - Programs, SDKs, APIs and changelogs for each product
+  - `/helper-products` - Alpha Vault, Dynamic Fee Sharing, Met Lock, Presale Vault and Zap
+  - `/developer-guides` - Build guides, programs, SDKs and changelogs
+  - `/api-reference` - REST APIs
   - `/invent` - Meteora Invent
   - `/agents` - Docs for AI agents
   - `/protocol` - MET token and protocol revenues
@@ -72,33 +80,43 @@ Use these terms consistently:
 
 ### Code patterns
 
-TypeScript SDK initialization pattern:
+The DLMM, DLMM Pro, DAMM v2 and DBC SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Met Lock, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
 
 ```typescript
-import { Connection } from "@solana/web3.js";
-import { ClientName } from "@meteora-ag/sdk-name";
+import { createSolanaRpc } from "@solana/kit";
+import { DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
-const client = new ClientName(connection);
+const client = new DlmmProClient(createSolanaRpc("https://api.mainnet-beta.solana.com"));
 ```
+
+Kit builders return `{ instructions }`. The caller builds, signs and sends the transaction.
 
 ### Program IDs
 
 Always use mainnet program IDs in examples unless specifically for devnet:
 
 - DLMM: `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`
-- DAMM v1: `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB`
+- DLMM Pro: `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`
 - DAMM v2: `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`
 - DBC: `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`
-- Dynamic Vault: `24Uqj9JCLxUeoC3hGfh5W3s9FM9uCHDS2SG3LYwBpyTi`
 - Alpha Vault: `vaU6kP7iNEGkbmPkLmZfGwiGxd4Mob24QQCie5R9kd2`
+- Met Lock: `LocpQgucEQHbqNABEYvBvwoxCPsSbG91A1QaQhQQqjn`
 
 ### API endpoints
 
-Standard API patterns:
+Use production hosts only. `.github/scripts/sources.mjs` lists every documented API, and `api-reference/index.mdx` lists the base URLs and rate limits.
 
-- DLMM API: `https://dlmm.datapi.meteora.ag`
-- DAMM v2 API: `https://damm-v2.datapi.meteora.ag/`
+### Generated pages
+
+Do not edit these by hand. The scripts in `.github/scripts` write them, and the README explains how to run them.
+
+- `api-reference/*/openapi.json` and the endpoint table in each API's `overview.mdx`
+- The SDK reference pages of DLMM Pro, DAMM v2, DBC, Dynamic Fee Sharing and Zap
+- The version table in `developer-guides/index.mdx`
+
+### App replicas
+
+User guides show the app with animated replicas from `/snippets/replica`, such as `<DlmmPosition />`. Prefer a replica to a screenshot. Match the live app exactly: its wording, spacing and colors. Wrap every class name in `tw()`, because Mintlify rewrites plain Tailwind names, then run `npm run build` in `.github/replica` and commit `app-replica.css`.
 
 ## Frontmatter requirements for pages
 
@@ -126,13 +144,30 @@ For integration guides:
 5. Common configurations
 6. Troubleshooting/notes
 
-For concept pages:
+For product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*`):
 
-1. What is [product]?
-2. Key features
-3. How it works
-4. Use cases
-5. Related resources
+1. What the reader gets, in two short paragraphs
+2. Why [product]? Cards for the features, each titled with its benefit
+3. How [product] Works, with a diagram and a worked example with real numbers
+4. The settings and choices that matter
+5. What You Can Build With [product]
+6. Limits
+7. Next Steps
+
+For feature pages: what the feature does for the reader, how it works, an example with numbers, the settings and their limits, then the SDK call. Use an interactive widget from `/snippets/widgets` where a setting changes a curve or a split.
+
+For build guides (`/developer-guides/build`): one complete program. Name the file on every code block (```` ```typescript bot.ts ````), list every package in an `npm install` line and show real output. `node .github/scripts/check-guides.mjs` joins the blocks and type-checks them against npm.
+
+### Titles
+
+- Name the topic or the result: "Fee Schedule", "Buying 25 SOL Across Three Bins"
+- H2 and H3 in Title Case
+- No first-person titles, no coaching ("Know the Limits") and no questions other than "Why [product]?"
+- No "You want | Use" tables. Name the columns after what they hold
+
+### House style
+
+`.vale.ini` and `styles/Meteora` hold the punctuation, terms and filler rules. Run `vale --glob='*.{md,mdx}' .` before you open a pull request.
 
 ### Code documentation
 
@@ -164,12 +199,14 @@ A page's URL comes from its file path. An API endpoint's URL comes from its tag 
 
 ### SDK installation
 
+Install the SDK with its Solana client, `@solana/kit` or `@solana/web3.js`:
+
 ```bash
-npm install @meteora-ag/[sdk-name] @solana/web3.js
+npm install @meteora-ag/[sdk-name] @solana/kit
 # or
-pnpm install @meteora-ag/[sdk-name] @solana/web3.js
+pnpm add @meteora-ag/[sdk-name] @solana/kit
 # or
-yarn add @meteora-ag/[sdk-name] @solana/web3.js
+yarn add @meteora-ag/[sdk-name] @solana/kit
 ```
 
 ### Feature cards
@@ -221,4 +258,4 @@ yarn add @meteora-ag/[sdk-name] @solana/web3.js
 - Mix mainnet and devnet examples without clear labels
 - Omit error handling in code examples
 - Create overly technical content without context
-- Use marketing language in technical documentation
+- Use hype or claims you cannot back with a fact. Sell a product with what it does

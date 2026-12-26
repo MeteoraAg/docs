@@ -1,159 +1,133 @@
 ---
 title: "DBC Formulas"
 sidebarTitle: "Formulas"
-description: "Understand the math behind DBC price movement, curve segments, migration thresholds, trading fees, surplus, migration fees, and leftover tokens."
-llmsDescription: "Explains DBC formulas, including constant-product curve segments, virtual liquidity, base token sold, quote token collected, migration quote threshold, migration price, total trading fee, fee scheduler behavior, rate limiter fees, dynamic fee, protocol and referral fees, partner and creator fee split, migration fee, protocol liquidity migration fee, surplus split, fixed-supply leftover, and Token 2022 transfer fees on curve input and output and at migration."
+description: "The integer math behind curve amounts, prices, fees, migration and surplus, applied to one example launch."
+llmsDescription: "Explains DBC formulas with a worked two segment launch, including square-root price in Q64.64, constant-product curve segments, virtual liquidity, base token sold, quote token collected, migration quote threshold, migration price, total trading fee, fee scheduler and rate limiter base fees, dynamic fee, protocol and referral fees, partner and creator fee split, migration fee, protocol liquidity migration fee, pool creation fee split, surplus split, fixed-supply leftover and Token 2022 transfer fees on curve input and output and at migration."
 ---
 
-DBC uses concentrated-liquidity style math to create a customizable bonding curve. You do not need to understand every implementation detail to use the product, but the formulas below explain the main economic levers behind a launch.
+These formulas reproduce the program's quotes, claims and migration amounts. The examples all use one launch: 1 billion tokens with 6 decimals, SOL as quote, a curve from a 30 SOL to a 300 SOL market cap on two segments and a 2% migration fee.
 
-On-chain fee numerators use a denominator of `1,000,000,000`. For example, `2,500,000` is `0.25%`, and `990,000,000` is `99%`.
+The program uses integer math. It rounds amounts it charges up and amounts it pays down.
 
-## Curve Segment Formula
+## Price
 
-Each DBC curve segment behaves like a constant-product price range.
-
-```math
-x \times y = k
-```
-
-In DBC product terms:
-
-- `x` represents the base token side of the curve.
-- `y` represents the quote token side of the curve.
-- `L` represents virtual liquidity.
-- `sqrt_price` represents the square root of the token price.
-
-The curve is built from one or more price ranges. Each range has a lower price, an upper price, and a liquidity value.
-
-## Base Tokens Sold Through a Segment
-
-The amount of base token available across a curve segment is:
+The pool stores the square root of the price as a Q64.64 number, in the smallest units of each token.
 
 ```math
-\text{Base Amount} = L \times \left(\frac{1}{\sqrt{P_\text{lower}}} - \frac{1}{\sqrt{P_\text{upper}}}\right)
+\text{Price} = \left(\frac{\text{sqrt\_price}}{2^{64}}\right)^{2} \times 10^{\,\text{base decimals} - \text{quote decimals}}
 ```
 
-In product terms, this tells you how much launched token can be sold while the price moves through that segment.
+For the example, `sqrt_start_price` is `101036978416954620`. That is 0.00000003 SOL per token, a market cap of 30 SOL.
 
-If a segment has more liquidity, more quote tokens are needed to move price through the segment. If it has less liquidity, price moves faster.
+## Curve Segments
 
-## Quote Tokens Collected Through a Segment
+Each segment is a constant-product range with a lower price, an upper price and a virtual liquidity `L`. Here `S` is a stored square-root price.
 
-The amount of quote token needed to move through a segment is:
+**Quote needed to cross a range**
 
 ```math
-\text{Quote Amount} = L \times (\sqrt{P_\text{upper}} - \sqrt{P_\text{lower}})
+\text{Quote Amount} = \frac{L \times (S_\text{upper} - S_\text{lower})}{2^{128}}
 ```
 
-In product terms, this tells you how much buying demand is needed to move from one curve price to the next.
+**Base tokens sold across a range**
 
-## Migration Quote Threshold
+```math
+\text{Base Amount} = \frac{L \times (S_\text{upper} - S_\text{lower})}{S_\text{upper} \times S_\text{lower}}
+```
 
-The migration quote threshold is the amount of quote reserve needed before the launch can graduate.
+| | Segment 1 | Segment 2 |
+| --- | --- | --- |
+| `L` | `186716176287694117210000000000000` | `78700521374038396837000000000000` |
+| Upper square-root price | `134734976160032184` | `319506979698850302` |
+| Market cap range | 30 to 53.3 SOL | 53.3 to 300 SOL |
+| SOL collected | 18.49 | 42.73 |
+| Tokens sold | 462.2 million | 337.8 million |
 
-For a multi-segment curve, the total quote amount is the sum of the quote amount across each segment up to the migration price:
+More liquidity means more quote is needed to move the price. Less liquidity means the price moves faster.
+
+## Migration Quote Threshold and Price
+
+The threshold is the sum of the quote across each segment up to the migration price:
 
 ```math
 \text{Migration Quote Threshold} =
-\sum_i L_i \times (\sqrt{P_i} - \sqrt{P_{i-1}})
+\sum_i \frac{L_i \times (S_i - S_{i-1})}{2^{128}}
 ```
 
-The pool becomes migration-ready when:
+In the example, 18.49 + 42.73 = 61.22 SOL. The pool is ready to migrate when:
 
 ```math
 \text{Quote Reserve} \ge \text{Migration Quote Threshold}
 ```
 
-## Migration Price
+The migration price is the price the curve has once it has collected the threshold. The program derives it when the config is created. In the example it is 0.0000003 SOL, and the DAMM v2 pool opens there.
 
-The migration price is the price reached when the quote reserve hits the migration threshold. DBC derives this price from the curve and uses it to initialize the migrated DAMM pool.
+## Trading Fee
 
 ```math
-\text{Migration Price} = \left(\sqrt{P_\text{migration}}\right)^2
+\text{Total Fee Numerator} = \min(\text{Base Fee Numerator} + \text{Dynamic Fee Numerator},\ 990{,}000{,}000)
 ```
 
-This matters because the post-migration DAMM pool should open around the price discovered by the bonding curve, not an unrelated price chosen after the fact.
-
-## Total Trading Fee
-
-DBC trading fees have two layers:
-
 ```math
-\text{Total Trading Fee} = \text{Base Fee} + \text{Dynamic Fee}
+\text{Trading Fee} = \left\lceil \text{Amount} \times \frac{\text{Total Fee Numerator}}{1{,}000{,}000{,}000} \right\rceil
 ```
 
-The base fee is always present. The dynamic fee is optional and becomes zero when disabled.
+A numerator of `2,500,000` is 0.25%, and `990,000,000` is 99%. A 1 SOL buy at a 50% fee pays 0.5 SOL, and 0.5 SOL goes into the curve.
 
-The total fee numerator is capped at `990,000,000`, or `99%`.
+### Base Fee
 
-## Base Fee
-
-The base fee is the default trading fee behavior. DBC supports fee scheduler and rate limiter behavior:
-
-| Base Fee Mode | Product Meaning |
-| --- | --- |
-| Fee scheduler | Fee can stay fixed, decrease linearly, or decrease exponentially by schedule. |
-| Rate limiter | Fee increases with buy size during the configured launch window. |
-
-A fixed-fee launch can be represented as a scheduler that does not decay.
-
-## Dynamic Fee
-
-The dynamic fee responds to volatility.
+With `n` periods passed since the pool opened, up to `number_of_period`:
 
 ```math
-\text{Dynamic Fee} =
+\text{Linear: } \text{Cliff Fee Numerator} - n \times \text{Reduction Factor}
+```
+
+```math
+\text{Exponential: } \text{Cliff Fee Numerator} \times \left(1 - \frac{\text{Reduction Factor}}{10{,}000}\right)^{n}
+```
+
+The [fee scheduler](/core-products/dbc/fees/fee-scheduler) has worked values. Pools that use the deprecated [rate limiter](/core-products/dbc/fees/rate-limiter) charge their cliff fee.
+
+### Dynamic Fee
+
+```math
+\text{Dynamic Fee Numerator} =
 \left\lceil
-\frac{(\text{Volatility Accumulator} \times \text{Bin Step})^2 \times \text{Variable Fee Control}}{100000000000}
+\frac{(\text{Volatility Accumulator} \times \text{Bin Step})^2 \times \text{Variable Fee Control}}{100{,}000{,}000{,}000}
 \right\rceil
 ```
 
-In product terms, the dynamic fee rises when price movement becomes more intense and decays when trading calms down.
+With an accumulator of `9,760,000`, a bin step of `1` and a variable fee control of `956`, the numerator is `910,668`, or about 0.091%.
 
 ## Fee Split
 
-DBC first splits the total trading fee into protocol and non-protocol portions.
-
 ```math
-\text{Protocol Fee} = \text{Trading Fee} \times 20\%
-```
-
-If a referral is included, the referral receives a share of the protocol fee.
-
-```math
-\text{Referral Fee} = \text{Protocol Fee} \times 20\%
-```
-
-The remaining trading fee is shared between partner and creator according to the config.
-
-```math
-\text{Creator Fee} = \text{LP Fee} \times \text{Creator Trading Fee Percentage}
+\text{Protocol Portion} = \lfloor \text{Trading Fee} \times 20\% \rfloor
 ```
 
 ```math
-\text{Partner Fee} = \text{LP Fee} - \text{Creator Fee}
+\text{Referral Fee} = \lfloor \text{Protocol Portion} \times 20\% \rfloor
 ```
+
+```math
+\text{Protocol Fee} = \text{Protocol Portion} - \text{Referral Fee}
+```
+
+```math
+\text{Partner and Creator Fee} = \text{Trading Fee} - \text{Protocol Portion}
+```
+
+```math
+\text{Creator Fee} = \lfloor \text{Partner and Creator Fee} \times \text{Creator Trading Fee Percentage} \rfloor
+```
+
+```math
+\text{Partner Fee} = \text{Partner and Creator Fee} - \text{Creator Fee}
+```
+
+On a 1 SOL fee with a referral and a creator percentage of 50: protocol 0.16, referral 0.04, creator 0.4 and partner 0.4 SOL.
 
 ## Migration Fee
-
-DBC can take a configured migration fee from the quote reserve at graduation.
-
-That fee can be split between partner and creator.
-
-```math
-\text{Creator Migration Fee} =
-\text{Migration Fee} \times \text{Creator Migration Fee Percentage}
-```
-
-```math
-\text{Partner Migration Fee} =
-\text{Migration Fee} - \text{Creator Migration Fee}
-```
-
-Partner and creator migration-fee withdrawals are available after the curve is complete because the program can then confirm the launch reached its migration quote threshold.
-
-The quote amount used for migration is calculated by removing the configured migration fee from the migration threshold, rounded up:
 
 ```math
 \text{Migration Quote Amount} =
@@ -163,66 +137,63 @@ The quote amount used for migration is calculated by removing the configured mig
 ```
 
 ```math
-\text{Migration Fee} =
-\text{Migration Quote Threshold} - \text{Migration Quote Amount}
+\text{Migration Fee} = \text{Migration Quote Threshold} - \text{Migration Quote Amount}
 ```
 
-<Note>
-  A fixed 0.2% protocol liquidity migration fee also applies during migration. It is separate from the configurable partner and creator migration fee, and it reduces the base and quote liquidity deposited into the migrated pool.
-</Note>
+```math
+\text{Creator Migration Fee} = \lfloor \text{Migration Fee} \times \text{Creator Migration Fee Percentage} \rfloor
+```
+
+```math
+\text{Partner Migration Fee} = \text{Migration Fee} - \text{Creator Migration Fee}
+```
+
+At 2%, the example threshold of `61,224,489,795` lamports leaves a migration quote amount of 60 SOL and a migration fee of about 1.22 SOL. With a creator percentage of 50, each side gets about 0.61 SOL. Both can withdraw once the curve is complete.
+
+A fixed **0.2% protocol liquidity migration fee** also applies, on both the base and the quote that would reach the pool. Of the 60 SOL, 0.12 SOL is kept and 59.88 SOL is deposited.
 
 ## Pool Creation Fee
 
-Partners can configure a pool creation fee that is paid when a creator launches from the config.
-
 ```math
-\text{Protocol Pool Creation Fee} = \text{Pool Creation Fee} \times 10\%
+\text{Protocol Pool Creation Fee} = \lfloor \text{Pool Creation Fee} \times 10\% \rfloor
 ```
 
 ```math
 \text{Partner Pool Creation Fee} = \text{Pool Creation Fee} - \text{Protocol Pool Creation Fee}
 ```
 
-Pool creation fee claims are tied to virtual pool creation, not to curve completion or migration.
-
-If configured, the pool creation fee must be between `0.001 SOL` and `100 SOL`, denominated in lamports.
+A 0.1 SOL fee gives the protocol 0.01 SOL and the partner 0.09 SOL. The fee is `0`, or from 0.001 to 100 SOL.
 
 ## Surplus
-
-Surplus is extra quote reserve above the migration threshold.
 
 ```math
 \text{Total Surplus} = \text{Quote Reserve} - \text{Migration Quote Threshold}
 ```
-
-DBC allocates 80% of surplus to partner and creator, then splits that share using the creator trading fee percentage. The remaining 20% is protocol surplus.
 
 ```math
 \text{Partner and Creator Surplus} = \left\lfloor\text{Total Surplus} \times 80\%\right\rfloor
 ```
 
 ```math
-\text{Protocol Surplus} = \text{Total Surplus} - \left\lfloor\text{Total Surplus} \times 80\%\right\rfloor
+\text{Protocol Surplus} = \text{Total Surplus} - \text{Partner and Creator Surplus}
 ```
+
+The creator percentage splits the 80% the same way it splits trading fees. See [Surplus](/core-products/dbc/surplus-and-leftover#surplus).
 
 ## Leftover
 
-Leftover applies to fixed-supply launches.
+For fixed supply launches, after migration and its burn:
 
 ```math
 \text{Leftover} =
-\text{Remaining Base Vault Amount}
-- \text{Protocol and Trading Base Fees}
+\text{Base Vault Balance}
+- \text{Unclaimed Base Trading and Protocol Fees}
 - \text{Protocol Migration Base Fee}
 ```
 
-In product terms, leftover is the unused base token supply that remains after the migrated pool is created and claimable base-token fee balances are excluded.
-
 ## Transfer Fees
 
-A Token 2022 transfer fee is charged by the token program on the transfer. The curve and the DBC trading-fee numerator use the post-fee amount.
-
-On an exact-in swap, the curve input is the amount left after the input mint's transfer fee. The amount the user receives is the curve output after the output mint's transfer fee. On an exact-out swap, the curve output is grossed up so the user still receives the requested amount after the output mint's fee, and the input is grossed up by the input mint's fee.
+A Token 2022 transfer fee is charged by the token program on the transfer. The curve and the trading fee use the amount after it.
 
 ```math
 \text{Curve Input} = \text{Amount In} - \text{Input Transfer Fee}
@@ -232,6 +203,8 @@ On an exact-in swap, the curve input is the amount left after the input mint's t
 \text{Amount Received} = \text{Curve Output} - \text{Output Transfer Fee}
 ```
 
-A fee is zero when its basis points are `0` or its maximum fee is `0`. The base mint fee is the config's `transfer_fee_basis_points` with a maximum fee of `u64::MAX`. The quote mint fee is the `TransferFeeConfig` epoch fee.
+On an exact-out swap, the curve output is grossed up so that you still receive the requested amount, and the input is grossed up by the input mint's fee.
 
-At migration, version `1` configs on the transfer-fee path deposit the transfer-fee-excluded amount of each mint. The side whose fee takes the larger fraction of its budget is deposited at that post-fee amount. The other side is scaled by the same ratio. Scaled base rounds up. Scaled quote rounds down. The liquidity that reaches DAMM v2 is lower by the larger of the two fees. The part of the scaled side that is not deposited is added to the protocol migration fee.
+A fee is zero when its basis points are `0` or its maximum fee is `0`. The base mint fee is the config's `transfer_fee_basis_points` with a maximum fee of `u64::MAX`. The quote mint fee is the `TransferFeeConfig` fee of the current epoch.
+
+At migration, version `1` configs on the transfer fee path deposit the post-fee amount of the side whose fee takes the larger fraction of its budget, and scale the other side by the same ratio. With a 1% base fee and no quote fee, 59.88 SOL and 199.6 million tokens become 59.2812 SOL and 197.604 million tokens in the pool. See [Transfer Fee Migration](/core-products/dbc/migration-and-liquidity#transfer-fee-migration).

@@ -1,58 +1,52 @@
 ---
-title: "DLMM TS SDK Getting Started"
+title: "Get Started With the DLMM TypeScript SDK"
 sidebarTitle: "Getting Started"
-description: "Learn how to install @meteora-ag/dlmm, create a DLMM pool client, choose a cluster, quote swaps, and test the SDK."
-llmsDescription: "Explains the first steps for building with the DLMM TypeScript SDK. Covers installing @meteora-ag/dlmm, creating a DLMM client with DLMM.create, initialization, cluster and program ID options, pool discovery with the Data API, fetching bin arrays, generating swap quotes, testing the SDK, and devnet faucet resources."
+description: "Go from npm install to a confirmed DLMM swap, with a send helper you can reuse for every SDK transaction."
+llmsDescription: "Explains the first steps for building with the DLMM TypeScript SDK. Covers installing @meteora-ag/dlmm with @solana/kit, creating a DLMM client with DLMM.create, pool discovery with the Data API, reading the active bin, sending a first swap transaction, cluster and program ID options, testing the SDK and devnet faucet resources."
 ---
 
-This guide shows how to install and initialize the official DLMM TypeScript SDK, `@meteora-ag/dlmm`.
+Install `@meteora-ag/dlmm`, load a pool, read its price and send your first swap.
 
-Before you begin, here are some important resources:
+<Info>
+  From `2.0.0` the SDK is built on [`@solana/kit`](https://github.com/anza-xyz/kit), which is a peer dependency. If you use `@solana/web3.js`, you can stay on the previous major, `@meteora-ag/dlmm@1.9.17`.
+</Info>
 
-<CardGroup cols={2}>
-  <Card title="TypeScript SDK" icon="node-js" iconType="solid" href="https://github.com/MeteoraAg/dlmm-sdk/tree/main/ts-client">
-    Meteora DLMM TypeScript SDK
-  </Card>
-  <Card title="DLMM NPM Package" icon="npm" iconType="solid" href="https://www.npmjs.com/package/@meteora-ag/dlmm">
-    Meteora DLMM NPM Package
-  </Card>
-</CardGroup>
+The source is in [ts-client](https://github.com/MeteoraAg/dlmm-sdk/tree/main/ts-client) and the package is on [npm](https://www.npmjs.com/package/@meteora-ag/dlmm).
 
 ## Installation
 
-To use the SDK in your project, install it using your preferred package manager:
+Install the SDK and its peer dependency:
 
 <Tabs>
   <Tab title="npm">
     ```bash
-    npm install @meteora-ag/dlmm @solana/web3.js
+    npm install @meteora-ag/dlmm @solana/kit
     ```
   </Tab>
   <Tab title="pnpm">
     ```bash
-    pnpm install @meteora-ag/dlmm @solana/web3.js
+    pnpm add @meteora-ag/dlmm @solana/kit
     ```
   </Tab>
   <Tab title="yarn">
     ```bash
-    yarn add @meteora-ag/dlmm @solana/web3.js
+    yarn add @meteora-ag/dlmm @solana/kit
     ```
   </Tab>
 </Tabs>
 
-## Initialization
+## Connect to a Pool
 
-Once installed, initialize a pool client with a Solana connection and a DLMM pool address:
+A `DLMM` object is the client for one pool. Create it with a Kit RPC and the pool address. `RPC_URL` and `RPC_WS_URL` are the HTTP and WebSocket endpoints of your RPC provider.
 
 ```typescript
 import DLMM from "@meteora-ag/dlmm";
-import { Connection, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
+import { address, createSolanaRpc } from "@solana/kit";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const rpc = createSolanaRpc(process.env.RPC_URL!);
 
-const poolAddress = new PublicKey("ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq");
-const dlmmPool = await DLMM.create(connection, poolAddress, {
+const poolAddress = address("ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq");
+const dlmmPool = await DLMM.create(rpc, poolAddress, {
   cluster: "mainnet-beta",
 });
 ```
@@ -63,45 +57,133 @@ You can find pool addresses with the Data API:
 curl "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=20"
 ```
 
-To initialize several pools efficiently:
+To load several pools, use `createMultiple`, which batches the reads. `otherPoolAddresses` is your own list:
 
 ```typescript
-const pools = await DLMM.createMultiple(connection, [
+const otherPoolAddresses = [
+  address("POOL_ADDRESS"),
+];
+const pools = await DLMM.createMultiple(rpc, [
   poolAddress,
   ...otherPoolAddresses,
 ]);
 ```
 
-## Cluster And Program ID
+## Read the Pool
 
-The SDK defaults to the public DLMM program ID:
+The client loads the pool state when it is created. Read the active bin and its price:
 
 ```typescript
+const activeBin = await dlmmPool.getActiveBin();
+const price = dlmmPool.fromPricePerLamport(Number(activeBin.price));
+
+console.log(activeBin.binId, price);
+```
+
+Call `refetchStates()` before you read or quote again from the same client.
+
+## Send Your First Transaction
+
+The SDK builds instructions and leaves the transaction to you. `PRIVATE_KEY` below is your wallet key as a JSON array of bytes, so keep it out of your code. A builder returns `{ instructions }`, or an array of them for several transactions. The signers you pass to it are attached to its instructions. Set up one helper that signs and sends:
+
+```typescript
+import {
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  getSignatureFromTransaction,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+
+async function send(
+  instructions: Instruction[],
+  feePayer: TransactionSigner,
+  computeUnitLimit = 400_000,
+) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => setTransactionMessageComputeUnitLimit(computeUnitLimit, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+
+  return getSignatureFromTransaction(transaction);
+}
+```
+
+<Note>
+  The SDK adds no compute budget instructions. Set the compute unit limit on your transaction message, and raise it for transactions that need more.
+</Note>
+
+Then quote a swap and send it. The quote fixes the smallest output you accept. This example swaps 1 USDC (token X) for USDT (token Y):
+
+```typescript
+import { createKeyPairSignerFromBytes } from "@solana/kit";
+
+const user = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(process.env.PRIVATE_KEY!)),
+);
+
+const swapForY = true;
+const binArrays = await dlmmPool.getBinArrayForSwap(swapForY);
+const quote = dlmmPool.swapQuote(1_000_000n, swapForY, 50, binArrays);
+
+const { instructions } = await dlmmPool.swap({
+  inToken: dlmmPool.tokenX.publicKey,
+  outToken: dlmmPool.tokenY.publicKey,
+  inAmount: 1_000_000n,
+  minOutAmount: quote.minOutAmount,
+  lbPair: dlmmPool.pubkey,
+  user,
+  binArraysPubkey: quote.binArraysPubkey,
+});
+
+const signature = await send(instructions, user);
+```
+
+## Cluster and Program ID
+
+The SDK defaults to mainnet and the public DLMM program ID, which is the same on devnet:
+
+```text
 LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo
 ```
 
-Pass `opt` when using devnet or a custom program ID:
+Pass `opt` when you use devnet or a custom program address. `devnetPoolAddress` is a pool that exists on devnet:
 
 ```typescript
-const dlmmPool = await DLMM.create(connection, poolAddress, {
+const devnetRpc = createSolanaRpc("https://api.devnet.solana.com");
+const devnetPoolAddress = address("POOL_ADDRESS");
+
+const devnetPool = await DLMM.create(devnetRpc, devnetPoolAddress, {
   cluster: "devnet",
-})
+});
 ```
 
-## Reference
+Point the RPC at the same cluster. For a custom deployment, set `programAddress` in `opt`. You can get devnet SOL from the [Solana faucet](https://faucet.solana.com/).
 
-<CardGroup cols={2}>
-  <Card title="SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/examples">
-    Explore full transaction flows, including pool initialization, swaps, liquidity, and more.
-  </Card>
-  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/reference">
-    Learn about all SDK functions: pool creation, liquidity, swaps, rewards, limit orders, and Token-2022 helpers.
-  </Card>
-</CardGroup>
+## Test the SDK
 
-## Testing The SDK
-
-If you have cloned the SDK repository, start with package-level checks:
+If you have cloned the SDK repository, start with the package checks:
 
 ```bash
 cd ts-client
@@ -110,12 +192,18 @@ pnpm run build
 pnpm run unit-test
 ```
 
-For `commons`, CLI, scripts, and broader repository testing notes, see the [DLMM overview](/developer-guides/dlmm#commands).
+For `commons`, the CLI and the other repository commands, see the [DLMM overview](/developer-guides/dlmm#commands).
 
-## Faucets
+## Next Steps
 
-<CardGroup cols={1}>
-  <Card title="Devnet Faucet" icon="faucet" href="https://faucet.solana.com/">
-    <p>When working on devnet, you might need test tokens. Here is a helpful faucet.</p>
+<CardGroup cols={2}>
+  <Card title="SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/examples">
+    Add and remove liquidity, claim fees, place limit orders and create a pool.
+  </Card>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/reference">
+    Every method and helper, with signatures.
+  </Card>
+  <Card title="Program Errors" icon="triangle-exclamation" iconType="solid" href="/developer-guides/dlmm/program/errors">
+    What a failed transaction means and how to fix it.
   </Card>
 </CardGroup>

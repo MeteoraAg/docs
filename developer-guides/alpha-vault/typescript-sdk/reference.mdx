@@ -1,11 +1,11 @@
 ---
-title: "Alpha Vault TS SDK Reference"
+title: "Alpha Vault TypeScript SDK Reference"
 sidebarTitle: "Reference"
-description: "Explore Alpha Vault TypeScript SDK exports, client methods, PDA helpers, constants, enums, fill helpers, Merkle helpers, and types."
-llmsDescription: "Explains the Alpha Vault TypeScript SDK reference for @meteora-ag/alpha-vault. Covers the default AlphaVault client, static constructors and readers, instance methods for escrow state deposits withdrawals claims fills and Merkle metadata, PDA helpers, fill transaction helpers, Merkle tree helpers, constants, enums, exported account types, package scripts, and no-OpenAPI limitations."
+description: "Every export of @meteora-ag/alpha-vault 1.1.17, with its signature."
+llmsDescription: "Reference for @meteora-ag/alpha-vault 1.1.17: the default AlphaVault client with constructor, properties, getters, static methods, state readers and transaction builders, program clients, PDA helpers, fill helpers, token helpers, Merkle tree classes, constants, enums, interfaces and account types."
 ---
 
-The TypeScript SDK package is `@meteora-ag/alpha-vault`. The package default export is the `AlphaVault` client class. Named exports include types, enums, constants, PDA helpers, fill helpers, Merkle tree helpers, and the IDL.
+The default export is the `AlphaVault` client class. Everything else on this page is a named export, except `Opt`.
 
 ```typescript
 import AlphaVault, {
@@ -18,131 +18,215 @@ import AlphaVault, {
 } from "@meteora-ag/alpha-vault";
 ```
 
-## Client Construction
+In the signatures, `Opt` is `{ cluster: Cluster | "localhost" }`. It is not exported by name. When `opt` is omitted, the cluster is `mainnet-beta`, except in `getMerkleProofUrl`, which needs it.
 
-| API | Signature | Use |
+## Client
+
+### Create an Instance
+
+| Member | Signature | What it does |
 | --- | --- | --- |
-| `AlphaVault.create` | `(connection, vaultAddress, opt?) => Promise<AlphaVault>` | Loads a vault, sysvar clock, mint accounts, and connected pool timing. |
-| `createProgram` | `(connection, opt?) => Program` | Creates an Anchor program client for Alpha Vault. |
-| `createDlmmProgram` | `(connection, opt?) => Program` | Creates a DLMM Anchor program client used for pool reads. |
-| `createDammProgram` | `(connection, opt?) => Program` | Creates a Dynamic AMM / DAMM v1 program client used for pool reads. |
-| `createCpAmmProgram` | `(connection, opt?) => Program` | Creates a DAMM v2 program client used for pool reads. |
+| `AlphaVault.create` | `(connection: Connection, vaultAddress: PublicKey, opt?: Opt) => Promise<AlphaVault>` | Loads the vault, clock, both mints and the pool's timing |
+| `constructor` | `(program, pubkey, vault, activationPoint, preActivationDuration, clock, baseMintInfo, quoteMintInfo, opt?)` | Builds an instance from data you already have. Prefer `create`. |
 
-`opt.cluster` supports `mainnet-beta`, `devnet`, and `localhost`.
+### Properties and Getters
 
-## Static Vault APIs
+| Member | Type | What it holds |
+| --- | --- | --- |
+| `program` | `AlphaVaultProgram` | The Anchor program client |
+| `pubkey` | `PublicKey` | The vault address |
+| `vault` | `Vault` | The decoded vault account |
+| `activationPoint` | `BN` | When the pool opens for trading |
+| `preActivationDuration` | `BN` | How long before that the buy window opens |
+| `clock` | `Clock` | The clock at the last refresh |
+| `baseMintInfo` | `{ tokenProgram: PublicKey; mint: Mint }` | Launch token mint |
+| `quoteMintInfo` | `{ tokenProgram: PublicKey; mint: Mint }` | Quote token mint |
+| `mode` | `VaultMode` | `PRORATA` or `FCFS` |
+| `vaultPoint` | `VaultPoint` | First deposit, last deposit, last buy and both vesting points |
+| `vaultState` | `VaultState` | The stage, from the last refresh and `vaultPoint` |
 
-| API | Use |
-| --- | --- |
-| `AlphaVault.createCustomizableProrataVault(connection, params, owner, opt?)` | Builds a direct Pro Rata vault initialization transaction. |
-| `AlphaVault.createCustomizableFcfsVault(connection, params, owner, opt?)` | Builds a direct FCFS vault initialization transaction. |
-| `AlphaVault.createPermissionlessVault(connection, vaultParam, owner, opt?)` | Removed in SDK `1.1.17`. Builds a config-based permissionless vault initialization transaction. |
-| `AlphaVault.createPermissionedVaultWithMerkleProof(connection, vaultParam, owner, opt?)` | Removed in SDK `1.1.17`. Builds a config-based vault initialization transaction using Merkle-proof escrow creation. |
-| `AlphaVault.createPermissionedVaultWithAuthorityFund(connection, vaultParam, owner, opt?)` | Removed in SDK `1.1.17`. Builds a config-based vault initialization transaction using authority-created escrows. |
-| `AlphaVault.getFcfsConfigs(connection, opt?)` | Removed in SDK `1.1.17`. Fetches all FCFS vault config accounts. |
-| `AlphaVault.getProrataConfigs(connection, opt?)` | Removed in SDK `1.1.17`. Fetches all Pro Rata vault config accounts. |
-| `AlphaVault.getEscrowByOwner(connection, owner, opt?)` | Fetches all escrow accounts with the owner at account-data offset `40`. |
+### Static Methods
 
-<Warning>
-  Alpha Vault release 0.4.2 deprecates vault creation from a config, so the config-based functions fail with `Deprecated`. Use `createCustomizableProrataVault` or `createCustomizableFcfsVault`, and choose the access model with `whitelistMode`. See [Create A Vault](/developer-guides/alpha-vault/typescript-sdk/examples#create-a-vault).
-</Warning>
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `createCustomizableProrataVault` | `(connection: Connection, vaultParam: CustomizableProrataVaultParams, owner: PublicKey, opt?: Opt)` | `Promise<Transaction>` that creates a Pro Rata vault. `owner` pays, signs, is the vault authority and seeds the vault address. |
+| `createCustomizableFcfsVault` | `(connection: Connection, vaultParam: CustomizableFcfsVaultParams, owner: PublicKey, opt?: Opt)` | `Promise<Transaction>` that creates an FCFS vault, with the same role for `owner` |
+| `getEscrowByOwner` | `(connection: Connection, owner: PublicKey, opt?: Opt)` | `Promise<ProgramAccount<Escrow>[]>`, every escrow of that wallet |
 
-## Instance Read APIs
+### Read State
 
-| API | Use |
-| --- | --- |
-| `alphaVault.mode` | Returns `VaultMode.PRORATA` or `VaultMode.FCFS`. |
-| `alphaVault.vaultPoint` | Returns first join, last join, last buying, start vesting, and end vesting points. From SDK `1.1.17`, slot-based vaults on DLMM and DAMM v2 pools use the 200ms slot windows of release 0.4.2. |
-| `alphaVault.vaultState` | Returns `PREPARING`, `DEPOSITING`, `PURCHASING`, `LOCKING`, `VESTING`, or `ENDED`. |
-| `refreshState(clock?)` | Refetches the vault and clock state, or uses a provided clock. |
-| `getEscrow(owner)` | Fetches the owner's escrow or returns `null`. |
-| `getClaimInfo(escrow)` | Calculates total allocated, claimed, and currently claimable base token. |
-| `getDepositInfo(escrow)` | Calculates total deposit, total filled, and total returned quote. |
-| `getAvailableDepositQuota(escrow, merkleProof?)` | Calculates current available deposit quota in raw quote units. |
-| `interactionState(escrow, merkleProof?, clock?)` | Returns UI-ready booleans and amounts for deposit, withdraw, refund, and claim actions. |
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `refreshState` | `(clock?: Clock) => Promise<void>` | Refetches the vault, and the clock unless you pass one |
+| `getEscrow` | `(owner: PublicKey) => Promise<Escrow \| null>` | The wallet's escrow |
+| `getClaimInfo` | `(escrowAccount: Escrow \| null) => ClaimInfo` | Allocated, claimed and claimable tokens |
+| `getDepositInfo` | `(escrowAccount: Escrow \| null) => DepositInfo` | Deposit, spent and returned quote. Spent and returned are 0 until the buy window ends. |
+| `getAvailableDepositQuota` | `(escrow: Escrow \| null, merkleProof?: DepositWithProofParams) => BN` | Room left for this wallet. `Number.MAX_SAFE_INTEGER` means no limit. |
+| `interactionState` | `(escrow: Escrow \| null, merkleProof?: DepositWithProofParams \| null, clock?: Clock) => Promise<InteractionState>` | Refreshes, then returns everything a page needs for one wallet |
 
-## Instance Transaction APIs
+The `get...Info` methods and `getAvailableDepositQuota` use the instance's current data. Call `refreshState` first.
 
-| API | Use |
-| --- | --- |
-| `deposit(maxAmount, owner, merkleProof?)` | Builds a deposit transaction. Creates permissionless or Merkle-proof escrow first when needed. |
-| `withdraw(amount, owner)` | Builds a Pro Rata withdraw transaction. |
-| `withdrawRemainingQuote(owner)` | Builds a post-buy remaining quote withdrawal transaction. |
-| `claimToken(owner)` | Builds a vested base token claim transaction. |
-| `closeEscrow(owner)` | Builds an escrow close transaction. |
-| `fillVault(payer)` | Builds the correct DLMM, Dynamic AMM, or DAMM v2 fill transaction, or returns `null` when no fill should be sent. |
-| `createStakeEscrowByAuthority(maxAmount, owner, vaultAuthority)` | Builds one authority-created escrow transaction. |
-| `createMultipleStakeEscrowByAuthorityInstructions(walletDepositCap, vaultAuthority)` | Builds multiple authority-created escrow instructions. |
-| `createMerkleRootConfig(root, version, vaultCreator)` | Builds a Merkle root config creation transaction. |
-| `createMerkleProofMetadata(vaultCreator, proofUrl)` | Builds a Merkle proof metadata creation transaction. |
-| `closeMerkleProofMetadata(vaultCreator)` | Builds a Merkle proof metadata close transaction. |
-| `getMerkleProofUrl()` | Reads on-chain proof metadata or falls back to the SDK default proof API. |
-| `getMerkleProofForDeposit(owner)` | Fetches proof data from `{baseUrl}/{vault}/{owner}` and returns `DepositWithProofParams` or `null`. |
+### Build Transactions
 
-From SDK `1.1.17`, `withdraw`, `withdrawRemainingQuote` and `claimToken` add the memo program and the transfer hook accounts as remaining accounts when the token needs them.
+Every method returns unsigned transactions or instructions.
 
-<Note>
-  The SDK resolves transfer hook accounts from the mint only. If the hook derives an account from the source, destination, authority or amount of the transfer, replace the hook accounts in the instruction with the ones resolved from the actual transfer. Otherwise the withdrawal or claim fails.
-</Note>
+| Method | Signature | What it builds |
+| --- | --- | --- |
+| `deposit` | `(maxAmount: BN, owner: PublicKey, merkleProof?: DepositWithProofParams) => Promise<Transaction>` | A deposit. Opens the escrow first on open and Merkle vaults, creates missing token accounts and wraps SOL. |
+| `withdraw` | `(amount: BN, owner: PublicKey) => Promise<Transaction>` | A Pro Rata withdrawal of a deposit or of the excess |
+| `withdrawRemainingQuote` | `(owner: PublicKey) => Promise<Transaction>` | The one-time withdrawal of unspent quote |
+| `claimToken` | `(owner: PublicKey) => Promise<Transaction>` | A claim of unlocked tokens |
+| `closeEscrow` | `(owner: PublicKey) => Promise<Transaction>` | Closes the escrow and returns rent to `owner` |
+| `fillVault` | `(payer: PublicKey) => Promise<Transaction \| null>` | The buy on the vault's pool. Returns nothing (`null` or `undefined`) when there is nothing to send. |
+| `createStakeEscrowByAuthority` | `(maxAmount: BN, owner: PublicKey, vaultAuthority: PublicKey) => Promise<Transaction>` | One authority-managed escrow |
+| `createMultipleStakeEscrowByAuthorityInstructions` | `(walletDepositCap: WalletDepositCap[], vaultAuthority: PublicKey) => Promise<TransactionInstruction[]>` | One instruction per wallet |
+| `createMerkleRootConfig` | `(root: Buffer, version: BN, vaultCreator: PublicKey) => Promise<Transaction>` | Publishes a Merkle root. The fee payer and blockhash are not set. |
+| `createMerkleProofMetadata` | `(vaultCreator: PublicKey, proofUrl: string) => Promise<Transaction>` | Publishes the proof URL |
+| `closeMerkleProofMetadata` | `(vaultCreator: PublicKey) => Promise<Transaction>` | Removes the proof URL and returns rent |
+
+`withdraw`, `withdrawRemainingQuote` and `claimToken` add the memo program and transfer hook accounts when the token needs them. Hook accounts are resolved from the mint only. If the hook derives accounts from the source, destination, authority or amount of the transfer, replace them in the instruction with ones resolved from the real transfer, or it fails.
+
+### Merkle Proofs
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `getMerkleProofUrl` | `() => Promise<string>` | The URL published on the vault, or the default in `MERKLE_PROOF_API`. Needs the instance to be created with `opt`. |
+| `getMerkleProofForDeposit` | `(owner: PublicKey) => Promise<DepositWithProofParams \| null>` | The answer of `GET {url}/{vault}/{owner}`, or `null` when there is none |
+
+The endpoint answers with JSON fields `merkle_root_config` (address), `max_cap` (number) and `proof` (array of 32-byte arrays).
+
+## Program Clients
+
+| Function | Signature | Program |
+| --- | --- | --- |
+| `createProgram` | `(connection: Connection, opt?: Opt) => Program<AlphaVault>` | Alpha Vault |
+| `createDlmmProgram` | `(connection: Connection, opt?: Opt)` | DLMM, for pool reads |
+| `createDammProgram` | `(connection: Connection, opt?: Opt)` | DAMM v1 `DynamicPool`, for pool reads |
+| `createCpAmmProgram` | `(connection: Connection, opt?: Opt)` | DAMM v2, for pool reads |
 
 ## PDA Helpers
 
-| Helper | Seeds | Returns |
+Each returns `[PublicKey, number]`: the address and its bump.
+
+| Function | Signature | Seeds |
 | --- | --- | --- |
-| `deriveAlphaVault(base, pool, programId)` | `vault`, base, pool | `[PublicKey, bump]` |
-| `deriveEscrow(alphaVault, owner, programId)` | `escrow`, vault, owner | `[PublicKey, bump]` |
-| `deriveMerkleRootConfig(alphaVault, version, programId)` | `merkle_root`, vault, version | `[PublicKey, bump]` |
-| `deriveMerkleProofMetadata(alphaVault, programId)` | `merkle_proof_metadata`, vault | `[PublicKey, bump]` |
-| `deriveCrankFeeWhitelist(cranker, programId)` | `crank_fee_whitelist`, cranker | `[PublicKey, bump]` |
+| `deriveAlphaVault` | `(base: PublicKey, lbPair: PublicKey, programId: PublicKey)` | `"vault"`, base, pool |
+| `deriveEscrow` | `(alphaVault: PublicKey, owner: PublicKey, programId: PublicKey)` | `"escrow"`, vault, owner |
+| `deriveMerkleRootConfig` | `(alphaVault: PublicKey, version: BN, programId: PublicKey)` | `"merkle_root"`, vault, version |
+| `deriveMerkleProofMetadata` | `(alphaVault: PublicKey, programId: PublicKey)` | `"merkle_proof_metadata"`, vault |
+| `deriveCrankFeeWhitelist` | `(cranker: PublicKey, programId: PublicKey)` | `"crank_fee_whitelist"`, cranker |
 
-## Transaction Helpers
+## Fill Helpers
 
-| Helper | Use |
+`fillVault` picks one of these by pool type. Each returns a `Promise<Transaction>`, or nothing when there is nothing to send.
+
+| Function | Signature | Pool |
+| --- | --- | --- |
+| `fillDlmmTransaction` | `(program: AlphaVaultProgram, vaultKey: PublicKey, vault: Vault, payer: PublicKey, opt?: { cluster: string })` | DLMM. Also returns `null` when the pool has no liquidity to fill against. |
+| `fillDammV2Transaction` | `(program: AlphaVaultProgram, vaultKey: PublicKey, vault: Vault, payer: PublicKey)` | DAMM v2 |
+| `fillDammTransaction` | `(program: AlphaVaultProgram, vaultKey: PublicKey, vault: Vault, payer: PublicKey, opt?: { cluster: string })` | DAMM v1 `DynamicPool` |
+
+## Token Helpers
+
+| Function | Signature | What it does |
+| --- | --- | --- |
+| `getTransferRemainingAccounts` | `(connection: Connection, mintAddress: PublicKey, tokenProgram: PublicKey, mintState: Mint, destinationToken: PublicKey) => Promise<AccountMeta[]>` | Memo and transfer hook accounts for a claim or withdrawal |
+| `getOrCreateATAInstruction` | `(connection: Connection, tokenMint: PublicKey, owner: PublicKey, payer: PublicKey, tokenProgram: PublicKey, allowOwnerOffCurve?: boolean) => Promise<GetOrCreateATAResponse>` | The associated token account and, if missing, the instruction that creates it. An `undefined` payer means `owner`. |
+| `wrapSOLInstruction` | `(from: PublicKey, to: PublicKey, amount: bigint) => TransactionInstruction[]` | Sends lamports to a wrapped SOL account and syncs it |
+| `unwrapSOLInstruction` | `(owner: PublicKey) => TransactionInstruction` | Closes the wallet's wrapped SOL account |
+| `estimateSlotDate` | `(enableSlot: number, slotAverageTime: number, currentSlot: number) => Date` | Estimated date of a slot. `slotAverageTime` is in milliseconds. |
+
+## Merkle Tree Classes
+
+### BalanceTree
+
+Builds the tree the program verifies. A leaf holds a wallet and its `maxCap`.
+
+| Member | Signature |
 | --- | --- |
-| `getOrCreateATAInstruction(connection, tokenMint, owner, payer, tokenProgram, allowOwnerOffCurve?)` | Returns an ATA and an optional create instruction. |
-| `wrapSOLInstruction(from, to, amount)` | Builds native SOL wrap instructions for the owner's WSOL ATA. |
-| `unwrapSOLInstruction(owner)` | Builds a close-account instruction for the owner's WSOL ATA. |
-| `fillDlmmTransaction(program, vaultKey, vault, payer, opt?)` | Builds a DLMM fill transaction with bin arrays and transfer-hook remaining accounts. From SDK `1.1.17`, passes the pool's bin array bitmap extension as writable, as release 0.4.2 requires. |
-| `fillDammTransaction(program, vaultKey, vault, payer, opt?)` | Builds a Dynamic AMM / DAMM v1 fill transaction. |
-| `fillDammV2Transaction(program, vaultKey, vault, payer)` | Builds a DAMM v2 fill transaction. |
-| `getTransferRemainingAccounts(connection, mintAddress, tokenProgram, mintState, destinationToken)` | From SDK `1.1.17`, returns the memo and transfer hook remaining accounts of a withdrawal or claim. |
-| `estimateSlotDate(enableSlot, slotAverageTime, currentSlot)` | Estimates a wall-clock date for a future slot. |
+| `constructor` | `(balances: { account: PublicKey; maxCap: BN }[])` |
+| `getRoot` / `getHexRoot` | `() => Buffer` / `() => string` |
+| `getProof` / `getHexProof` | `(account: PublicKey, maxCap: BN) => Buffer[]` / `=> string[]` |
+| `BalanceTree.toNode` | `(account: PublicKey, maxCap: BN) => Buffer` |
+| `BalanceTree.verifyProof` | `(account: PublicKey, maxCap: BN, proof: Buffer[], root: Buffer) => boolean` |
 
-## Merkle Helpers
+### MerkleTree
 
-| Export | Use |
+The lower-level tree of 32-byte elements, sorted and without duplicates.
+
+| Member | Signature |
 | --- | --- |
-| `BalanceTree` | Builds Merkle roots and proofs for wallet `maxCap` entries. |
-| `BalanceTree.toNode(account, maxCap)` | Builds the leaf used by the program: wallet address plus `maxCap`, hashed with the leaf prefix. |
-| `BalanceTree.verifyProof(account, maxCap, proof, root)` | Verifies a local proof against a root. |
-| `MerkleTree` | Lower-level sorted, de-duplicated Merkle tree helper. |
+| `constructor` | `(elements: Buffer[])` |
+| `getLayers` | `(elements: Buffer[]) => Buffer[][]` |
+| `getNextLayer` | `(elements: Buffer[]) => Buffer[]` |
+| `MerkleTree.combinedHash` | `(first: Buffer, second: Buffer \| undefined) => Buffer` |
+| `getRoot` / `getHexRoot` | `() => Buffer` / `() => string` |
+| `getProof` / `getHexProof` | `(el: Buffer) => Buffer[]` / `=> string[]` |
 
 ## Constants
 
-| Export | Value or use |
+| Export | Value |
 | --- | --- |
-| `PROGRAM_ID` | Cluster map for mainnet, devnet, and localhost Alpha Vault program IDs. |
-| `POOL_TIMING` | From SDK `1.1.17`, the pre-activation and deposit close windows of each pool type, in slots and seconds. |
-| `LAST_BUYING_POINT_OFFSET` | From SDK `1.1.17`, the distance from the activation point back to the last buying point, `1`. |
-| `SEED` | Seed strings for `vault`, `escrow`, `merkle_root`, `crank_fee_whitelist`, and `merkle_proof_metadata`. |
-| `ALPHA_VAULT_TREASURY_ID` | Treasury account used for escrow fees and crank fees. |
-| `VAULT_PROGRAM_ID` | Dynamic Vault program used by Dynamic AMM fill helpers. |
-| `DYNAMIC_AMM_PROGRAM_ID` | Dynamic AMM / DAMM v1 program ID used by fill helpers. |
-| `DLMM_PROGRAM_ID` | DLMM program ID used by fill helpers. |
-| `MERKLE_PROOF_API` | Default devnet and mainnet proof URL base used when on-chain metadata is absent. |
+| `IDL` | The program's Anchor IDL |
+| `PROGRAM_ID` | `devnet`, `mainnet-beta`: `vaU6kP7iNEGkbmPkLmZfGwiGxd4Mob24QQCie5R9kd2`. `localhost`: `SNPmGgnywBvvrAKMLundzG6StojyHTHDLu7T4sdhP4k`. |
+| `SEED` | `escrow`, `vault`, `merkleRoot`, `crankFeeWhitelist`, `merkleProofMetadata` |
+| `ALPHA_VAULT_TREASURY_ID` | `BJQbRiRWhJCyTYZcAuAL3ngDCx3AyFQGKDq8zhiZAKUw` |
+| `POOL_TIMING` | Per pool type, in `slot` and `timestamp`: `damm` 9,000 / 3,600 and 750 / 300, `dammV2` 18,000 / 3,600 and 1,500 / 300. The first pair is `preActivationDuration`, the second `lastJoinBuffer`. `dlmm` has only `lastJoinBuffer`, 1,500 / 300. |
+| `LAST_BUYING_POINT_OFFSET` | `1`: the last buy point is one before the activation point |
+| `TEST_TIMING` | Short windows used when `NODE_ENV` is `test`: `preActivationDuration` 5, `lastJoinBuffer` 1 |
+| `DLMM_PROGRAM_ID` | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` |
+| `DYNAMIC_AMM_PROGRAM_ID` | `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB` |
+| `VAULT_PROGRAM_ID` | `24Uqj9JCLxUeoC3hGfh5W3s9FM9uCHDS2SG3LYwBpyTi`, the Dynamic Vault program used by DAMM v1 pools |
+| `MERKLE_PROOF_API` | Default proof URL bases for `devnet` and `mainnet-beta` |
+| `ClockLayout` | Borsh layout that decodes the clock sysvar |
 
-## Enums And Types
+## Enums
 
-| Export | Values or fields |
+| Enum | Values |
 | --- | --- |
-| `WhitelistMode` | `Permissionless`, `PermissionWithMerkleProof`, `PermissionWithAuthority`. |
-| `VaultMode` | `PRORATA`, `FCFS`. |
-| `PoolType` | `DLMM`, `DAMM`, `DAMMV2`. `DAMM` maps to Dynamic AMM / DAMM v1. |
-| `ActivationType` | `SLOT`, `TIMESTAMP`. |
-| `VaultState` | `PREPARING`, `DEPOSITING`, `PURCHASING`, `LOCKING`, `VESTING`, `ENDED`. |
-| `VaultParam` | Removed in SDK `1.1.17`. `quoteMint`, `baseMint`, `poolAddress`, `poolType`, `vaultMode`, `config`. |
-| `CustomizableProrataVaultParams` | Direct Pro Rata vault creation fields, including absolute deposit and vesting points. |
-| `CustomizableFcfsVaultParams` | Direct FCFS vault creation fields, including absolute deposit and vesting points. |
-| `DepositWithProofParams` | `merkleRootConfig`, `maxCap`, `proof`. |
-| `InteractionState` | Claim, deposit, quota, whitelist, withdrawal, and refund booleans and amounts. |
-| `Vault`, `Escrow` | Generated account types from the IDL. `FCFSConfig` and `ProrataConfig` are removed in SDK `1.1.17`. |
+| `VaultMode` | `PRORATA` (0), `FCFS` (1) |
+| `WhitelistMode` | `Permissionless` (0), `PermissionWithMerkleProof` (1), `PermissionWithAuthority` (2) |
+| `PoolType` | `DLMM` (0), `DAMM` (1, the program's `DynamicPool`), `DAMMV2` (2) |
+| `ActivationType` | `SLOT` (0), `TIMESTAMP` (1) |
+| `VaultState` | `PREPARING`, `DEPOSITING`, `PURCHASING`, `LOCKING`, `VESTING`, `ENDED` (0 to 5) |
+
+## Interfaces and Types
+
+### Vault Parameters
+
+Both creation parameter types share these fields: `quoteMint`, `baseMint`, `poolAddress` (`PublicKey`), `poolType` (`PoolType`), `depositingPoint`, `startVestingPoint`, `endVestingPoint`, `escrowFee` (`BN`) and `whitelistMode` (`WhitelistMode`).
+
+| Type | Extra fields |
+| --- | --- |
+| `CustomizableProrataVaultParams` | `maxBuyingCap: BN` |
+| `CustomizableFcfsVaultParams` | `maxDepositingCap: BN`, `individualDepositingCap: BN` |
+
+### InteractionState
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `claimInfo` | `ClaimInfo` | See below |
+| `depositInfo` | `DepositInfo` | See below |
+| `availableQuota` | `BN` | Room left for this wallet |
+| `isWhitelisted` | `boolean` | A proof was passed (Merkle), an escrow exists (authority) or the vault is open |
+| `canDeposit` / `hadDeposited` | `boolean` | A deposit is possible now, has been made |
+| `canWithdraw` | `boolean` | Part of the deposit can be withdrawn now. `false` once any depositor has withdrawn excess quote |
+| `canWithdrawDepositOverflow` | `boolean` | The excess can be withdrawn now |
+| `availableDepositOverflow` | `BN` | Excess not yet withdrawn |
+| `canWithdrawRemainingQuote` / `hadWithdrawnRemainingQuote` | `boolean` | Unspent quote can be withdrawn now, has been withdrawn |
+| `canClaim` / `hadClaimed` | `boolean` | Tokens can be claimed now, have been claimed |
+
+### Other Types
+
+| Type | Fields or meaning |
+| --- | --- |
+| `ClaimInfo` | `totalAllocated`, `totalClaimed`, `totalClaimable` (`BN`) |
+| `DepositInfo` | `totalDeposit`, `totalFilled`, `totalReturned` (`BN`) |
+| `DepositWithProofParams` | `merkleRootConfig: PublicKey`, `maxCap: BN`, `proof: number[][]` |
+| `WalletDepositCap` | `address: PublicKey`, `maxAmount: BN` |
+| `GetOrCreateATAResponse` | `ataPubKey: PublicKey`, `ix?: TransactionInstruction` |
+| `VaultPoint` | `firstJoinPoint`, `lastJoinPoint`, `lastBuyingPoint`, `startVestingPoint`, `endVestingPoint` (`number`) |
+| `Clock` | `slot`, `unixTimestamp` (`BN`) and optional `epochStartTimestamp`, `epoch`, `leaderScheduleEpoch` |
+| `Vault`, `Escrow` | Account types from the IDL. See [Accounts](/developer-guides/alpha-vault/program/accounts). |
+| `AlphaVaultProgram` | `Program<AlphaVault>` from Anchor |
+| `AlphaVault` (named type) | TypeScript type of the IDL, used to type an Anchor `Program`. The client class is the default export. |

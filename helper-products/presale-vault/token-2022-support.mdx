@@ -1,100 +1,81 @@
 ---
 title: "Presale Vault Token 2022 Support"
 sidebarTitle: "Token 2022 Support"
-description: "See how Presale Vault supports SPL Token and supported Token-2022 mints, transfer fees, transfer hooks, memo transfer, and token integration constraints."
-llmsDescription: "Explains Presale Vault Token 2022 support based on the presale program, including SPL Token support, supported Token-2022 mint extensions TransferFeeConfig, MetadataPointer, TokenMetadata, and TransferHook, rejection of unsupported extensions and the Token-2022 native mint, base and quote token program flags, transfer-fee-inclusive deposits, transfer-fee-excluded withdrawals and claims, 100 percent transfer fee edge handling, transfer hook remaining account requirements for base and quote transfers, account-level MemoTransfer handling with the Presale memo, initialization funding effects, and integrator considerations for wallets, launchpads, indexers, and transfer-hook tokens."
+description: "The mints and extensions a sale accepts, and how transfer fees, transfer hooks and memos are handled."
+llmsDescription: "Explains Presale Vault Token 2022 support. Covers SPL Token mints, the supported Token 2022 mint extensions TransferFeeConfig, MetadataPointer, TokenMetadata and TransferHook, rejection of other extensions and the Token 2022 native mint, the absence of a token badge path, a worked transfer fee example, transfer fee behavior on deposits, claims and withdrawals, which event amounts exclude the fee, the 100 percent transfer fee case, transfer hook remaining account slices per instruction, MemoTransfer handling with the Presale memo, initialization funding and an integration checklist."
 ---
 
-Presale Vault can use standard SPL Token mints or supported Token-2022 mints for both the base token being sold and the quote token buyers deposit.
-
-Unlike DLMM, Presale Vault does not use a token-badge review path in this program. A Token-2022 mint must use only the extensions accepted by the presale program.
+A sale accepts SPL Token and Token 2022 mints, both for the token being sold and for the payment token. A Token 2022 mint can use only the extensions below. There is no token badge or review step for other mints.
 
 ## Supported Mints
 
-Presale Vault accepts:
+| Mint | Accepted |
+| --- | --- |
+| SPL Token | Yes |
+| Token 2022 with only the extensions below | Yes |
+| Token 2022 with any other mint extension | No, fails with `UnsupportedToken2022MintOrExtension` |
+| The Token 2022 native mint | No |
 
-- standard SPL Token mints
-- Token-2022 mints with only supported mint extensions
+The rule applies to both the base mint and the quote mint.
 
-The Token-2022 native mint is rejected.
-
-## Supported Token-2022 Extensions
-
-If a base or quote mint is Token-2022, the program currently accepts only these mint extensions:
-
-- `TransferFeeConfig`
-- `MetadataPointer`
-- `TokenMetadata`
-- `TransferHook`
-
-Any other Token-2022 mint extension fails validation with `UnsupportedToken2022MintOrExtension`.
+| Extension | Effect on a sale |
+| --- | --- |
+| `TransferFeeConfig` | Senders pay more or receivers get less. See [Transfer Fees](#transfer-fees). |
+| `TransferHook` | Extra accounts on every transfer of that mint. See [Transfer Hooks](#transfer-hooks). |
+| `MetadataPointer` | None |
+| `TokenMetadata` | None |
 
 <Warning>
-  Transfer hooks are supported by passing the hook accounts required by the hook program. Presale Vault does not require the transfer hook program or authority to be revoked.
+  Presale Vault does not require a transfer hook program or hook authority to be revoked. Check who controls the hook before accepting a mint.
 </Warning>
 
 ## Transfer Fees
 
-Presale Vault accounts for Token-2022 transfer fees when moving tokens.
+For example, the quote token has a 1% transfer fee and a buyer deposits 1,000 units with no deposit fee. The buyer sends 1,010.101011 units, so the vault receives 1,000. If those 1,000 are refunded later, the token takes its 1% again and the buyer receives 990.
 
-### Deposits
+| Movement | Who bears the transfer fee |
+| --- | --- |
+| Deposit | The buyer sends extra, so the vault receives the net deposit plus the deposit fee |
+| Funding the token vault at creation | The payer sends extra, so the vault receives the full supply |
+| Withdrawal or refund of quote token | The buyer receives less |
+| Token claim | The buyer receives less |
+| Creator withdrawal and fee collection | The creator receives less |
+| Unsold token refund | The creator receives less |
 
-When a buyer deposits a quote token with transfer fees, the program calculates the transfer-fee-included amount needed for the intended net deposit and registry deposit fee. The escrow and presale state track the net deposit used for allocation, while the buyer may transfer more than the net amount because of Token-2022 transfer fees.
+The sale records and allocates on net deposits. Events for claims, withdrawals, refunds, creator withdrawals and fee collection report the amount after the transfer fee.
 
-### Claims and withdrawals
-
-When tokens move from the presale vault to a user, the transfer amount may be reduced by the token's transfer fee. Events report transfer-fee-excluded amounts where applicable.
-
-This affects:
-
-- buyer withdrawals during the sale
-- failed-sale quote refunds
-- Pro Rata overflow quote refunds
-- base-token claims
-- creator withdrawals
-- deposit-fee collection
-- unsold base-token refunds
-
-### 100% transfer-fee edge case
-
-If a Token-2022 mint has a 100% transfer fee, the program uses the mint's maximum fee when calculating the inverse transfer fee needed for deposits. If that addition overflows, the instruction fails.
+If a mint's transfer fee is 100%, the program adds the mint's maximum fee to work out what to send. If that sum overflows a `u64`, the instruction fails.
 
 ## Transfer Hooks
 
-If the base or quote mint has a Transfer Hook extension, instructions that transfer that token must pass the required remaining accounts for the hook program.
+Every instruction that moves a hooked mint needs the hook program's extra accounts, grouped by side:
 
-The program separates hook account slices by token side:
-
-| Accounts type | Used for |
+| Accounts type | Instructions that use it |
 | --- | --- |
-| `TransferHookBase` | Base-token transfers, such as initialization funding, claims, failed creator withdrawal, and unsold base-token refunds. |
-| `TransferHookQuote` | Quote-token transfers, such as deposits, buyer quote withdrawals, Pro Rata refunds, creator quote withdrawal, and fee collection. |
+| `TransferHookBase` | Sale creation, claim, unsold token refund, creator withdrawal after a failed sale |
+| `TransferHookQuote` | Deposit, withdraw, remaining quote refund, creator withdrawal after a completed sale, fee collection |
 
-If a transfer hook exists and the required accounts are missing, the instruction fails. If hook accounts are supplied for a mint without a transfer hook, the instruction also fails.
+A hooked mint without its accounts fails with `MissingRemainingAccountForTransferHook`. Hook accounts for a mint without a hook fail with `NoTransferHookProgram`. The SDK resolves these accounts.
 
-## Memo Transfer
+## Memo Transfers
 
-`MemoTransfer` is an account-level Token-2022 extension, not a mint extension. Presale Vault checks destination token accounts when the program transfers tokens out of the vault.
-
-If the destination account requires incoming transfer memos, the program builds a memo with:
-
-```text
-Presale
-```
-
-This applies to transfers from the presale vault to users or creator-controlled accounts. User-to-vault transfers do not include a memo context.
-
-## Initialization Funding
-
-At initialization, the creator funds the base-token vault with the sum of all registry supplies. If the base mint has a transfer fee, the creator may need to transfer a transfer-fee-included amount so the vault receives the intended base supply.
-
-The same transfer-hook rules apply if the base mint uses Transfer Hook.
+`MemoTransfer` is set on a token account, not on a mint. When the destination account requires a memo, the program adds one with the text `Presale`. This covers every transfer out of the vaults. Transfers from a user into a vault need no memo.
 
 ## Integration Checklist
 
-- Confirm both base and quote mints are either SPL Token mints or supported Token-2022 mints.
-- Reject unsupported Token-2022 extensions before showing a launch flow.
-- Include transfer hook remaining accounts for every instruction that transfers a hook-enabled mint.
-- Display net deposit separately from registry deposit fee and Token-2022 transfer fee.
-- Explain to buyers that transfer-fee tokens may deliver less on claims or refunds.
-- Ensure destination token accounts can receive memo-bearing transfers when `MemoTransfer` is enabled.
+- Check both mints against the list before showing a launch form.
+- Pass transfer hook accounts for every instruction that moves a hooked mint.
+- Show the net deposit, the deposit fee and the token's transfer fee as three separate amounts.
+- Tell buyers that a fee token delivers less on claims and refunds.
+- Use `createInitializeFixedPricePresaleIx` for a Fixed Price sale with a Token 2022 mint. See [Create a Presale](/developer-guides/presale-vault/typescript-sdk/examples#create-a-presale).
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Configuration Guide" icon="gear" iconType="solid" href="/helper-products/presale-vault/configuration-guide">
+    Caps, registries, fees and vesting.
+  </Card>
+  <Card title="Remaining Accounts" icon="list" iconType="solid" href="/developer-guides/presale-vault/program/instructions#remaining-accounts">
+    Slice layout for manual clients.
+  </Card>
+</CardGroup>

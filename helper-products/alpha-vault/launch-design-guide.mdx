@@ -1,112 +1,145 @@
 ---
 title: "Alpha Vault Launch Design Guide"
 sidebarTitle: "Launch Design Guide"
-description: "Choose Alpha Vault mode, caps, access model, timing, crank plan, and vesting settings based on the behavior enforced by the program."
-llmsDescription: "Launch design guidance for Alpha Vault using source-backed constraints: Pro Rata versus FCFS, max buying cap, max depositing cap, individual and permissioned caps, deposit timing buffers, pre-activation fills, one-year lock and vesting limits, permissionless escrow fees, crank fees, Token 2022 transfer-fee effects, and launch messaging."
+description: "Plan an Alpha Vault launch from the first deposit to the last claim, with a full timeline to copy."
+llmsDescription: "Launch design guide for Alpha Vault with a dated timeline for a timestamp-based DAMM v2 launch (deposits open, deposits close, buy window, trading opens, claims, full unlock). Covers choosing Pro Rata or FCFS, caps, access, pool creation requirements, slot and timestamp windows per pool type, lock and vesting limits, the fill plan and crank fee, Token 2022 effects and a launch announcement checklist."
 ---
 
-Alpha Vault is configurable, but the best launch designs are simple enough for users to understand before they deposit.
+An Alpha Vault launch is scheduled around the opening time of its pool. That time fixes when deposits close and when the vault buys, and it cannot be moved on a customizable pool, so the whole schedule has to be settled before the pool is created.
 
-## Start With the Allocation Goal
+## A Full Launch Timeline
 
-| Goal | Better fit |
+A team launches on DAMM v2 with a timestamp-based pool. Trading opens on Thursday, January 14, 2027 at 16:00 UTC, and claims run for one week starting two hours later.
+
+| Time (UTC) | Event | Set by |
+| --- | --- | --- |
+| Before Tue, Jan 12, 16:00 | The team creates the pool with an Alpha Vault, then the vault | The team |
+| Tue, Jan 12, 16:00 | Deposits open | `depositing_point` |
+| Thu, Jan 14, 14:55 | Last deposit | 5 minutes before the buy window |
+| Thu, Jan 14, 15:00 to 15:59:59 | The vault buys | One hour before trading opens |
+| Thu, Jan 14, 16:00 | Trading opens. Unspent quote can be withdrawn. | The pool's `activation_point` |
+| Thu, Jan 14, 18:00 | First tokens can be claimed | `start_vesting_point` |
+| Thu, Jan 21, 18:00 | All tokens are unlocked | `end_vesting_point` |
+
+In an oversubscribed Pro Rata vault, depositors can withdraw their excess from 14:55 on Jan 14.
+
+The team chooses the deposit opening and the two vesting points. The deposit close and the buy window follow from the pool.
+
+## Mode and Access
+
+| Goal | Setting |
 | --- | --- |
-| Broad participation when demand may exceed capacity | Pro Rata |
-| Hard accepted-deposit cap | FCFS |
-| Large allowlist with wallet-specific caps | Merkle proof |
-| Small curated allocation | Authority-managed escrows |
+| Broad participation when demand may exceed what you want to sell | Pro Rata |
+| A hard cap on accepted deposits | FCFS |
+| A large list with a limit per wallet | Merkle proof |
+| A small curated allocation | Authority-managed escrows |
 | Open community access | Permissionless, usually Pro Rata |
-| Stronger post-launch alignment | Later `start_vesting_point` or longer linear vesting |
+| Tokens released gradually after launch | A later `start_vesting_point` or a longer vesting |
 
-## Choose the Mode
+Read [Vault Modes](/helper-products/alpha-vault/vault-modes) and [Whitelist and Access](/helper-products/alpha-vault/whitelist-and-access) for how each one behaves.
 
-Use **Pro Rata** when oversubscription is likely and the team wants users to have time to deposit without racing for capacity. Pro Rata lets total deposits exceed `max_buying_cap`, then allocates the vault result proportionally.
+## Caps
 
-Use **FCFS** when the team wants a hard cap on accepted deposits. FCFS is easier to explain, but it makes speed and wallet caps much more important.
-
-<Warning>
-  FCFS without a practical per-wallet cap can concentrate the vault in the earliest depositors.
-</Warning>
-
-## Set Caps Deliberately
-
-| Cap | Applies to | Design question |
+| Cap | Applies to | Description |
 | --- | --- | --- |
-| `max_buying_cap` | Pro Rata | How much quote should the vault be allowed to swap? |
-| `max_depositing_cap` | FCFS | How much quote should the vault accept in total? |
-| `individual_depositing_cap` | Permissionless FCFS | How much can one wallet contribute? |
-| Escrow `max_cap` | Merkle proof and authority-managed access | What is each eligible wallet's quota? |
+| `max_buying_cap` | Pro Rata | The most the vault spends in the pool |
+| `max_depositing_cap` | FCFS | The most the vault accepts, and then spends |
+| `individual_depositing_cap` | Permissionless FCFS | The most one wallet can deposit |
+| Escrow `max_cap` | Merkle proof and authority-managed | The limit of each approved wallet |
 
-For Pro Rata, the buy cap shapes pool impact. For FCFS, the deposit cap shapes both participation and pool impact because total deposits are the max swappable amount.
+The purchase moves the pool price, so size the cap against the pool's liquidity.
 
-## Plan Timing
+## Pool Requirements
 
-Alpha Vault timing follows the pool activation type: slot or timestamp.
+The pool decides which vault may buy, so it has to be created for one:
 
-Important timing points:
+- Create a customizable DLMM or DAMM v2 pool with the Alpha Vault option on. DAMM v2 [dynamic configs](/developer-guides/damm-v2/pool-fee-configs) can do this too.
+- Create the vault with the same wallet that paid for the pool. The pool only accepts that wallet's vault.
+- Set the opening time at least 1 hour and 10 minutes ahead. With the 20-minute minimum deposit window, plan for at least 1 hour and 25 minutes in total. A pool can open at most 31 days ahead.
 
-- `depositing_point`: first point when users can create escrows and deposit.
-- `last_join_point`: final point when escrow creation and deposits are allowed.
-- `pre_activation_start_point`: first point when the vault can fill.
-- `last_buying_point`: final point when the vault can fill.
-- `start_vesting_point`: first point when users can claim bought tokens.
-- `end_vesting_point`: point when all bought tokens have unlocked.
+## Timing
 
-The minimum time you can set between the end of the deposit window and the vault fill or pool activation depends on the pool type:
+Everything counts in seconds or in slots, whichever the pool uses.
 
-| Pool | last_join_point → pre_activation_start_point |last_join_point → last_buying_point |
+| Point | Meaning |
+| --- | --- |
+| `depositing_point` | First moment escrows can be opened and deposits made. `0` means right away. |
+| `last_join_point` | Last moment for new escrows and deposits |
+| `pre_activation_start_point` | First moment the vault can buy |
+| `last_buying_point` | Last moment the vault can buy, one second or slot before trading opens |
+| `start_vesting_point` | First moment bought tokens can be claimed. Must be after trading opens. |
+| `end_vesting_point` | All bought tokens are unlocked. Can equal the start. |
+
+| Pool | Buy window opens | Deposits close |
 | --- | --- | --- |
-| DAMM v1 / DAMM v2 | 5 minutes, fixed | 1 hour 5 minutes, fixed |
-| DLMM | 5 minutes, fixed | At least 1 hour 5 minutes |
+| DAMM v2 | 1 hour before trading (3,600 seconds or 18,000 slots) | 5 minutes before the buy window (300 seconds or 1,500 slots) |
+| DLMM customizable pool | 1 hour before trading (3,600 seconds or 18,000 slots) | 5 minutes before the buy window (300 seconds or 1,500 slots) |
 
-For slot-based launches, these are slot counts. From release 0.4.2, the program assumes 200ms slots for DLMM and DAMM v2 pools, so 5 minutes is `1,500` slots and 1 hour is `18,000` slots. DAMM v1 pools keep `750` and `9,000` slots, which is about half as long in time when slots take 200ms.
+Slot-based DLMM and DAMM v2 launches assume 200ms slots. A DLMM pool's buy window follows its own `pre_activation_duration`, which is at least one hour.
 
-On mainnet, the program caps lock duration and vesting duration at roughly one year. Vault creation also requires a minimum deposit duration buffer of `6,000` slots for slot-based launches or `1,200` seconds for timestamp-based launches. Before release 0.4.2, the slot buffer is `3,000` slots.
+The timing must also meet these rules:
 
-## Prepare the Fill Plan
+| Rule | Limit |
+| --- | --- |
+| From `depositing_point` to the last deposit | At least 1,200 seconds or 6,000 slots |
+| From the opening time to `start_vesting_point` | Up to one year (31,536,000 seconds or 157,680,000 slots) |
+| From `start_vesting_point` to `end_vesting_point` | Up to one year |
 
-Vault fills are permissionless and can be performed by crankers during pre-activation. A non-whitelisted cranker pays a fixed `0.0001 SOL` crank fee to the Meteora treasury account.
+## Fill Plan
 
-Launch teams should plan:
+Anyone can send the fill transaction, and Meteora does not run crank keepers for Alpha Vault. Call `fillVault` yourself or arrange for someone to do it. A wallet that is not whitelisted pays 0.0001 SOL for each fill.
 
-- Who will crank fills. Meteora does not run crank keepers for Alpha Vault, so you need to call `fillVault` yourself or arrange for someone else to call it.
-- Whether crankers should be fee-whitelisted.
-- The maximum amount used in each fill instruction.
-- How the pool's launch liquidity and price curve react to the vault's buy.
-- What happens if only part of the intended quote is swapped before `last_buying_point`.
+A fill plan covers:
 
-<Note> Meteora does not provide an Alpha Vault UI for DAMM v2 pools, so you need to build your own UI for users to deposit, withdraw, and take the vault's other actions. </Note>
+- Who sends the fills, and when in the buy window.
+- Whether those wallets are whitelisted from the crank fee.
+- How much each fill spends. A large buy can take more than one transaction.
+- What depositors are told if only part of the amount is spent before the window ends.
 
 <Note>
-  The fill instructions use `minimum_amount_out = 0` when calling the underlying pool swap. Pool setup, fill timing, and crank operations are therefore important parts of the launch design.
+  A fill sets no minimum output amount (`minimum_amount_out` is 0). The pool's price and liquidity decide how many tokens the vault gets, so check them before deposits open.
 </Note>
 
-## Design Vesting Clearly
+<Note>
+  Meteora does not provide an Alpha Vault UI for DAMM v2 pools. A DAMM v2 launch needs its own page where users deposit, withdraw and claim.
+</Note>
 
-Claims unlock linearly from `start_vesting_point` through `end_vesting_point`, with inclusive endpoints. Setting both points equal effectively makes the full bought-token allocation claimable at the start point.
+## Vesting
 
-Use longer vesting only when it matches the community promise. Users should know before depositing when claims start and when the allocation fully unlocks.
+Tokens unlock evenly from `start_vesting_point` to `end_vesting_point`. Set both to the same value to release everything at once. Publish both dates before deposits open.
 
-## Account for Token Behavior
+## Token 2022
 
-Alpha Vault uses checked token transfers through the token program stored by the connected pool. DLMM and DAMM v2 pools can indicate SPL Token or Token 2022 token programs. DAMM v1 pool utility code uses the SPL Token program.
+The vault works with SPL Token and Token 2022 mints of the connected pool.
 
-If a Token 2022 mint charges transfer fees, the program records deposits net of transfer fees and emits outbound claim or refund amounts net of transfer fees. If a destination account requires transfer memos, claim and refund transfers must include the expected memo program account.
+- **Transfer fees:** the vault records deposits after the fee. Refunds and claims arrive with the fee taken off.
+- **Required memos:** if a receiving account requires a memo, the refund or claim must include the memo program. The SDK adds it.
+- **Transfer hooks:** a quote token with an active transfer hook cannot be deposited. A launch token with one works on a DLMM vault.
 
-## Launch Messaging Checklist
+## Launch Announcement
 
-A clear launch announcement should include:
+Depositors need to know:
 
-- Connected pool type: DLMM or DAMM v2.
-- Accepted quote token.
-- Vault mode: Pro Rata or FCFS.
-- Access model: permissionless, Merkle proof, or authority-managed.
-- Deposit open and close points.
-- Vault cap and wallet caps.
-- Whether Pro Rata users can withdraw before `last_join_point`.
-- When the vault can buy.
-- Claim start and full unlock point.
-- Refund timing and conditions.
-- Token transfer-fee behavior, if the quote or launch token uses Token 2022 fees.
+- The pool type, DLMM or DAMM v2, and the quote token.
+- The mode, Pro Rata or FCFS.
+- The access model and every wallet limit.
+- The vault cap and the escrow fee, if any.
+- When deposits open and close, and whether deposits can be withdrawn before then.
+- When the vault buys and when trading opens.
+- When claims start and when everything is unlocked.
+- When and why money comes back.
+- Any transfer fee on the quote or launch token.
 
-Good Alpha Vault launches are specific. Users should understand what can happen if the vault is oversubscribed, partially filled, or subject to token transfer fees.
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Create a Vault With the SDK" icon="code" iconType="solid" href="/developer-guides/alpha-vault/typescript-sdk/examples#create-a-vault">
+    Pro Rata and FCFS vaults in TypeScript.
+  </Card>
+  <Card title="Launch a Token" icon="rocket" iconType="solid" href="/user-guides/launching-a-token">
+    DLMM and DAMM v2 launch pools in the app.
+  </Card>
+  <Card title="Formulas" icon="calculator" iconType="solid" href="/helper-products/alpha-vault/formulas">
+    The math behind refunds, claims and vesting.
+  </Card>
+</CardGroup>

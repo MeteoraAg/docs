@@ -1,22 +1,19 @@
 ---
 title: "DAMM v2 Pool Fee Configs"
 sidebarTitle: "Pool Fee Configs"
-description: "Explore DAMM v2 pool fee configs, including static and dynamic configs, pool PDA derivation, base fee modes, collect fee modes, dynamic fee parameters, activation behavior, and published config keys."
-llmsDescription: "Explains DAMM v2 pool fee configs for the cp-amm program. Covers initialize_pool, initialize_pool_with_dynamic_config, initialize_customizable_pool, static versus dynamic configs, config permission, CreatePoolWithoutMintValidation, config account fields, base fee modes including deprecated RateLimiter, collect fee modes, dynamic fees, protocol and referral fees, compounding fees, activation constraints, price ranges, and published static config key lists."
+description: "Pick a static config, a dynamic config or no config for your DAMM v2 pool, and copy a published config key."
+llmsDescription: "Explains DAMM v2 pool fee configs for the cp-amm program. Covers initialize_pool, initialize_pool_with_dynamic_config, initialize_customizable_pool, static versus dynamic configs, config permission, CreatePoolWithoutMintValidation, config account fields, base fee modes including deprecated RateLimiter, collect fee modes, dynamic fees, protocol and referral fees, compounding fees, activation constraints, price ranges and published static config key lists."
 ---
 
-<Note>
-- `initialize_pool` requires a static config key. The pool PDA is derived from `"pool"` + `staticConfig` + the sorted token mint pair.
-- `initialize_pool_with_dynamic_config` requires a dynamic config key and the configured `pool_creator_authority` signer. The pool PDA is derived from `"pool"` + `dynamicConfig` + the sorted token mint pair.
-- `initialize_customizable_pool` does not use a config key. The pool PDA is derived from `"customizable_pool"` + the sorted token mint pair.
-</Note>
+A config is an account that fixes some of a pool's settings before the pool exists. Use this page to choose between a static config, a dynamic config and no config, and to find a published config key.
 
-DAMM v2 configs define how pools are created and how pool fees are initialized. The `cp-amm` program currently supports two config account types:
+| Pool Settings | Instruction | Config | Pool PDA seeds |
+| --- | --- | --- | --- |
+| Ready-made fees, price range and activation type | `initialize_pool` | Static config | `"pool"`, config, sorted mint pair |
+| Your own settings, with one wallet allowed to create pools | `initialize_pool_with_dynamic_config` | Dynamic config, signed by its `pool_creator_authority` | `"pool"`, config, sorted mint pair |
+| Your own settings, no config | `initialize_customizable_pool` | None | `"cpool"`, sorted mint pair |
 
-- Static config: stores the pool fee parameters, collect fee mode, activation type, optional alpha vault config, price range, optional pool creator authority, and a `permission` bitmask.
-- Dynamic config: stores the config index, `pool_creator_authority`, and `permission`; the pool creator supplies the pool-specific fee, activation, alpha vault, price range, and liquidity parameters when calling `initialize_pool_with_dynamic_config`.
-
-The config account uses `config_type = 0` for static configs and `config_type = 1` for dynamic configs.
+A static config stores the fee parameters, collect fee mode, activation type, price range, optional Alpha Vault config, optional pool creator authority and a `permission` bitmask. A dynamic config stores only its index, `pool_creator_authority` and `permission`: the pool creator supplies everything else.
 
 ## Config Fields
 
@@ -34,12 +31,12 @@ The config account uses `config_type = 0` for static configs and `config_type = 
 
 ## Fee Parameters
 
-`pool_fees` contains a base fee, optional dynamic fee, protocol fee percent, referral fee percent, and optional compounding fee bps.
+Base fees run from `0.01%` (1 bps) to `99%` (9,900 bps). `pool_fees` contains a base fee, optional dynamic fee, protocol fee percent, referral fee percent and optional compounding fee bps.
 
 | Parameter | Current behavior |
 | --- | --- |
 | `base_fee` | Encoded `BaseFeeParameters` with one of the supported base fee modes. The fee denominator is `1_000_000_000`. |
-| `dynamic_fee` | Optional volatility-based fee. If present, the program validates `bin_step = 1`, `bin_step_u128 = 1844674407370955`, `filter_period < decay_period`, `reduction_factor <= 10_000`, and 24-bit limits for `variable_fee_control` and `max_volatility_accumulator`. |
+| `dynamic_fee` | Optional volatility-based fee. If present, the program validates `bin_step = 1`, `bin_step_u128 = 1844674407370955`, `filter_period < decay_period`, `reduction_factor <= 10_000` and 24-bit limits for `variable_fee_control` and `max_volatility_accumulator`. |
 | `protocol_fee_percent` | Fixed at `20%` when fee parameters are converted into pool fee config. |
 | `referral_fee_percent` | Fixed at `20%` of the protocol fee. |
 | `compounding_fee_bps` | `0` to `10_000` when `collect_fee_mode = 2`. `0` compounds nothing and leaves the LP fee claimable in token B. Any other collect fee mode requires `0`. |
@@ -47,18 +44,18 @@ The config account uses `config_type = 0` for static configs and `config_type = 
 ### Base Fee Modes
 
 <Warning>
-Rate limiter mode is deprecated for new configs and new pools. `create_config`, `initialize_pool`, `initialize_pool_with_dynamic_config`, and `initialize_customizable_pool` reject `BaseFeeMode::RateLimiter`. Existing rate-limiter pools can still be quoted and swapped. From release 0.2.6, they charge `cliff_fee_numerator` as a flat base fee.
+Rate limiter mode is deprecated for new configs and new pools. `create_config`, `initialize_pool`, `initialize_pool_with_dynamic_config` and `initialize_customizable_pool` reject `BaseFeeMode::RateLimiter`. Existing rate-limiter pools can still be quoted and swapped, and charge `cliff_fee_numerator` as a flat base fee.
 </Warning>
 
 | Value | Mode | Summary |
 | --- | --- | --- |
 | `0` | `FeeTimeSchedulerLinear` | Starts from `cliff_fee_numerator` and decreases linearly by `reduction_factor` each period. |
 | `1` | `FeeTimeSchedulerExponential` | Starts from `cliff_fee_numerator` and decreases exponentially by `reduction_factor` each period. |
-| `2` | `RateLimiter` | Deprecated for new configs and new pools. From release 0.2.6, existing pools charge `cliff_fee_numerator` as a flat base fee. Every limiter window had already ended, so swaps price the same. This mode is valid only with `collect_fee_mode = 1`. |
+| `2` | `RateLimiter` | Deprecated for new configs and new pools. Existing pools charge `cliff_fee_numerator` as a flat base fee. |
 | `3` | `FeeMarketCapSchedulerLinear` | Decreases linearly as price moves upward in `sqrt_price_step_bps` periods, until the scheduler expires. |
 | `4` | `FeeMarketCapSchedulerExponential` | Decreases exponentially as price moves upward in `sqrt_price_step_bps` periods, until the scheduler expires. |
 
-For the current pool version, base fees are bounded from `1` bps (`0.01%`) up to `9,900` bps (`99%`). Operator post-creation fee updates are capped at `10%`.
+After a pool is created, an operator can raise or lower its base fee to at most `10%`.
 
 ### Collect Fee Modes
 
@@ -70,16 +67,14 @@ For the current pool version, base fees are bounded from `1` bps (`0.01%`) up to
 
 ## Static Configs
 
-Static configs can be used to create pools with `initialize_pool`. If `pool_creator_authority` is the default pubkey, any payer can create a pool with that static config. If it is non-default, only that authority can create pools with the config.
+Create a pool from a static config with `initialize_pool`. If `pool_creator_authority` is the default pubkey, any payer can create a pool with that static config. If it is non-default, only that authority can create pools with the config.
 
-Static configs are useful when the token pair cannot be bought before launch time. Launchpads typically prefer dynamic configs when they need launch-specific fee curves or authority-gated pool creation.
+Each config allows one pool per token pair, and whoever holds both tokens can create it from a public static config. A public static config therefore suits a token that cannot be bought before launch. Launchpads that need their own fee curve or gated pool creation usually use a dynamic config.
 
-To fetch static config key addresses, use the `getAllConfigs` function in the [TypeScript SDK](https://github.com/MeteoraAg/damm-v2-sdk/blob/main/src/CpAmm.ts).
-
-<Note>Integrators cannot change the configuration for that particular static config key.</Note>
+To fetch config accounts in code, use `getStaticConfigs` or `getAllConfigs` in the [TypeScript SDK](/developer-guides/damm-v2/typescript-sdk/reference). You cannot change the settings of a published config key.
 
 <AccordionGroup>
-  <Accordion title="View all static config key addresses (Mainnet)">
+  <Accordion title="View static config key addresses (Mainnet)">
   <Note>When `dynamicFee = true`, the pool includes the optional volatility-based dynamic fee. The total trading fee is the base fee plus the current dynamic fee, capped by the pool version's maximum fee.</Note>
     ```json
     [
@@ -426,7 +421,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3454861,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -440,7 +435,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3454861,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -454,7 +449,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3454861,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -468,7 +463,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3454861,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -538,7 +533,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3451389,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -552,7 +547,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3451389,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -566,7 +561,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3451389,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -580,7 +575,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3451389,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -650,7 +645,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3402778,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -664,7 +659,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3402778,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -678,7 +673,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3402778,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -692,7 +687,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3402778,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -762,7 +757,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3333333,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -776,7 +771,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3333333,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -790,7 +785,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3333333,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -804,7 +799,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3333333,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -874,7 +869,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3194444,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -888,7 +883,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3194444,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -902,7 +897,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3194444,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -916,7 +911,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3194444,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -986,7 +981,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3055556,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -1000,7 +995,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3055556,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -1014,7 +1009,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3055556,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 1,
@@ -1028,7 +1023,7 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
             "cliffFeeNumerator": 500000000,
             "numberOfPeriod": 144,
             "reductionFactor": 3055556,
-            "periodFrequency": 600,
+            "periodFrequency": 50,
             "feeSchedulerMode": 0
             },
             "collectFeeMode": 0,
@@ -1098,21 +1093,28 @@ To fetch static config key addresses, use the `getAllConfigs` function in the [T
 
 ## Dynamic Configs
 
-Dynamic configs are authority-gated. The config account stores the `index`, `config_type = 1`, `pool_creator_authority`, and `permission`; the authority signer must be present when creating a pool with `initialize_pool_with_dynamic_config`.
-
-When using a dynamic config, the pool creator supplies these values during pool creation:
+Only the config's `pool_creator_authority` can create a pool from a dynamic config, by signing `initialize_pool_with_dynamic_config`. That stops anyone else from creating the pool for your token pair with that config. You supply these values:
 
 | Parameter | Description |
 | --- | --- |
-| `pool_fees` | Full `PoolFeeParameters`, including base fee mode, optional dynamic fee, and optional compounding fee bps. |
+| `pool_fees` | Full `PoolFeeParameters`, including base fee mode, optional dynamic fee and optional compounding fee bps. |
 | `sqrt_min_price` / `sqrt_max_price` | Pool price range. Non-compounding pools must stay within the program min/max sqrt price and have `sqrt_min_price < sqrt_max_price`. |
 | `has_alpha_vault` | Enables the pool's whitelisted alpha vault address for pre-activation buys. |
 | `liquidity` | Initial liquidity. Must be greater than `0`. |
 | `sqrt_price` | Initial sqrt price as a Q64.64 `sqrt(token_b / token_a)` value. |
 | `activation_type` | `0` for slot activation or `1` for timestamp activation. |
-| `collect_fee_mode` | `0` for both-token output fees, `1` for token-B-only fees, or `2` for compounding. |
+| `collect_fee_mode` | `0` for both-token output fees, `1` for token-B-only fees or `2` for compounding. |
 | `activation_point` | Optional activation slot or timestamp. If an alpha vault is enabled, this must be provided and must be within the allowed activation window. |
 
-This model is usually the best fit for launchpads and integrators that need custom launch fee curves while preventing unauthorized pool creation for the same token pair and config.
+<Note>If you're a launchpad or integrator that's keen to create your own unique custom pool config key with custom `pool_fees`, please reach out to the team on [Discord](https://discord.gg/meteora).</Note>
 
-<Note>If you're a launchpad or integrator that's keen to create your own unique custom pool config key with custom `pool_fees`, please reach out to the team on [discord](https://discord.gg/meteora).</Note>
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Create a Pool in TypeScript" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples#create-a-customizable-pool">
+    A complete pool creation example.
+  </Card>
+  <Card title="Pool Creation Instructions" icon="list" iconType="solid" href="/developer-guides/damm-v2/program/instructions#pool-creation">
+    Accounts, limits and errors.
+  </Card>
+</CardGroup>

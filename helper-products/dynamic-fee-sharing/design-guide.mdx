@@ -1,190 +1,160 @@
 ---
 title: "Dynamic Fee Sharing Design Guide"
 sidebarTitle: "Design Guide"
-description: "Choose Dynamic Fee Sharing recipients, shares, token mint, vault type, and funding method before initializing a fee vault."
-llmsDescription: "Planning guide for Dynamic Fee Sharing vault design, covering one token mint per vault, 2 to 5 fixed recipient entries, durable wallets, share weights, Non-PDA versus PDA vault choice, manual versus whitelisted claim funding, and pre-launch checks."
+description: "Plan your fee split before you create the vault, with a launchpad example and a checklist."
+llmsDescription: "Planning guide for Dynamic Fee Sharing vaults: identify the fee stream, choose keypair or PDA vault, one token mint per vault, 2 to 5 fixed recipient wallets, share weights and basis point scales, manual funding versus funding by claiming, a worked DBC launchpad example that splits partner trading fees 50, 30 and 20, what to do about pool roles, liquidity and pool creation fees, what to tell recipients, common mistakes and a pre-launch checklist."
 ---
 
-Dynamic Fee Sharing is simple after initialization, so most design work happens before a vault is created. Use this page to turn a fee-sharing agreement into a vault configuration.
+The recipients, shares and token of a fee vault are permanent. Each setting on this page has to be decided before the vault is created.
 
-## Start With the Revenue Stream
+## Splitting a Launchpad's Fees
 
-Before configuring a vault, identify the fee stream you want to split.
+A launchpad wants to split the fees it earns as a DBC partner: 50 shares to its treasury, 30 to a marketing partner and 20 to its team multisig. Its pools are quoted in SOL, charge a 1% fee in quote token only and give creators no part of it.
 
-Answer these questions first:
+For every 1,000 SOL of swaps, with no referrals:
 
-- What product or campaign generates the fees?
-- Which token mint will the fees be paid in?
-- Who should receive the fees?
-- Are there 2 to 5 stable recipient entries?
-- Will fees be manually funded or claimed from a compatible Meteora product?
-
-A clear revenue stream makes the vault easier to design and easier for recipients to understand.
-
-## Choose the Vault Type
-
-| Vault Type | Choose This When |
+| Step | Amount |
 | --- | --- |
-| Non-PDA fee vault | The vault is standalone and will be manually funded. |
-| PDA fee vault | The vault should be deterministic from `base` and `token_mint`, or it needs supported claim-by-integration funding. |
+| Traders pay the 1% fee | 10 SOL |
+| Meteora keeps 20% | 2 SOL |
+| The launchpad's part goes to the fee vault | 8 SOL |
+| Treasury claims (50 of 100 shares) | 4 SOL |
+| Marketing partner claims (30) | 2.4 SOL |
+| Team claims (20) | 1.6 SOL |
 
-<Info>
-  If you are unsure and only need to transfer tokens into the vault manually, a Non-PDA fee vault is usually simpler.
-</Info>
+The launchpad sets this up once:
 
-## Choose the Token Mint
+<Steps>
+  <Step title="Derive the vault address">
+    Pick a `base` keypair. The vault address comes from `base` and the quote mint, so you know it before the vault exists.
+  </Step>
+  <Step title="Create the PDA vault">
+    Create it with wrapped SOL as the token and the three recipients.
+  </Step>
+  <Step title="Name the vault as fee claimer">
+    Set the vault address as `feeClaimer` in the DBC config, with `QuoteToken` as the collect fee mode. Every pool launched from that config now earns for the vault.
+  </Step>
+  <Step title="Claim into the vault, pool by pool">
+    Any recipient runs the [partner fee claim](/developer-guides/dynamic-fee-sharing/typescript-sdk/examples#fund-from-a-dbc-pool). Then each recipient claims their part.
+  </Step>
+</Steps>
 
-A fee vault distributes one token mint.
+The DBC config needs four matching settings:
 
-If your revenue stream has multiple tokens, create separate vaults. For example:
+| Item | Setting |
+| --- | --- |
+| Pool creation fee | Leave it at zero. A vault cannot claim the partner's share of it. |
+| Liquidity after graduation | Give the partner side permanently locked liquidity. The vault can claim its fees but can never remove liquidity. |
+| Leftover receiver | Use a wallet, not the vault. The leftover is base token, which the vault does not share. |
+| Fee mode after graduation | Make the graduated DAMM v2 pool collect fees in token B only (`OnlyB` or `Compounding`). |
 
-- One vault for USDC fees.
-- One vault for SOL fees.
-- One vault for a reward token.
+## Common Designs
 
-This keeps each vault's accounting clear and avoids mixing assets with different decimals, transfer behavior, or recipient expectations.
+| Scenario | Recommended design |
+| --- | --- |
+| Simple partner split | Keypair vault, 2 recipients, manual funding |
+| Creator and launchpad revenue | PDA vault if it claims from DBC, otherwise a keypair vault with manual funding |
+| DAMM v2 fee sharing | PDA vault with the pool's token B as its mint |
+| Reward token sharing | A separate vault for the reward mint |
 
-## Choose Recipients
+## Vault Type
 
-Dynamic Fee Sharing supports 2 to 5 recipients.
+| Vault type | Use |
+| --- | --- |
+| Keypair (non-PDA) fee vault | A standalone vault that receives fees through `fund_fee`. Usually the simpler choice. |
+| PDA fee vault | A vault whose address follows from `base` and `token_mint`, or that claims DAMM v2 or DBC fees. |
 
-Good recipient entries include:
+## Token Mint
 
-- Creator wallet
-- Launchpad wallet
-- Treasury wallet
-- Strategy operator wallet
-- Campaign partner wallet
-- Contributor multisig
+A fee vault distributes one token. Revenue in several tokens needs one vault for each, such as one for USDC fees, one for SOL fees and one for a reward token. Each vault then keeps its own accounting, decimals and transfer behavior.
 
-Because the recipient list is fixed at creation, use durable wallets. For teams, a multisig or treasury-controlled wallet is usually better than a personal hot wallet.
+Check the [token rules](/helper-products/dynamic-fee-sharing/compatibilities#token-compatibility) first: only some Token 2022 extensions are accepted.
 
-The program rejects the default public key, but it does not reject duplicate recipient addresses. Unless duplicate entries are intentional, check for duplicates before initialization.
+## Recipients
 
-## Choose Shares
+A vault takes 2 to 5 recipients, such as a creator wallet, a launchpad wallet, a treasury, a strategy operator, a campaign partner or a contributor multisig.
 
-Shares are relative weights. They do not need to add up to 100, but percent-style totals are easier to communicate.
+The list is fixed at creation, so use long-lived addresses, such as a multisig or a treasury wallet.
 
-Common share patterns:
+The program rejects the default public key but accepts the same address twice. Each entry then earns and claims on its own, so check for accidental duplicates.
 
-| Split | Share Setup |
+## Shares
+
+Shares are relative weights. They do not need to add up to 100, but totals of 100 or 10,000 are easier to explain.
+
+| Split | Share setup |
 | --- | --- |
 | 50/50 | 50 and 50 |
 | 70/30 | 70 and 30 |
-| 80/15/5 | 80, 15, and 5 |
-| Basis points style | Total shares add to 10,000 |
+| 80/15/5 | 80, 15 and 5 |
+| Basis points | Shares that add to 10,000 |
 
-Use basis-points style shares when you want more precise allocations, such as 12.5% or 2.75%.
-
-```text
-12.5% = 1,250 shares out of 10,000
-2.75% = 275 shares out of 10,000
-```
+Use basis points when you need finer splits: 12.5% is 1,250 shares out of 10,000 and 2.75% is 275.
 
 <Note>
-  The program stores each share and total shares as `u32` values. Choose a share scale that is precise enough for the agreement but still easy for humans to audit.
+  Each share and the total are `u32` values. Choose a scale that is precise enough for the agreement and still easy to audit.
 </Note>
 
-## Choose the Funding Method
+## Funding Method
 
-### Manual Funding
+| Method | Description | Typical cases |
+| --- | --- | --- |
+| Manual funding | Fees are collected elsewhere and sent in, one payment or a batch at a time | Treasury distributions, partner payouts, off-chain revenue, unsupported fee sources, campaign budgets |
+| Funding by claiming | The vault claims from a pool itself | DAMM v2 position fees and rewards, DBC trading fees, surplus and migration fees |
 
-Manual funding is best when fees are collected outside the Dynamic Fee Sharing program or need to be batched before distribution.
+A vault shares one token, so the source pool must collect fees only in it: `OnlyB` or `Compounding` for DAMM v2 and `QuoteToken` for DBC. [Compatibilities](/helper-products/dynamic-fee-sharing/compatibilities) lists the supported actions, roles and signers.
 
-Use manual funding for:
+## Recipient Information
 
-- Treasury distributions.
-- Partner payouts.
-- Revenue that arrives from off-chain operations.
-- Unsupported fee sources.
-- Campaign budgets.
-
-### Funding by Claiming Fees
-
-Funding by claiming fees is best when a PDA fee vault is integrated with a supported Meteora product action.
-
-Use this path for:
-
-- Supported DAMM v2 fee or reward claims.
-- Supported DBC fee, surplus, or migration-fee claims.
-- Product-native revenue sharing where the fee vault should receive claimable fees directly.
-
-Because a fee vault supports a single token mint and a single token vault, the source pool's `CollectFeeMode` must collect fees only in the fee vault's token mint: `OnlyB` or `Compounding` for DAMM v2 and `QuoteToken` for DBC.
-
-See [Compatibilities](/helper-products/dynamic-fee-sharing/compatibilities) for the exact whitelisted actions and signer requirements.
-
-## Communicate the Vault Clearly
-
-Before recipients rely on a fee vault, share the key details:
+Recipients need these details to verify the vault and claim from it:
 
 ```text
 Fee vault address:
 Token mint:
-Vault type: Non-PDA / PDA
+Vault type: keypair or PDA
 Base account, if PDA:
 Recipient list:
 Recipient shares:
-Funding method: Manual / supported claim action
+Funding method: manual or claim action
 Recipient index for each recipient:
 Expected funding cadence:
 ```
 
-For public or partner-facing setups, a simple table of recipients and shares is usually enough.
+If funding amounts are tiny compared with the total shares, tell recipients to claim only when their claimable amount is above zero. A claim that rounds down to zero still moves the recipient's checkpoint forward.
 
-If funding amounts are very small relative to total shares, tell recipients to claim only when their displayed claimable amount is greater than zero. The program advances a recipient checkpoint even when the rounded claim amount is zero.
+## Common Mistakes
 
-## Avoid Common Mistakes
-
-<AccordionGroup>
-  <Accordion title="Using one vault for multiple tokens">
-    A fee vault is tied to one token mint. Create separate vaults for separate fee tokens.
-  </Accordion>
-  <Accordion title="Choosing personal wallets for long-term splits">
-    Recipient addresses are fixed. Prefer durable wallets such as treasuries or multisigs for long-lived revenue streams.
-  </Accordion>
-  <Accordion title="Accidentally duplicating a recipient address">
-    The program does not reject duplicate recipient addresses. Check the recipient list before initialization so dashboards, claims, and expectations are clear.
-  </Accordion>
-  <Accordion title="Using too many recipients">
-    Dynamic Fee Sharing supports up to 5 recipients. If your payout design needs a large recipient set, use a different distribution approach.
-  </Accordion>
-  <Accordion title="Assuming all Token 2022 mints are supported">
-    The program supports a limited set of Token 2022 extensions. Check compatibility before creating the vault.
-  </Accordion>
-  <Accordion title="Expecting unsupported products to claim directly">
-    Claim-by-integration funding only works for whitelisted actions. Other revenue can still use manual funding.
-  </Accordion>
-  <Accordion title="Pairing a fee vault with a pool that collects fees in both tokens">
-    A fee vault tracks a single token mint and a single token vault. Keep the source pool on the default quote-token-only `CollectFeeMode` (`OnlyB` for DAMM v2, `QuoteToken` for DBC) so all claimed fees arrive in the fee vault's token mint. Fees collected in a second token are not tracked by the fee vault.
-  </Accordion>
-  <Accordion title="Treating owner as an admin">
-    The fee vault stores an `owner` field, but the current instructions do not use it for editing recipients, changing shares, withdrawing funds, or closing the vault.
-  </Accordion>
-</AccordionGroup>
-
-## Recommended Designs
-
-| Scenario | Recommended Design |
+| Mistake | Correct setup |
 | --- | --- |
-| Simple partner split | Non-PDA vault, 2 recipients, manual funding. |
-| Creator and launchpad revenue | PDA vault if integrated with DBC, otherwise Non-PDA vault with manual funding. |
-| DAMM v2 fee sharing | PDA vault tied to the relevant base account and token mint. |
-| Reward token sharing | Separate vault for the reward token mint. |
+| Using one vault for several tokens | Create one vault per token. |
+| Listing personal wallets for a long-lived split | Use treasuries or multisigs. Addresses are fixed. |
+| Listing an address twice by accident | Check the list before you create the vault. |
+| Needing more than 5 recipients | Use a different distribution method. |
+| Assuming any Token 2022 mint works | Check its extensions first. |
+| Expecting any product to claim into the vault | Only listed actions can. Send other revenue in manually. |
+| Pairing the vault with a pool that collects both tokens | Use `OnlyB` or `Compounding` on DAMM v2 and `QuoteToken` on DBC. |
+| Sending tokens straight to the token vault | Use `fund_fee`. Plain transfers are not credited. |
+| Treating `owner` as an admin | `owner` cannot edit recipients or shares, withdraw or close. |
+| Giving the vault a position whose liquidity is needed later | A vault cannot remove liquidity or return the position. |
 
 ## Pre-Launch Checklist
 
-Before creating a fee vault, confirm:
-
-- The token mint is correct.
-- The token standard is supported.
-- There are 2 to 5 recipients.
-- Every recipient wallet is correct.
-- Recipient addresses are unique unless duplicates are intentional.
-- Every share is non-zero.
-- The share split matches the agreement.
+- The token mint is correct and its standard is supported.
+- There are 2 to 5 recipients and every wallet is correct.
+- Recipient addresses are unique unless a duplicate is intentional.
+- Every share is non-zero and the split matches the agreement.
 - The vault type matches the funding method.
-- The `base` account can sign initialization if this is a PDA vault.
-- A configured share-holder can sign claim-by-integration funding if needed.
+- For a PDA vault, the `base` account can sign the creation.
+- For funding by claiming, a recipient can sign the claim.
 - Recipients know how and when to claim.
 
-Once those are true, the vault can become the on-chain source of truth for that fee split.
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Create a Vault With the SDK" href="/developer-guides/dynamic-fee-sharing/typescript-sdk/getting-started" icon="code" iconType="solid">
+    Create, fund and claim with the TypeScript SDK.
+  </Card>
+  <Card title="Compatibilities" href="/helper-products/dynamic-fee-sharing/compatibilities" icon="plug" iconType="solid">
+    Tokens, pool modes and claim actions.
+  </Card>
+</CardGroup>

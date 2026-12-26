@@ -1,75 +1,79 @@
 ---
 title: "Alpha Vault Whitelist and Access"
 sidebarTitle: "Whitelist and Access"
-description: "Understand Alpha Vault permissionless escrows, Merkle proof escrows, authority-created escrows, wallet caps, vault authority, and escrow fees."
-llmsDescription: "Explains Alpha Vault access control from source behavior: permissionless escrow creation, Merkle proof escrow creation using wallet and max cap leaves, authority-created escrows, permissioned max caps, escrow fee restrictions, vault authority and admin permissions, Merkle root metadata, and crank fee whitelist accounts."
+description: "Open your vault to everyone, to a list with a cap per wallet or to wallets you add yourself."
+llmsDescription: "Explains Alpha Vault access control: permissionless escrows, Merkle proof escrows with a wallet and max cap leaf, root versions and proof URL metadata, authority-created escrows, wallet caps, escrow fee rules, the vault authority and what it can do, and Meteora admin and crank fee whitelist roles."
 ---
 
-Alpha Vault controls access at the escrow-creation layer. A user must have an escrow for the vault before they can deposit.
+A wallet needs an escrow in the vault before it can deposit, and each wallet has one escrow per vault. The access model sets who can create escrows and how much each wallet can deposit.
 
 ## Access Models
 
-| Access model | Who can create the escrow | How user quota is set |
+| Audience | Access model | Escrow created by | Wallet limit |
+| --- | --- | --- | --- |
+| Everyone | **Permissionless** | Anyone, during the deposit window | FCFS: `individual_depositing_cap`. Pro Rata: no limit. |
+| A large list with a limit per wallet | **Merkle proof** | Anyone who holds a valid proof for the wallet | The `max_cap` in that wallet's leaf |
+| A short list | **Authority-managed** | The vault authority | The `max_cap` the authority passes |
+
+The access model is set when the vault is created and cannot change. Every model works with both Pro Rata and FCFS. In an FCFS vault, `max_depositing_cap` still limits the total.
+
+## Permissionless
+
+Anyone can open an escrow, for themselves or for another wallet, while the deposit window is open.
+
+The vault can charge an **escrow fee** of up to 0.01 SOL (10,000,000 lamports). Whoever pays for the escrow pays it once. It goes to the Meteora treasury and is not returned when the escrow is closed.
+
+## Merkle Proof
+
+A Merkle tree turns a whole list of wallets into one 32-byte root that is stored on-chain. Each leaf holds a wallet and its `max_cap`. To open an escrow, someone presents the wallet, the limit and the proof, and the program checks them against the root.
+
+For example, a list has 3,000 community members with up to 500 USDC each and 5 partners with up to 50,000 USDC each. All 3,005 wallets and their limits fit in one tree with one root, and every wallet opens its own escrow with its own limit.
+
+1. Build the tree from the list with the SDK's `BalanceTree`.
+2. Publish the root on-chain.
+3. Host the proofs and publish their URL on the vault, so apps can fetch each wallet's proof. Meteora's [Merkle proof server](https://github.com/MeteoraAg/cloudflare-kv-merkle-proof) does this on your own Cloudflare account.
+
+Roots have a version number, so a vault can have more than one. Publishing a new version adds a root. Earlier versions stay usable, and a wallet's escrow keeps the limit it was created with.
+
+See [Set Up Merkle Proofs](/developer-guides/alpha-vault/typescript-sdk/examples#set-up-merkle-proofs) for the code.
+
+## Authority-Managed
+
+The vault authority signs the creation of each escrow, passes the wallet and a `max_cap` above zero and pays the account rent. This model needs no proofs or hosting, and suits short lists because each wallet takes one instruction.
+
+## Escrow Fees on Whitelisted Vaults
+
+Merkle proof and authority-managed vaults must set the escrow fee to 0. Creating a vault with any other fee fails.
+
+## Vault Authority
+
+The **vault authority** is the wallet that created the vault. It can:
+
+- Publish Merkle roots on a Merkle proof vault.
+- Publish or remove the proof URL.
+- Create escrows on an authority-managed vault.
+- Hand the authority to another wallet.
+
+Meteora admins can also publish roots and proof URLs, change a vault's caps and timing before its deposit window closes and manage which fill wallets skip the crank fee.
+
+## Deposit Limits
+
+Limits are checked at every deposit. A deposit above the room left is reduced to fit, and a deposit with no room left fails.
+
+| Limit | Applies to | What it limits |
 | --- | --- | --- |
-| Permissionless | Anyone can create an escrow during the deposit window. | Permissionless FCFS uses `individual_depositing_cap`; permissionless Pro Rata effectively has no individual cap. |
-| Merkle proof | A user or payer creates an escrow with a valid Merkle proof. | The Merkle leaf includes the wallet and `max_cap`; the escrow stores that `max_cap`. |
-| Authority-managed | The vault authority creates the escrow for a selected wallet. | The authority passes a positive `max_cap`; the escrow stores that `max_cap`. |
+| `individual_depositing_cap` | Permissionless FCFS | One wallet's deposit |
+| Escrow `max_cap` | Merkle proof and authority-managed | That wallet's deposit |
+| `max_depositing_cap` | FCFS | All deposits together |
+| `max_buying_cap` | Pro Rata | The amount the vault spends. Deposits can be higher |
 
-## Permissionless Escrows
+## Next Steps
 
-Permissionless mode lets anyone create an escrow while the vault is open. The escrow address is derived from the vault and owner, so each owner has one escrow per vault.
-
-Permissionless vaults may charge an escrow creation fee. The program caps this fee at `10,000,000` lamports (`0.01 SOL`) and sends it to the Meteora treasury account. The fee is recorded in `total_escrow_fee` and is not refunded when the escrow is closed.
-
-## Merkle Proof Escrows
-
-Merkle proof mode is built for larger allowlists.
-
-The vault authority or a program admin creates a `MerkleRootConfig` for the vault. Each user then proves membership with a leaf built from:
-
-```text
-owner pubkey + max_cap
-```
-
-The program stores the supplied `max_cap` in the user's escrow after verifying the proof. Deposits are then limited by the escrow's remaining cap.
-
-The program also supports Merkle proof metadata with a `proof_url`, which can point clients to off-chain proof data.
-
-<Note>
-  The Merkle root account is versioned, so teams can publish multiple root versions for the same vault when needed.
-</Note>
-
-## Authority-Managed Escrows
-
-Authority-managed mode is for curated lists. The vault authority signs the escrow creation transaction and selects the owner and `max_cap`.
-
-This mode is operationally simple for small lists because the team can create the escrow accounts directly. It is less scalable than Merkle proof mode for large public allowlists.
-
-## Permissioned Vault Fee Rule
-
-Permissioned vaults cannot charge an escrow creation fee.
-
-The initialization path rejects any nonzero `escrow_fee` when `whitelist_mode` is Merkle proof or authority-managed. This avoids charging users or teams for escrow creation in permissioned flows where the project may create many escrows.
-
-## Vault Authority and Admins
-
-The vault authority is normally the vault creator. It can:
-
-- Create Merkle root configs for a Merkle-proof vault.
-- Create Merkle proof metadata.
-- Create authority-managed escrows when the vault uses authority mode.
-- Transfer vault authority to a new pubkey.
-
-Program admins can create global Pro Rata and FCFS config accounts before release 0.4.2, which deprecates them. They can also update vault parameters through admin-only instructions, create crank-fee whitelist accounts, and also create Merkle root configs or metadata.
-
-## Wallet Caps
-
-Caps are enforced during deposit, not just during escrow creation.
-
-| Cap source | Applies when | Behavior |
-| --- | --- | --- |
-| `individual_depositing_cap` | Permissionless FCFS | Limits each escrow's accepted deposit. |
-| `u64::MAX` | Permissionless Pro Rata | Means the individual cap is effectively ignored. |
-| Escrow `max_cap` | Merkle proof and authority-managed vaults | Limits deposits for that permissioned escrow. |
-| `max_depositing_cap` | FCFS vaults | Limits total accepted vault deposits. |
-| `max_buying_cap` | Pro Rata vaults | Limits how much quote the vault can swap, not how much it can accept. |
+<CardGroup cols={2}>
+  <Card title="Merkle Proofs in the SDK" icon="code" iconType="solid" href="/developer-guides/alpha-vault/typescript-sdk/examples#set-up-merkle-proofs">
+    Create the tree, publish the root and add proofs to deposits.
+  </Card>
+  <Card title="Launch Design Guide" icon="chess" iconType="solid" href="/helper-products/alpha-vault/launch-design-guide">
+    Access, caps and timing in one plan.
+  </Card>
+</CardGroup>

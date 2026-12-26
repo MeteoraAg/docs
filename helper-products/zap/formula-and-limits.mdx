@@ -1,13 +1,15 @@
 ---
 title: "Zap Formulas and Limits"
 sidebarTitle: "Formulas and Limits"
-description: "Review the formulas, units, rounding behavior, and limits used by the Zap program."
-llmsDescription: "Formula and limits reference for Meteora Zap. Covers Zap Out percentage and max swap amount, payload amount replacement at the offset Zap derives for the route, ledger balance deltas, DAMM v2 sqrt price slippage in basis points with ceiling rounding at the first add liquidity and after the swap, DAMM v2 minimum liquidity, DAMM v2 surplus-side swap search, transfer-fee-excluded amounts, the DLMM Pro multiplier, tick slippage, leftover ranges and range limits, crossed limit order amounts, DLMM bin range calculations, active-bin side selection through favor_x_in_active_id, Spot, Curve, and BidAsk strategy behavior, and key validation limits."
+description: "The math behind Zap's swap sizes, price checks, deposit shapes and crossed limit orders, with the limits of each."
+llmsDescription: "Formula and limits reference for Meteora Zap. Covers a worked Zap Out amount, Zap Out percentage and max swap amount, payload amount replacement at the offset Zap derives for the route, ledger balance deltas, DAMM v2 sqrt price slippage in basis points with ceiling rounding at the first add liquidity and after the swap, DAMM v2 minimum liquidity, DAMM v2 surplus-side swap search and its 0.1% stop condition, transfer-fee-excluded amounts, the DLMM Pro multiplier, tick slippage, leftover ranges and range limits, crossed limit order amounts, DLMM bin range calculations, active-bin side selection through favor_x_in_active_id, Spot, Curve and BidAsk strategy behavior and key validation limits."
 ---
 
-Zap uses integer arithmetic and delegates most AMM math to DAMM v2, DLMM, or DLMM Pro. This page covers the calculations Zap performs directly.
+Zap calculates swap sizes, deposit amounts and price checks with integer math that rounds down unless noted. The pool math stays with DAMM v2, DLMM and DLMM Pro.
 
 ## Zap Out Amount
+
+For example, a wallet holds 1,000 TOKEN, a withdrawal adds 5,000 and the zap out is set to 50% with a cap of 2,000. Zap Out sees an increase of 5,000, takes 50% of it (2,500) and swaps 2,000 because of the cap. The other 4,000 TOKEN stay in the wallet.
 
 Zap Out starts from the increase in the user's input token account:
 
@@ -56,7 +58,7 @@ When Zap updates a ledger after a balance-changing CPI, it applies the token acc
 - \text{pre token balance}
 ```
 
-For `update_ledger_balance_after_swap`, the recorded amount is capped:
+`update_ledger_balance_after_swap` replaces the ledger amount of that side with the increase, capped:
 
 ```math
 \text{recorded amount}
@@ -68,7 +70,7 @@ The balance delta uses saturating subtraction, so if the current token balance i
 
 ## Transfer-Fee-Excluded Amounts
 
-Zap In uses transfer-fee-excluded token amounts when calculating DAMM v2 liquidity, DLMM strategy parameters, and the DLMM Pro multiplier:
+Zap In uses transfer-fee-excluded token amounts (what arrives after a Token 2022 transfer fee) when calculating DAMM v2 liquidity, DLMM strategy parameters and the DLMM Pro multiplier:
 
 ```math
 \text{net amount} = \text{gross amount} - \text{transfer fee}
@@ -77,6 +79,8 @@ Zap In uses transfer-fee-excluded token amounts when calculating DAMM v2 liquidi
 For SPL Token mints and Token 2022 mints without a transfer fee extension, the transfer fee is treated as `0`. For Token 2022 transfer-fee mints, Zap uses the current epoch's configured fee.
 
 ## DAMM v2 Price Slippage
+
+The bounds are on the square root of the price, so 100 basis points (bps) of square root price is about a 2% price move.
 
 DAMM v2 Zap In compares the pool sqrt price with the caller's `pre_sqrt_price` twice, before the first add liquidity and after the optional balancing swap:
 
@@ -117,7 +121,7 @@ DAMM v2 Zap In compares how much liquidity the ledger's token A and token B amou
 | `liquidity_from_a > liquidity_from_b` | Swap A to B. |
 | `liquidity_from_a <= liquidity_from_b` | Swap B to A. |
 
-Zap then uses a binary search of up to `20` iterations to estimate an exact-in swap amount that makes the remaining user amounts closer to the pool ratio. The search accounts for DAMM v2 fee mode, dynamic fee, reserves, compounding fee behavior, and transfer-fee-excluded token amounts.
+Zap then uses a binary search of up to `20` iterations to estimate an exact-in swap amount that makes the remaining user amounts closer to the pool ratio. It stops when the two sides differ by less than 0.1% of the pool ratio. The [10 SOL example](/helper-products/zap/what-is-zap#turn-10-sol-into-a-position) shows the result. The search accounts for DAMM v2 fee mode, dynamic fee, reserves, compounding fee behavior and transfer-fee-excluded token amounts.
 
 The internal DAMM v2 fee simulation supports these base fee modes:
 
@@ -125,7 +129,7 @@ The internal DAMM v2 fee simulation supports these base fee modes:
 - `FeeTimeSchedulerExponential`
 - `FeeMarketCapSchedulerLinear`
 - `FeeMarketCapSchedulerExponential`
-- `RateLimiter`
+- `RateLimiter` ([deprecated in DAMM v2](/core-products/damm-v2/fees/rate-limiter))
 
 If the calculation fails or produces a zero input or output amount, Zap skips the swap and returns successfully.
 
@@ -147,7 +151,7 @@ For a new position, Zap initializes the DLMM position with:
 \text{width} = \text{max delta id} - \text{min delta id} + 1
 ```
 
-The strategy math uses the pair's current `active_id` and `bin_step`.
+DLMM allows `1` to `70` bins in a new position. For example, `-34` to `34` is 69 bins. The strategy math uses the pair's current `active_id` and `bin_step`.
 
 ## Active Bin Side Selection
 
@@ -158,7 +162,7 @@ The strategy math uses the pair's current `active_id` and `bin_step`.
 | `true` | `-1` | `0` |
 | `false` | `0` | `1` |
 
-This matters because bins below the active area use token Y, bins above it use token X, and the active bin can be assigned to either side.
+Bins below the active area use token Y, bins above it use token X and the active bin can be assigned to either side.
 
 ## DLMM Strategy Shapes
 
@@ -170,7 +174,7 @@ Zap computes DLMM `AddLiquidityParams` for three strategy types:
 | `Curve` | Liquidity is concentrated toward the active area. The slope terms are negative on each side and integer division rounds amounts down. |
 | `BidAsk` | Liquidity is weighted toward the range edges. The slope terms are positive on each side, except single-bin ranges use the single-bin formula. |
 
-The computed signed parameters are stored as absolute `u64` values plus a bit flag that marks which of `x0`, `y0`, `delta_x`, or `delta_y` was negative.
+The computed signed parameters are stored as absolute `u64` values plus a bit flag that marks which of `x0`, `y0`, `delta_x` or `delta_y` was negative.
 
 <Note>
   Zap's DLMM strategy math is parameter generation for DLMM `rebalance_liquidity`. DLMM still performs its own validation and liquidity accounting during the CPI.
@@ -254,19 +258,32 @@ The filled amount is what left the user's input token account during the swap. T
 
 ## Error Conditions
 
+The [Program Errors](/developer-guides/zap/program/errors) page lists every code, its cause and its fix.
+
 | Error | Common cause |
 | --- | --- |
 | `InvalidZapOutParameters` | Zap Out percentage is `0` or greater than `100`, or the payload is shorter than the 8-byte discriminator. |
 | `AmmIsNotSupported` | Zap Out program/discriminator pair is not whitelisted. |
 | `InvalidOffset` | The derived amount offset plus 8 bytes exceeds payload length. |
 | `InvalidPosition` | New DLMM position account is already initialized or is the owner/rent payer account. |
-| `ExceededSlippage` | DAMM v2 sqrt price moved beyond `max_sqrt_price_change_bps` or `max_sqrt_price_post_swap_change_bps`, the DLMM Pro pool tick moved beyond `max_tick_slippage`, or the DLMM Pro multiplier is below `min_multiplier`. |
+| `ExceededSlippage` | DAMM v2 sqrt price moved beyond `max_sqrt_price_change_bps` or `max_sqrt_price_post_swap_change_bps`, the DLMM Pro pool tick moved beyond `max_tick_slippage` or the DLMM Pro multiplier is below `min_multiplier`. |
 | `InvalidDlmmZapInParameters` | `min_delta_id > max_delta_id`. |
 | `UnsupportedFeeMode` | DAMM v2 fee mode cannot be handled by Zap's swap amount calculation. |
-| `InvalidDlmmProZapInParameters` | Empty or too many ranges, an inverted or out-of-bounds range, a weight of `0`, or an invalid leftover range. |
+| `InvalidDlmmProZapInParameters` | Empty or too many ranges, an inverted or out-of-bounds range, a weight of `0` or an invalid leftover range. |
 | `ZeroLiquidity` | DLMM Pro Zap In amounts are too small to add any liquidity. |
 | `MissingDlmmProTickArray` | A DLMM Pro tick array the position or the crossed limit order needs is not passed. |
-| `InvalidDlmmProCrossedLimitOrderParameters` | `amount` is `0`, `tick_id` is not a multiple of the tick spacing, or the transfer-hook slices are invalid. |
+| `InvalidDlmmProCrossedLimitOrderParameters` | `amount` is `0`, `tick_id` is not a multiple of the tick spacing or the transfer-hook slices are invalid. |
 | `TickIdNotReached` | The crossed limit order swap stopped short of `tick_id`. |
 | `OrderAmountIsZero` | Nothing is filled and the order amount after the transfer fee is `0`. |
 | `InsufficientLiquidity` | DAMM v2 Zap In added less liquidity than `min_liquidity`. |
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Compatibilities" icon="plug" iconType="solid" href="/helper-products/zap/compatibilities">
+    Pools, routes, tokens and signers for each flow.
+  </Card>
+  <Card title="Instruction Reference" icon="list" iconType="solid" href="/developer-guides/zap/program/instructions">
+    Arguments, accounts and checks of every instruction.
+  </Card>
+</CardGroup>

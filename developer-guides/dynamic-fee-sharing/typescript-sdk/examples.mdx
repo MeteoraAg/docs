@@ -1,176 +1,324 @@
 ---
-title: "Dynamic Fee Sharing TS SDK Examples"
+title: "Dynamic Fee Sharing TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Learn how to build common Dynamic Fee Sharing TypeScript SDK flows for vault creation, funding, source-program claims, user claims, and state reads."
-llmsDescription: "Explains common Dynamic Fee Sharing TypeScript SDK examples using @meteora-ag/dynamic-fee-sharing-sdk. Covers non-PDA vault creation, PDA vault creation, direct funding, user claims, receiver claims, fee breakdown reads, DAMM v2 fee and reward source funding, DBC source funding wrappers, required signer notes, and local script paths."
+description: "Copy a working snippet for each fee vault task, from creating a PDA vault to claiming DBC fees into it."
+llmsDescription: "Task-based examples for @meteora-ag/dynamic-fee-sharing-sdk 1.1.0: setup with a send helper, create a keypair or PDA fee vault, fund it, claim, claim to another wallet, claim by index for duplicate entries, read the vault and per-recipient amounts, find the vaults of a wallet, fund from a DAMM v2 position or reward including handing over the position NFT, and fund from DBC trading fees, surplus and migration fees."
 ---
 
-These examples show the SDK flow shape. They return unsigned transactions that your app should sign, simulate, submit, and confirm through its own wallet or backend signer flow.
+Each section is one task. All of them return unsigned transactions, which the `send` helper below signs and submits. Parameters are in the [SDK Reference](/developer-guides/dynamic-fee-sharing/typescript-sdk/reference).
 
-## Create A Non-PDA Fee Vault
+## Setup
 
-```typescript
-import { Keypair } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { DynamicFeeSharingClient } from "@meteora-ag/dynamic-fee-sharing-sdk";
-
-const client = new DynamicFeeSharingClient(connection, "confirmed");
-const feeVault = Keypair.generate();
-
-const tx = await client.createFeeVault({
-  feeVault: feeVault.publicKey,
-  tokenMint,
-  tokenProgram: TOKEN_PROGRAM_ID,
-  owner: owner.publicKey,
-  payer: payer.publicKey,
-  userShare: [
-    { address: userA.publicKey, share: 600 },
-    { address: userB.publicKey, share: 400 },
-  ],
-});
-
-// Sign with payer and feeVault.
-```
-
-Use this flow when the vault address can be generated and stored by your integration.
-
-## Create A PDA Fee Vault
+The later blocks use these names. From [Create a PDA Vault](#create-a-pda-vault) on, `feeVault` is the vault created there.
 
 ```typescript
 import {
+  Connection,
+  Keypair,
+  PublicKey,
+  sendAndConfirmTransaction,
+  Transaction,
+} from "@solana/web3.js";
+import {
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from "@solana/spl-token";
+import BN from "bn.js";
+import {
+  convertToLamportsBN,
   deriveFeeVaultPdaAddress,
   DynamicFeeSharingClient,
+  setTokenAccountOwnerTx,
 } from "@meteora-ag/dynamic-fee-sharing-sdk";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
+const connection = new Connection("https://api.mainnet-beta.solana.com");
 const client = new DynamicFeeSharingClient(connection, "confirmed");
+
+const loadKeypair = (name: string) =>
+  Keypair.fromSecretKey(Uint8Array.from(JSON.parse(process.env[name]!)));
+
+const payer = loadKeypair("PAYER_KEY"); // as a JSON byte array
+const userA = loadKeypair("USER_A_KEY"); // a recipient
+const userB = new PublicKey("USER_B_WALLET"); // the other recipient
+const tokenMint = new PublicKey("TOKEN_MINT");
+
+const send = (tx: Transaction, signers: Keypair[]) =>
+  sendAndConfirmTransaction(connection, tx, signers);
+
+const userShare = [
+  { address: userA.publicKey, share: 600 },
+  { address: userB, share: 400 },
+];
+```
+
+## Create a Keypair Vault
+
+Use it when you send the fees in yourself. Store the vault address, because nothing derives it.
+
+```typescript
+const keypair = Keypair.generate();
+
+await send(
+  await client.createFeeVault({
+    feeVault: keypair.publicKey,
+    tokenMint,
+    tokenProgram: TOKEN_PROGRAM_ID,
+    owner: payer.publicKey,
+    payer: payer.publicKey,
+    userShare,
+  }),
+  [payer, keypair],
+);
+```
+
+## Create a PDA Vault
+
+Use it when the vault must claim from DAMM v2 or DBC, or when you want to derive its address from `base` and the mint. `base` signs once.
+
+```typescript
+const base = Keypair.generate();
 const feeVault = deriveFeeVaultPdaAddress(base.publicKey, tokenMint);
 
-const tx = await client.createFeeVaultPda({
-  base: base.publicKey,
-  tokenMint,
-  tokenProgram: TOKEN_PROGRAM_ID,
-  owner: owner.publicKey,
-  payer: payer.publicKey,
-  userShare: [
-    { address: userA.publicKey, share: 600 },
-    { address: userB.publicKey, share: 400 },
-  ],
-});
-
-// Sign with payer and base.
+await send(
+  await client.createFeeVaultPda({
+    base: base.publicKey,
+    tokenMint,
+    tokenProgram: TOKEN_PROGRAM_ID,
+    owner: payer.publicKey,
+    payer: payer.publicKey,
+    userShare,
+  }),
+  [payer, base],
+);
 ```
 
-Use this flow when the vault must be recoverable from `(base, tokenMint)` or must sign source-program fee claim instructions.
+## Fund a Vault
 
-## Fund A Fee Vault Directly
+`convertToLamportsBN` turns a display amount into base units. The SDK creates the funder's associated token account if it is missing, and wraps SOL when the vault shares wrapped SOL.
 
 ```typescript
-import BN from "bn.js";
-
-const tx = await client.fundFeeVault({
-  feeVault,
-  funder: funder.publicKey,
-  fundAmount: new BN("1000000"),
-});
-
-// Sign with funder.
+await send(
+  await client.fundFeeVault({
+    feeVault,
+    funder: payer.publicKey,
+    fundAmount: convertToLamportsBN(1000, 6), // 1,000 USDC
+  }),
+  [payer],
+);
 ```
 
-The SDK creates the funder's associated token account if needed. For native SOL, it wraps SOL before funding.
+## Claim Fees
 
-## Claim User Fees
+The recipient signs. The SDK finds the recipient's index and creates the token account if needed.
 
 ```typescript
-const tx = await client.claimUserFee({
-  feeVault,
-  user: userA.publicKey,
-  payer: payer.publicKey,
-});
-
-// Sign with payer and userA.
+await send(
+  await client.claimUserFee({
+    feeVault,
+    user: userA.publicKey,
+    payer: payer.publicKey,
+  }),
+  [payer, userA],
+);
 ```
 
-Use `claimUserFee2` when the claimant signs but receives into another receiver's associated token account:
+<Note>
+  When the vault shares wrapped SOL, the claim closes the recipient's wrapped SOL account and returns native SOL. That includes any wrapped SOL already in the account.
+</Note>
+
+## Claim to Another Wallet
+
+Use `claimUserFee2` when the recipient signs but the fees should go to someone else. The receiver does not sign. For wrapped SOL, the recipient's whole wrapped SOL balance is sent to the receiver as native SOL.
 
 ```typescript
-const tx = await client.claimUserFee2({
-  feeVault,
-  user: userA.publicKey,
-  payer: payer.publicKey,
-  receiver: receiver.publicKey,
-});
+const receiver = new PublicKey("RECEIVER_WALLET");
 
-// Sign with payer and userA. The receiver does not sign.
+await send(
+  await client.claimUserFee2({
+    feeVault,
+    user: userA.publicKey,
+    payer: payer.publicKey,
+    receiver,
+  }),
+  [payer, userA],
+);
 ```
 
-## Read Vault State
+## Claim a Duplicate Entry
+
+If a wallet is listed twice, `claimUserFee` claims only its first entry. Claim another one by index through the program. The destination token account must exist, and wrapped SOL stays wrapped.
 
 ```typescript
-const feeVaultState = await client.getFeeVault(feeVault);
+const userTokenAccount = new PublicKey("USER_A_TOKEN_ACCOUNT");
 
-console.log(feeVaultState.totalFundedFee.toString());
-console.log(feeVaultState.totalShare);
+const state = await client.getFeeVault(feeVault);
+
+await send(
+  await client.program.methods
+    .claimFee(2) // index in state.users
+    .accountsPartial({
+      feeVault,
+      tokenVault: state.tokenVault,
+      tokenMint: state.tokenMint,
+      userTokenVault: userTokenAccount,
+      user: userA.publicKey,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    })
+    .transaction(),
+  [userA],
+);
 ```
 
+## Read What Each Recipient Can Claim
+
+`getFeeBreakdown` is computed from `totalFundedFee`, so `feeUnclaimed` is an estimate. The program rounds down at each funding and claim, so an actual claim can be a few base units lower.
+
 ```typescript
+const vault = await client.getFeeVault(feeVault);
+console.log(vault.totalFundedFee.toString(), vault.totalShare);
+
 const breakdown = await client.getFeeBreakdown(feeVault);
+console.log(breakdown.totalClaimedFee.toString());
 
-for (const userFee of breakdown.userFees) {
-  console.log(userFee.address.toBase58(), userFee.feeUnclaimed.toString());
+for (const user of breakdown.userFees) {
+  console.log(user.address.toBase58(), user.feeUnclaimed.toString());
 }
 ```
 
-## Fund From DAMM v2
+## Find the Vaults of a Wallet
 
-PDA fee vaults can receive DAMM v2 position fees or rewards through `fund_by_claiming_fee`. The fee vault must own the DAMM v2 position NFT account before claiming.
-
-```typescript
-const tx = await client.fundByClaimDammV2Fee({
-  signer: shareholder.publicKey,
-  owner: owner.publicKey,
-  feeVault,
-  dammV2Pool,
-  dammV2Position,
-  dammV2PositionNftAccount,
-});
-
-// Sign with shareholder. Include any other signers required by your transaction flow.
-```
+This runs five `getProgramAccounts` queries, one for each recipient slot, so your RPC must allow them.
 
 ```typescript
-const tx = await client.fundByClaimDammV2Reward({
-  signer: shareholder.publicKey,
-  rewardIndex: 0,
-  feeVault,
-  dammV2Pool,
-  dammV2Position,
-  dammV2PositionNftAccount,
-});
+const vaults = await client.getRecipientDfsVault(userA.publicKey);
 ```
 
-If the position NFT account still belongs to another owner, use `setTokenAccountOwnerTx` to transfer its token-account authority to the fee vault before using these claim helpers.
+## Fund From a DAMM v2 Position
 
-## Fund From DBC
+The vault must own the position NFT. Hand it over once, signed by the current owner.
 
-PDA fee vaults can receive DBC creator fees, partner fees, surplus withdrawals, and migration fees through source-program funding wrappers.
+<Warning>
+  This cannot be undone. A fee vault can claim from a position but cannot remove its liquidity or give the NFT back.
+</Warning>
 
-| Flow | SDK method | Vault must be configured as |
+```typescript
+const dammV2Pool = new PublicKey("POOL"); // its token B is the vault's mint
+const dammV2Position = new PublicKey("POSITION");
+const dammV2PositionNftAccount = new PublicKey("POSITION_NFT_ACCOUNT");
+
+await send(
+  setTokenAccountOwnerTx(
+    dammV2PositionNftAccount,
+    payer.publicKey, // current owner
+    feeVault,
+    TOKEN_2022_PROGRAM_ID,
+  ),
+  [payer],
+);
+```
+
+Any recipient can then claim the position's trading fees into the vault. Use a pool in `OnlyB` or `Compounding` mode, so all fees arrive in token B. Pass the recipient who signs as both `signer` and `owner`.
+
+```typescript
+await send(
+  await client.fundByClaimDammV2Fee({
+    signer: userA.publicKey,
+    owner: userA.publicKey,
+    feeVault,
+    dammV2Pool,
+    dammV2Position,
+    dammV2PositionNftAccount,
+  }),
+  [userA],
+);
+```
+
+For a liquidity mining reward, the vault's mint must be the reward mint. `rewardIndex` is 0 or 1.
+
+```typescript
+await send(
+  await client.fundByClaimDammV2Reward({
+    signer: userA.publicKey,
+    rewardIndex: 0,
+    feeVault,
+    dammV2Pool,
+    dammV2Position,
+    dammV2PositionNftAccount,
+  }),
+  [userA],
+);
+```
+
+## Fund From a DBC Pool
+
+The vault's mint must be the pool's quote mint, and the vault must hold the right role: set it as `feeClaimer` when the config is created, or move the pool creator role to it with [`transferPoolCreator`](/developer-guides/dbc/typescript-sdk/reference/creator-functions#transferpoolcreator). The transfer cannot be undone.
+
+| To claim | Method | Vault must be |
 | --- | --- | --- |
-| Creator trading fee | `fundByClaimDbcCreatorTradingFee` | `VirtualPool.creator` |
-| Partner trading fee | `fundByClaimDbcPartnerTradingFee` | `PoolConfig.feeClaimer` |
-| Creator surplus | `fundByWithdrawDbcCreatorSurplus` | `VirtualPool.creator` |
-| Partner surplus | `fundByWithdrawDbcPartnerSurplus` | `PoolConfig.feeClaimer` |
-| Migration fee | `fundByWithdrawDbcMigrationFee` | Creator or partner, based on `isPartner` |
+| Creator trading fee | `fundByClaimDbcCreatorTradingFee2` | Pool creator |
+| Partner trading fee | `fundByClaimDbcPartnerTradingFee2` | Config fee claimer |
+| Creator surplus | `fundByWithdrawDbcCreatorSurplus` | Pool creator |
+| Partner surplus | `fundByWithdrawDbcPartnerSurplus` | Config fee claimer |
+| Migration fee | `fundByWithdrawDbcMigrationFee` | Creator, or fee claimer with `isPartner: true` |
+
+`fundByClaimDbcCreatorTradingFee` and `fundByClaimDbcPartnerTradingFee` call the older instructions, which do not work on pools with a transfer hook. Use the `2` methods.
+
+Use a pool in `QuoteToken` mode, so all trading fees arrive in the quote token. Pass the recipient who signs as `creator` or `feeClaimer`.
 
 ```typescript
-const tx = await client.fundByClaimDbcCreatorTradingFee({
-  signer: shareholder.publicKey,
-  creator: creator.publicKey,
-  feeVault,
-  poolConfig,
-  virtualPool,
-});
+const poolConfig = new PublicKey("DBC_CONFIG");
+const virtualPool = new PublicKey("DBC_POOL");
+
+// Vault is the config fee claimer
+await send(
+  await client.fundByClaimDbcPartnerTradingFee2({
+    signer: userA.publicKey,
+    feeClaimer: userA.publicKey,
+    feeVault,
+    poolConfig,
+    virtualPool,
+  }),
+  [userA],
+);
+
+// Vault is the pool creator
+await send(
+  await client.fundByClaimDbcCreatorTradingFee2({
+    signer: userA.publicKey,
+    creator: userA.publicKey,
+    feeVault,
+    poolConfig,
+    virtualPool,
+  }),
+  [userA],
+);
 ```
 
-The SDK fetches `PoolConfig` and `VirtualPool` state when you do not provide cached state.
+Surplus and migration fee each pay out once, after the curve is complete.
+
+```typescript
+await send(
+  await client.fundByWithdrawDbcPartnerSurplus({
+    signer: userA.publicKey,
+    feeVault,
+    poolConfig,
+    virtualPool,
+  }),
+  [userA],
+);
+
+await send(
+  await client.fundByWithdrawDbcMigrationFee({
+    signer: userA.publicKey,
+    isPartner: true,
+    feeVault,
+    poolConfig,
+    virtualPool,
+  }),
+  [userA],
+);
+```
+
+`fundByWithdrawDbcCreatorSurplus` takes the same parameters as the partner surplus method. Each DBC method reads the pool and config for you. To skip those reads, pass `poolConfigState` and `virtualPoolState` fetched with the DBC SDK version that this package depends on.
+
+After graduation, the vault's DAMM v2 position can be claimed with `fundByClaimDammV2Fee` as above.

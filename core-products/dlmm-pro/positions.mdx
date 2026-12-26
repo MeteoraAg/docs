@@ -1,13 +1,27 @@
 ---
 title: "Positions"
 sidebarTitle: "Positions"
-description: "How DLMM Pro positions hold up to 45 price ranges in one NFT, how liquidity shapes map onto those ranges, and how fees, locks and delegates work."
-llmsDescription: "Explains DLMM Pro LP positions: a Token 2022 position NFT plus a PositionArray PDA seeded by the NFT mint, up to 45 range slots (POSITION_MAX_RANGE) that can overlap, per-slot unlocked, permanently locked, vesting and released vesting liquidity, fee and reward checkpoints, slot bitmaps and layoutVersion, add_liquidity, add_liquidity_by_weight and add_liquidity_imbalance deposits, remove_liquidity and remove_liquidity_by_bps withdrawals, Spot, Curve, BidAsk and Custom liquidity shapes with weights up to 255 and vertical or horizontal layouts, fee accrual on refresh, compounding, permanent and vesting locks, position delegates with AddLiquidity, RemoveLiquidity, ClaimFee, ClaimReward and UpdatePositionRange permissions, and closing positions."
+description: "Run up to 45 price ranges from one NFT, with shapes, locks and delegates."
+llmsDescription: "Explains DLMM Pro LP positions: a Token 2022 position NFT plus a PositionArray PDA seeded by the NFT mint, up to 45 range slots (POSITION_MAX_RANGE) that can overlap, per-slot unlocked, permanently locked, vesting and released vesting liquidity, fee and reward checkpoints, slot bitmaps and layoutVersion, add_liquidity, add_liquidity_by_weight and add_liquidity_imbalance deposits, remove_liquidity and remove_liquidity_by_bps withdrawals, Spot, Curve, BidAsk, Wave and Custom liquidity shapes with weights up to 255 and vertical or horizontal layouts, fee accrual on refresh, compounding, permanent and vesting locks, position delegates with AddLiquidity, RemoveLiquidity, ClaimFee, ClaimReward and UpdatePositionRange permissions, and closing positions."
 ---
 
-A DLMM Pro position is a Token 2022 NFT plus a position array account derived from the NFT's mint. Whoever holds the NFT owns the position, so transferring the NFT transfers the liquidity, unclaimed fees and unclaimed rewards with it.
+A DLMM Pro position holds liquidity in 1 to 45 price ranges and is owned through an NFT. Each range has its own liquidity, fees and rewards, so one position can follow a shaped distribution, cover separate price zones or keep part of its liquidity locked.
 
-## Ranges in One Position
+## What a Position Holds as the Price Moves
+
+On a SOL-USDC pool with tick spacing 4 and a price of 150 USDC, a position opens one range from 139.97 to 164.98 USDC and adds 10 SOL. At this price the range also needs 1,097.00 USDC.
+
+| Price | What the position holds |
+| --- | --- |
+| 139.97 USDC or lower | 17.57 SOL, no USDC |
+| 150 USDC | 10 SOL and 1,097.00 USDC |
+| 164.98 USDC or higher | 2,670.13 USDC, no SOL |
+
+As the price rises, buyers take SOL from the range and leave USDC in it. As it falls, sellers do the reverse. Every swap inside the range pays fees to the position, and outside the range it earns none. The figures leave out fees.
+
+## Position Structure
+
+A position is a Token 2022 NFT plus a position array account derived from the NFT's mint. Whoever holds the NFT owns the position, so transferring the NFT transfers the liquidity, unclaimed fees and unclaimed rewards with it.
 
 A position array holds up to 45 slots. Each slot is one range `[tick_lower, tick_upper)` with its own liquidity, fees and rewards. Ranges can sit side by side, leave gaps, or overlap.
 
@@ -24,11 +38,13 @@ flowchart TB
   class array accent
 ```
 
-Instructions that act on some slots take a bitmap of slot indexes and the ranges of those slots, so one transaction can touch many ranges. Adding slots (`expand_position`) and removing slots (`remove_position`) each raise the position's layout version, which starts at 0. Removing a slot also moves every slot after it down one index. Pass the layout version you read as `expected_layout_version` and the program rejects the instruction if someone else changed the layout in the meantime.
+Instructions that act on some slots take a bitmap of slot indexes and the ranges of those slots, so one transaction can touch many ranges. See [Slot Bitmaps and Layout Versions](#slot-bitmaps-and-layout-versions).
 
 ### Opening and Expanding
 
-`open_position` takes 1 to 45 ranges, each with usable edges and a lower edge below the upper edge, or it fails with `InvalidParameters`. The owner who receives the NFT and the payer who covers rent can be different accounts. The pool must accept deposits from the owner, or the instruction fails with `InvalidActivationAccess`. The payer covers:
+`open_position` takes 1 to 45 ranges, each with usable edges and a lower edge below the upper edge, or it fails with `InvalidParameters`. The pool must accept deposits from the owner, or the instruction fails with `InvalidActivationAccess`.
+
+The owner who receives the NFT and the payer who covers rent can be different accounts. The payer covers:
 
 - The NFT mint and the owner's NFT token account.
 - The position array account, which is 144 bytes plus 128 bytes per slot, or 192 bytes per slot on pools with the `LiquidityMining` extension.
@@ -42,10 +58,15 @@ Instructions that act on some slots take a bitmap of slot indexes and the ranges
 
 `expand_position` appends new ranges after the existing slots, so they take the next free indexes. The total cannot pass 45, or it fails with `InvalidParameters`. The payer covers the extra slots, 890,880 lamports per slot (1,336,320 with `LiquidityMining`) at the current rent rate, plus the edges. See [Tick Array Rent](/core-products/dlmm-pro/ticks-and-liquidity#tick-array-rent) for the rate. Both instructions need deposits to be open.
 
+### Slot Bitmaps and Layout Versions
+
 A bitmap selects slots, one bit per slot index with bit 0 for slot 0. A bitmap of `0b10110` selects slots 1, 2 and 4, and the matching `liquidities` list holds three entries in ascending slot order. The bitmap must select at least one slot and none past the end of the position.
 
-Layout version example: a position opened with 3 slots has layout version 0. Expanding it by 2 ranges makes it version 1 with slots 0 to 4. Removing slot 1 makes it version 2, and slots 2, 3 and 4 become slots 1, 2 and 3. An instruction that carries `expected_layout_version` of 0 or 1 now fails with `InvalidLayoutVersion`. Leave it unset to skip the check. The counter is 16 bits and wraps from 65,535 to 0.
+Adding slots (`expand_position`) and removing slots (`remove_position`) each raise the position's layout version, which starts at 0. Removing a slot also moves every slot after it down one index. Pass the layout version you read as `expected_layout_version` and the program rejects the instruction if someone else changed the layout in the meantime.
 
+For example, a position opened with 3 slots has layout version 0. Expanding it by 2 ranges makes it version 1 with slots 0 to 4. Removing slot 1 makes it version 2, and slots 2, 3 and 4 become slots 1, 2 and 3. An instruction that carries `expected_layout_version` of 0 or 1 now fails with `InvalidLayoutVersion`. Leave it unset to skip the check. The counter is 16 bits and wraps from 65,535 to 0.
+
+### Liquidity in a Slot
 
 Each slot splits its liquidity into three parts, and all three earn fees and rewards.
 
@@ -59,16 +80,15 @@ The slot also records how much vesting liquidity it has released so far, which t
 
 A slot's total liquidity is the sum of the three parts. The vesting part plus the released part stays constant after the lock, and the schedule works from that sum. See [Vesting Schedule](#vesting-schedule).
 
-
 ## Adding Liquidity
 
-You open a position with its first ranges, then deposit. Each range edge charges the payer one tick's worth of rent, refunded when the slot is removed or the position is closed.
+A position is opened with its first ranges and then funded. Each range edge charges the payer one tick's worth of rent, refunded when the slot is removed or the position is closed.
 
-| Method | What it does |
+| Method | Description |
 | --- | --- |
-| Explicit liquidity | You choose the liquidity for each selected slot. Use it when you already computed the amounts. |
+| Explicit liquidity | The caller passes the liquidity for each selected slot, computed beforehand. |
 | By weight | Each selected slot gets `multiplier × weight` liquidity, with weights from 1 to 255. This is how shaped deposits work. |
-| Imbalanced | Deposits into one slot from your wallet balances, capped per token, and takes the largest liquidity both tokens can fund at the current price. Useful for depositing whatever you hold, including fees you just claimed. |
+| Imbalanced | Deposits into one slot from your wallet balances, capped per token, and takes the largest liquidity both tokens can fund at the current price. It suits deposits of whatever the wallet holds, including fees just claimed. |
 
 Every deposit sets a cap on each token, transfer fee included, and fails rather than take more.
 
@@ -80,7 +100,11 @@ Every deposit sets a cap on each token, transfer fee included, and fails rather 
 | `add_liquidity_by_weight` | The same, with `multiplier` and `liquidities` as weights | Each selected slot gets `multiplier × weight`. Weights are 1 to 255, so zero fails with `LiquidityIsZero`. A product above `2^127 - 1` fails with `LiquidityIsTooHigh`, and one that does not fit in 128 bits fails with `MathOverflow`. |
 | `add_liquidity_imbalance` | `max_amount_x`, `max_amount_y` (either can be unset), `slippage`, `expected_layout_version`, `index` | One slot. At least one cap is required, and a cap of zero fails with `AmountIsZero`. |
 
-The program works out the amounts from the liquidity at the price when the transaction runs, rounds them up, adds any Token 2022 transfer fee and compares the result with the cap. If either token needs more than its cap, the deposit fails with `ExceededSlippage`. A cap that is unset or zero for a token the range needs fails the same way, except that `add_liquidity_imbalance` rejects a zero cap with `AmountIsZero`. Tokens are pulled from the signer's token accounts, so a delegate pays from accounts it can spend from. The pool must accept deposits from the position's owner, otherwise the deposit fails with `InvalidActivationAccess`.
+The program works out the amounts from the liquidity at the price when the transaction runs, rounds them up, adds any Token 2022 transfer fee and compares the result with the cap. If either token needs more than its cap, the deposit fails with `ExceededSlippage`. A cap that is unset or zero for a token the range needs fails the same way, except that `add_liquidity_imbalance` rejects a zero cap with `AmountIsZero`.
+
+Tokens are pulled from the signer's token accounts, so a delegate pays from accounts it can spend from. The pool must accept deposits from the position's owner, otherwise the deposit fails with `InvalidActivationAccess`.
+
+### Imbalanced Deposits
 
 An imbalanced deposit finds the liquidity each token can fund at the current price, from the smaller of its cap and the wallet balance after any transfer fee, and deposits the smaller of the two. Its `slippage` argument has two parts, and each can be left unset. `sqrt_price_slippage` gives a minimum and maximum square-root price, and the deposit fails with `ExceededSlippage` if the price is outside it. `min_liquidity` fails with `ExceededSlippage` if less liquidity would be minted.
 
@@ -94,7 +118,6 @@ With tick spacing 10, the price on tick 5 and the range `[0, 10)`:
 
 In the second row 3,999,499 Y stays in the wallet. For a range entirely above the price, such as `[20, 30)`, give only a cap for X: 1,000,000 X funds liquidity 2,002,601,540 and needs no Y.
 
-
 ## Liquidity Shapes
 
 A shape splits the price range into columns one tick spacing wide and gives each column a weight. The SDK turns the weights into ranges, and a by-weight deposit funds them in one transaction.
@@ -104,6 +127,7 @@ A shape splits the price range into columns one tick spacing wide and gives each
 | Spot | Equal in every column |
 | Curve | Heaviest at the column holding the price, falling off away from it |
 | Bid-Ask | Lightest at the price, rising toward the edges |
+| Wave | Flat around the price, stepping up toward the edges |
 | Custom | Any weight per column, including zero for a gap |
 
 The weights the SDK builds for nine columns around the current price:
@@ -126,6 +150,8 @@ The layout decides how columns become ranges, and both give every column the sam
 - **Vertical** merges neighbouring columns of equal weight into side-by-side ranges. The Curve above needs 9 ranges.
 - **Horizontal** stacks overlapping ranges, one per weight level. The same Curve needs 5 ranges, which leaves more of the 45 slots free.
 
+The chart leaves out Wave. Over the same nine columns its weights are 8, 6, 4, 4, 4, 4, 4, 6 and 8.
+
 When a shape needs more ranges than you allow, the SDK coarsens the weights until it fits.
 
 For nine columns of spacing 10 from tick `-40` to `50`, with the price on tick 5, the SDK builds these ranges:
@@ -135,6 +161,7 @@ For nine columns of spacing 10 from tick `-40` to `50`, with the price on tick 5
 | Spot | 1 range, `[-40, 50)` | 1 range, `[-40, 50)` |
 | Curve, weights 1 2 3 4 5 4 3 2 1 | 9 ranges | 5 ranges, `[-40, 50)`, `[-30, 40)`, `[-20, 30)`, `[-10, 20)`, `[0, 10)` |
 | Bid-Ask, weights 5 4 3 2 1 2 3 4 5 | 9 ranges | 9 ranges |
+| Wave, weights 8 6 4 4 4 4 4 6 8 | 5 ranges | 5 ranges |
 
 For the Curve, with a multiplier of `1,000,000,000`, the liquidity of each range is the multiplier times its weight:
 
@@ -161,16 +188,17 @@ To fund the horizontal Curve from a budget of 1,000,000,000 X and 1,000,000,000 
 
 A Curve over 101 columns needs 101 vertical ranges, or 51 horizontal ones, and the SDK rejects both because a position holds 45. With `maxRanges` of 45 it scales the weights down until the ranges fit. The 101-column vertical Curve then needs 45 ranges and a top weight of 23.
 
-
 ## Fees and Rewards
 
 Fees and rewards are credited to a slot when it is refreshed or when its liquidity changes. The claim instructions pay out what is already credited across every slot. The SDK's claim builders refresh the slots you select first, so select every slot whose latest earnings you want included. A refresh on its own is also available, and any delegate the owner approved can run it.
 
 The SDK can also compound: one transaction claims fees and deposits them back into a chosen slot as an imbalanced deposit.
 
-### How Fees Accrue
+### Fee Accrual
 
-Each swap step adds the fee that LPs keep to a running total per unit of liquidity. It adds `⌊lp_fee × 2^64 / active_liquidity⌋`, where `active_liquidity` is the liquidity in range during that step. Each tick keeps the total from the far side of its price, so the pool can work out the growth inside any range. A slot's pending fee grows by `⌊slot_liquidity × growth_inside_change / 2^64⌋`, where `slot_liquidity` is the unlocked, permanently locked and vesting parts together. Both divisions round down, so the pool never owes more than it collected.
+Each swap step adds the fee that LPs keep to a running total per unit of liquidity. It adds `⌊lp_fee × 2^64 / active_liquidity⌋`, where `active_liquidity` is the liquidity in range during that step. Each tick keeps the total from the far side of its price, so the pool can work out the growth inside any range.
+
+A slot's pending fee grows by `⌊slot_liquidity × growth_inside_change / 2^64⌋`, where `slot_liquidity` is the unlocked, permanently locked and vesting parts together. Both divisions round down, so the pool never owes more than it collected.
 
 Example with a slot `S0` of `[-100, 100)` holding `1,000,000,000,000` liquidity, and a slot `S1` of `[100, 200)` holding `3,000,000,000,000`:
 
@@ -182,7 +210,7 @@ Example with a slot `S0` of `[-100, 100)` holding `1,000,000,000,000` liquidity,
 
 A refresh of `S0` after swaps 1 and 2 credits `⌊1,000,000,000,000 × (92,233,720,368,547 + 46,116,860,184,273) / 2^64⌋ = 7,499,999`, one atom below the 7,500,000 collected. A refresh of `S1` credits `5,999,999`. `S0` earns nothing from swap 3 because the price is outside its range. A slot whose total liquidity is `2,000,000,000,000` earns `999,999` from a step that adds `9,223,372,036,854` of growth, whatever mix of unlocked, locked and vesting liquidity it holds.
 
-### Refresh Semantics
+### Refreshing and Claiming
 
 `refresh_fees_and_rewards` takes a bitmap of slots and the tick arrays holding their edges. For each selected slot with liquidity it credits fees and rewards earned since the last checkpoint and releases any vested liquidity that is due. It skips slots with no liquidity, and fails with `InvalidParameters` if the bitmap is empty or selects a slot past the end. The owner or any wallet approved on the NFT can run it, with no permission bit needed.
 
@@ -190,10 +218,9 @@ Claims do not refresh, so they only pay what is already credited. A slot is also
 
 `claim_fee` adds up the pending fees of every slot, zeroes them, and sends them to your token accounts. Its `min_amount_x` and `min_amount_y` are measured after any transfer fee, and fail with `ExceededSlippage`. A token with nothing pending is not transferred, so its token account does not need to exist.
 
-
 ## Withdrawing and Closing
 
-You withdraw unlocked liquidity either as an explicit liquidity per slot or as a share (in basis points) of each selected slot. A share withdrawal first releases any vested liquidity.
+Unlocked liquidity is withdrawn either as an explicit liquidity per slot or as a share (in basis points) of each selected slot. A share withdrawal first releases any vested liquidity.
 
 To shrink a position, remove empty slots; at least one slot must stay. A slot is empty when it has no liquidity, no unclaimed fees and no unclaimed rewards. To finish, withdraw everything, claim, and close the position: the program burns the NFT and returns the rent. Only the owner can close a position.
 
@@ -206,7 +233,9 @@ Permanently locked liquidity counts as liquidity, so a slot that holds any can n
 | `remove_liquidity` | `min_amount_x`, `min_amount_y`, `expected_layout_version`, `bitmap`, `liquidities` | One liquidity per selected slot, above zero. A slot, tick or pool that holds less than you ask for fails with `MathOverflow`. |
 | `remove_liquidity_by_bps` | `min_amount_x`, `min_amount_y`, `expected_layout_version`, `bps`, optional `bitmap` | `bps` is 1 to 10,000, or it fails with `InvalidParameters`. Without a bitmap it covers every slot with liquidity. |
 
-Both round the token amounts down and measure the minimums after any transfer fee, failing with `ExceededSlippage`. The program works out the share per slot as `⌊unlocked × bps / 10,000⌋` after releasing any vested liquidity. A slot whose share is zero is skipped, and if every slot rounds to zero the call fails with `InvalidParameters`. For example, 2,500 bps of `1,000,003` unlocked liquidity is `250,000`. Any liquidity change releases vested liquidity first, so a withdrawal can use liquidity that vested since the last refresh.
+Both round the token amounts down and measure the minimums after any transfer fee, failing with `ExceededSlippage`.
+
+The program works out the share per slot as `⌊unlocked × bps / 10,000⌋` after releasing any vested liquidity. For example, 2,500 bps of `1,000,003` unlocked liquidity is `250,000`. A slot whose share is zero is skipped, and if every slot rounds to zero the call fails with `InvalidParameters`. Any liquidity change releases vested liquidity first, so a withdrawal can use liquidity that vested since the last refresh.
 
 A withdrawal needs the pool's withdrawals to be open for the owner, or it fails with `InvalidActivationAccess`. A pool pause never blocks it, but the [circuit breaker](/core-products/dlmm-pro/pool-creation-and-activation#circuit-breaker) can. Tokens go to your token accounts. A delegate's tokens must go to the owner's associated token accounts, or the call fails with `IncorrectATA`. A token with nothing to send does not need a token account.
 
@@ -218,8 +247,9 @@ A withdrawal needs the pool's withdrawals to be open for the owner, or it fails 
 4. Optionally call `remove_position` on empty slots to shrink the position, keeping at least one slot.
 5. Call `close_position` as the owner. It fails with `PositionIsNotEmpty` unless every slot is empty.
 
-Closing burns the NFT, closes the NFT token account and mint, closes the position array and refunds every edge's tick rent. The rent goes to the account you name as the rent receiver. `remove_position` refunds the slot's rent (128 bytes, or 192 on `LiquidityMining` pools) and its edges, and a delegate must name the owner as the receiver, or it fails with `InvalidPermission`.
+Closing burns the NFT, closes the NFT token account and mint, closes the position array and refunds every edge's tick rent. The rent goes to the account you name as the rent receiver.
 
+`remove_position` refunds the slot's rent (128 bytes, or 192 on `LiquidityMining` pools) and its edges, and a delegate must name the owner as the receiver, or it fails with `InvalidPermission`.
 
 ## Locks
 
@@ -230,7 +260,9 @@ Closing burns the NFT, closes the NFT token account and mint, closes the positio
 
 Both locks apply their share to every slot of the position. To lock only some ranges, keep them in a separate position.
 
-Vesting schedules start at a cliff point in the future (or now) and follow the pool's activation type, so periods are in slots or seconds. From the lock to the last release, a schedule can span at most 10 years, counted as 1,576,800,000 slots on slot pools. A position can have one vesting schedule in its lifetime: a second lock fails with `PositionAlreadyHadVesting`, even after the first has fully released. Only the owner can lock.
+Vesting schedules start at a cliff point in the future (or now) and follow the pool's activation type, so periods are in slots or seconds. From the lock to the last release, a schedule can span at most 10 years, counted as 1,576,800,000 slots on slot pools.
+
+A position can have one vesting schedule in its lifetime: a second lock fails with `PositionAlreadyHadVesting`, even after the first has fully released. Only the owner can lock.
 
 ### Permanent Lock Details
 
@@ -295,8 +327,7 @@ Permissions are bits in a number up to 31: `AddLiquidity` is 1, `RemoveLiquidity
 
 A wallet that is neither the owner nor the approved delegate fails with `InvalidAuthority`, and a delegate without the bit fails with `InvalidPermission`. The delegate approval must have an amount of zero, or the call fails with `DelegatedAmountNonZero`. An NFT account has one delegate at a time.
 
-
-## Related
+## Next Steps
 
 <CardGroup cols={2}>
   <Card title="Ticks and Liquidity" href="/core-products/dlmm-pro/ticks-and-liquidity" icon="ruler-horizontal">

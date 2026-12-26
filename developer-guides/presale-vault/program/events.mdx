@@ -1,62 +1,265 @@
 ---
 title: "Presale Vault Program Events"
 sidebarTitle: "Events"
-description: "Explore Presale Vault event payloads for initialization, escrows, deposits, withdrawals, claims, refunds, operators, metadata, and creator actions."
-llmsDescription: "Explains the Presale Vault event surface emitted by the public Meteora presale program. Covers fixed-price extra-args events, presale creation, escrow creation and close events, Merkle root config events, deposit, withdraw, claim, remaining quote refund, unsold base token action, creator withdraw, escrow refresh, operator creation, permissioned server metadata create and close, creator fee collection, event fields, and indexing notes."
+description: "Decode Presale Vault events from a transaction and read what each field means."
+llmsDescription: "Event reference for the Meteora Presale Vault presale program release 0.1.1. Lists every event with the instruction that emits it, explains Anchor event CPI delivery, gives a working TypeScript decoder for inner instructions, and documents each field with units, direction, whether fees are included and zero meaning, plus notes for indexers."
 ---
 
-The `presale` program emits Anchor events through event CPI. Use this page when building indexers, analytics pipelines, charting systems, or low-level clients that need to map transactions back to Presale Vault activity.
+The `presale` program emits its events through Anchor event CPI: each event is an inner instruction of the program to itself. It is not written to the logs, so read the transaction's inner instructions.
 
-## Initialization Events
+## Decode Events
 
-| Event | Fields | Emitted by |
+The instruction data is the 8-byte tag `e445a52e51cb9a1d`, the event discriminator and the fields. Pass everything after the tag to the SDK's Anchor coder:
+
+```typescript
+import { utils } from "@coral-xyz/anchor";
+import { Connection, PublicKey } from "@solana/web3.js";
+import { createPresaleProgram, PRESALE_PROGRAM_ID } from "@meteora-ag/presale";
+
+const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const program = createPresaleProgram(connection, PRESALE_PROGRAM_ID);
+const EVENT_CPI_TAG = Buffer.from("e445a52e51cb9a1d", "hex");
+
+const transaction = await connection.getTransaction(process.env.SIGNATURE!, {
+  maxSupportedTransactionVersion: 0,
+});
+
+if (transaction?.meta && !transaction.meta.err) {
+  const keys = transaction.transaction.message.getAccountKeys({
+    accountKeysFromLookups: transaction.meta.loadedAddresses,
+  });
+
+  for (const inner of transaction.meta.innerInstructions ?? []) {
+    for (const instruction of inner.instructions) {
+      if (!keys.get(instruction.programIdIndex)?.equals(PRESALE_PROGRAM_ID)) continue;
+
+      const data = Buffer.from(utils.bytes.bs58.decode(instruction.data));
+      if (!data.subarray(0, 8).equals(EVENT_CPI_TAG)) continue;
+
+      const event = program.coder.events.decode(data.subarray(8).toString("base64"));
+      console.log(event?.name, event?.data); // "evtDeposit", { presale, escrow, depositAmount, ... }
+    }
+  }
+}
+```
+
+The decoder returns names and fields in camel case. `@coral-xyz/anchor` is a dependency of the SDK; add it to your project if your package manager does not expose it.
+
+## Event Index
+
+| Event | Emitted by |
+| --- | --- |
+| [`EvtFixedPricePresaleArgsCreate`](#evtfixedpricepresaleargscreate) | `initialize_fixed_price_presale_args` |
+| [`EvtPresaleVaultCreate`](#evtpresalevaultcreate) | `initialize_presale` |
+| [`EvtEscrowCreate`](#evtescrowcreate) | The three escrow creation instructions |
+| [`EvtDeposit`](#evtdeposit) | `deposit` |
+| [`EvtWithdraw`](#evtwithdraw) | `withdraw` |
+| [`EvtClaim`](#evtclaim) | `claim` |
+| [`EvtWithdrawRemainingQuote`](#evtwithdrawremainingquote) | `withdraw_remaining_quote` |
+| [`EvtEscrowRefresh`](#evtescrowrefresh) | `refresh_escrow` |
+| [`EvtEscrowClose`](#evtescrowclose) | `close_escrow` |
+| [`EvtCreatorWithdraw`](#evtcreatorwithdraw) | `creator_withdraw` |
+| [`EvtCreatorCollectFee`](#evtcreatorcollectfee) | `creator_collect_fee` |
+| [`EvtPerformUnsoldBaseTokenAction`](#evtperformunsoldbasetokenaction) | `perform_unsold_base_token_action` |
+| [`EvtMerkleRootConfigCreate`](#evtmerklerootconfigcreate) | `create_merkle_root_config` |
+| [`EvtCloseMerkleRootConfig`](#evtclosemerklerootconfig) | `close_merkle_root_config` |
+| [`EvtOperatorCreate`](#evtoperatorcreate) | `create_operator` |
+| [`EvtPermissionedServerMetadataCreate`](#evtpermissionedservermetadatacreate) | `create_permissioned_server_metadata` |
+| [`EvtPermissionedServerMetadataClose`](#evtpermissionedservermetadataclose) | `close_permissioned_server_metadata` |
+| [`EvtFixedPricePresaleArgsClose`](#evtfixedpricepresaleargsclose) | Declared in the IDL, not emitted |
+
+`revoke_operator` and `close_fixed_price_presale_args` emit no event. Watch their instructions instead.
+
+## Sale Events
+
+### EvtFixedPricePresaleArgsCreate
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtFixedPricePresaleArgsCreate` | `presale`, `q_price` | `initialize_fixed_price_presale_args` |
-| `EvtFixedPricePresaleArgsClose` | `presale`, `owner`, `fixed_price_presale_args` | `close_fixed_price_presale_args` |
-| `EvtPresaleVaultCreate` | `base_mint`, `quote_mint`, `presale_registries`, `lock_duration`, `vest_duration`, `whitelist_mode`, `presale_mode`, `presale_start_time`, `presale_end_time`, `presale_maximum_cap`, `presale_minimum_cap` | `initialize_presale` |
+| `presale` | `Pubkey` | Sale the price belongs to. The sale may not exist yet. |
+| `q_price` | `u128` | Quote smallest units per base smallest unit, times `2^64`. |
 
-## Escrow And Buyer Events
+### EvtPresaleVaultCreate
 
-| Event | Fields | Emitted by |
+This event has no sale address. Take it from the `presale` account of the `initialize_presale` instruction.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtEscrowCreate` | `presale`, `owner`, `whitelist_mode`, `total_escrow_count` | `create_permissionless_escrow`, `create_permissioned_escrow_with_creator`, `create_permissioned_escrow_with_merkle_proof` |
-| `EvtDeposit` | `presale`, `escrow`, `deposit_amount`, `escrow_total_deposit_amount`, `presale_total_deposit_amount`, `owner`, `deposit_fee` | `deposit` |
-| `EvtWithdraw` | `presale`, `escrow`, `withdraw_amount`, `escrow_total_deposit_amount`, `presale_total_deposit_amount`, `owner` | `withdraw` |
-| `EvtClaim` | `presale`, `escrow`, `claim_amount`, `escrow_total_claim_amount`, `presale_total_claim_amount`, `owner` | `claim` |
-| `EvtWithdrawRemainingQuote` | `presale`, `escrow`, `owner`, `amount_refunded`, `presale_total_refunded_quote_token` | `withdraw_remaining_quote` |
-| `EvtEscrowRefresh` | `presale`, `escrow`, `owner`, `current_timestamp`, `pending_claim_token` | `refresh_escrow` |
-| `EvtEscrowClose` | `presale`, `escrow`, `owner`, `rent_receiver` | `close_escrow` |
+| `base_mint` | `Pubkey` | Token being sold. |
+| `quote_mint` | `Pubkey` | Token buyers deposit. |
+| `presale_registries` | `Vec<PresaleRegistryArgs>` | Registries as submitted, in index order. |
+| `presale_registries.buyer_minimum_deposit_cap` | `u64` | Smallest deposit balance, quote units. |
+| `presale_registries.buyer_maximum_deposit_cap` | `u64` | Largest deposit balance, quote units. |
+| `presale_registries.presale_supply` | `u64` | Base units for the registry. |
+| `presale_registries.deposit_fee_bps` | `u16` | Deposit fee in basis points. |
+| `presale_registries.padding` | `[u8; 32]` | Reserved. |
+| `lock_duration` | `u64` | Seconds. `0` for no lock. |
+| `vest_duration` | `u64` | Seconds. `0` for no vesting. |
+| `whitelist_mode` | `u8` | `0` permissionless, `1` Merkle proof, `2` authority. |
+| `presale_mode` | `u8` | `0` Fixed Price, `1` Pro Rata, `2` FCFS. |
+| `presale_start_time` | `u64` | Requested start, Unix seconds. A value in the past differs from the stored start, so read the account. |
+| `presale_end_time` | `u64` | End, Unix seconds. |
+| `presale_maximum_cap` | `u64` | Quote units. |
+| `presale_minimum_cap` | `u64` | Quote units. |
 
-## Permissioning Events
+## Escrow and Buyer Events
 
-| Event | Fields | Emitted by |
+### EvtEscrowCreate
+
+The event has no escrow address or registry index. Take them from the instruction.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtMerkleRootConfigCreate` | `owner`, `config`, `presale`, `version`, `root` | `create_merkle_root_config` |
-| `EvtCloseMerkleRootConfig` | `presale`, `merkle_root_config`, `owner` | `close_merkle_root_config` |
-| `EvtOperatorCreate` | `creator`, `operator`, `operator_owner` | `create_operator` |
-| `EvtPermissionedServerMetadataCreate` | `presale`, `permissioned_server_metadata`, `server_url` | `create_permissioned_server_metadata` |
-| `EvtPermissionedServerMetadataClose` | `presale`, `permissioned_server_metadata` | `close_permissioned_server_metadata` |
+| `presale` | `Pubkey` | The sale. |
+| `owner` | `Pubkey` | Buyer who owns the escrow. |
+| `whitelist_mode` | `u8` | Access mode of the sale. |
+| `total_escrow_count` | `u64` | Open escrows in the sale, this one included. |
 
-`revoke_operator` closes the operator account but does not emit a custom event in the current source.
+### EvtDeposit
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `escrow` | `Pubkey` | Credited escrow. |
+| `deposit_amount` | `u64` | Accepted quote units, without deposit or transfer fee. Can be below the requested maximum. |
+| `escrow_total_deposit_amount` | `u64` | Escrow balance after the deposit, without fees. |
+| `presale_total_deposit_amount` | `u64` | Sale total after the deposit, without fees. |
+| `owner` | `Pubkey` | The payer who signed, which can differ from the escrow owner. |
+| `deposit_fee` | `u64` | Deposit fee paid on top. `0` without a fee. |
+
+### EvtWithdraw
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `escrow` | `Pubkey` | Debited escrow. |
+| `withdraw_amount` | `u64` | Quote units received, after any transfer fee. |
+| `escrow_total_deposit_amount` | `u64` | Escrow balance left, without fees. |
+| `presale_total_deposit_amount` | `u64` | Sale total left, without fees. |
+| `owner` | `Pubkey` | Escrow owner. |
+
+### EvtClaim
+
+Emitted even when nothing has unlocked, with a `claim_amount` of `0`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `escrow` | `Pubkey` | The escrow. |
+| `claim_amount` | `u64` | Base units received, after any transfer fee. |
+| `escrow_total_claim_amount` | `u64` | Total claimed by the escrow, before transfer fees. |
+| `presale_total_claim_amount` | `u64` | Total claimed in the sale, before transfer fees. |
+| `owner` | `Pubkey` | Escrow owner. |
+
+### EvtWithdrawRemainingQuote
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `escrow` | `Pubkey` | The escrow. |
+| `owner` | `Pubkey` | Escrow owner. |
+| `amount_refunded` | `u64` | Quote units received, deposit fee refund included, after any transfer fee. Can be `0`. |
+| `presale_total_refunded_quote_token` | `u64` | Total refunded in the sale, before transfer fees. |
+
+### EvtEscrowRefresh
+
+Emitted on every `refresh_escrow`, also when nothing changed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `escrow` | `Pubkey` | The escrow. |
+| `owner` | `Pubkey` | Escrow owner. |
+| `current_timestamp` | `u64` | Time of the call, Unix seconds. |
+| `pending_claim_token` | `u64` | Unlocked base units not yet transferred. |
+
+### EvtEscrowClose
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `escrow` | `Pubkey` | Closed escrow. |
+| `owner` | `Pubkey` | Escrow owner. |
+| `rent_receiver` | `Pubkey` | Wallet that received the rent. |
 
 ## Creator Events
 
-| Event | Fields | Emitted by |
+### EvtCreatorWithdraw
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `EvtCreatorWithdraw` | `presale`, `amount`, `creator`, `presale_progress` | `creator_withdraw` |
-| `EvtCreatorCollectFee` | `presale`, `owner`, `total_collected_fee` | `creator_collect_fee` |
-| `EvtPerformUnsoldBaseTokenAction` | `presale`, `total_token_unsold`, `unsold_base_token_action` | `perform_unsold_base_token_action` |
+| `presale` | `Pubkey` | The sale. |
+| `amount` | `u64` | Units received after any transfer fee: quote if completed, base if failed. |
+| `creator` | `Pubkey` | Sale owner. |
+| `presale_progress` | `u8` | `2` completed, `3` failed. |
 
-## Field Notes
+### EvtCreatorCollectFee
 
-| Field | Meaning |
-| --- | --- |
-| `presale_mode` | Raw `PresaleMode` value: `0` fixed price, `1` prorata, `2` FCFS. |
-| `whitelist_mode` | Raw `WhitelistMode` value: `0` permissionless, `1` Merkle proof, `2` authority. |
-| `presale_progress` | Raw `PresaleProgress` value at creator withdrawal: `2` completed or `3` failed. |
-| `unsold_base_token_action` | Raw `UnsoldTokenAction` value: `0` refund, `1` burn. |
-| `deposit_amount` | Fee-excluded quote amount that was accepted after mode-specific capping or fixed-price rounding. |
-| `deposit_fee` | Deposit fee charged on top of the accepted deposit amount. |
-| `claim_amount` | Base amount after Token 2022 transfer-fee exclusion. |
-| `amount_refunded` | Quote amount after Token 2022 transfer-fee exclusion. |
-| `q_price` | Fixed-price Q64 value used by the program. |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `owner` | `Pubkey` | Sale owner. |
+| `total_collected_fee` | `u64` | Quote units received, after any transfer fee. |
+
+### EvtPerformUnsoldBaseTokenAction
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `total_token_unsold` | `u64` | Base units refunded or burned, before any transfer fee. |
+| `unsold_base_token_action` | `u8` | `0` refunded, `1` burned. |
+
+## Allowlist Events
+
+### EvtMerkleRootConfigCreate
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `owner` | `Pubkey` | Sale owner. |
+| `config` | `Pubkey` | New root config account. |
+| `presale` | `Pubkey` | The sale. |
+| `version` | `u64` | Version of the root. |
+| `root` | `[u8; 32]` | Merkle root. |
+
+### EvtCloseMerkleRootConfig
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `merkle_root_config` | `Pubkey` | Closed account. |
+| `owner` | `Pubkey` | Sale owner. |
+
+### EvtOperatorCreate
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `creator` | `Pubkey` | Creator the operator works for. |
+| `operator` | `Pubkey` | New operator account. |
+| `operator_owner` | `Pubkey` | The operator key. |
+
+### EvtPermissionedServerMetadataCreate
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `permissioned_server_metadata` | `Pubkey` | New metadata account. |
+| `server_url` | `String` | Base URL. |
+
+### EvtPermissionedServerMetadataClose
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | The sale. |
+| `permissioned_server_metadata` | `Pubkey` | Closed account. |
+
+## Unused Event
+
+### EvtFixedPricePresaleArgsClose
+
+The IDL declares this event, but no instruction emits it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `presale` | `Pubkey` | Not emitted. |
+| `owner` | `Pubkey` | Not emitted. |
+| `fixed_price_presale_args` | `Pubkey` | Not emitted. |

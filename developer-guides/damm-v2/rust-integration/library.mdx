@@ -1,11 +1,11 @@
 ---
-title: "DAMM v2 Rust Integration Library"
+title: "Quote DAMM v2 Swaps in Rust"
 sidebarTitle: "Library"
-description: "Learn how to use the DAMM v2 Rust SDK for quote math, initial price calculations, program IDs, and integration tests."
-llmsDescription: "Explains the DAMM v2 Rust integration library in the public damm-v2 rust-sdk crate. Covers installation, provided quote modules, quote inputs, cp-amm program ID, relationship to pool account state, initial price helper functions, quote_exact_in, quote_exact_out, quote_partial_fill_in, calculate_initial_sqrt_price, public fixtures and tests, and when to use the Rust SDK instead of Anchor CPI or the TypeScript SDK."
+description: "Quote DAMM v2 swaps and compute a new pool's starting price in Rust, from the same math the program runs."
+llmsDescription: "Explains the DAMM v2 Rust integration library in the public damm-v2 rust-sdk crate. Covers installation, provided quote modules, quote inputs, cp-amm program ID, relationship to pool account state, initial price helper functions, quote_exact_in, quote_exact_out, quote_partial_fill_in, calculate_initial_sqrt_price, public fixtures and tests and when to use the Rust SDK instead of Anchor CPI or the TypeScript SDK."
 ---
 
-Use the `rust-sdk` crate when you need Rust tooling around DAMM v2 quotes and initial pool math.
+The `rust-sdk` crate lets your Rust code quote a DAMM v2 swap and work out a new pool's starting price. It reads the `cp-amm` account structs and runs the program's own math. It does not build or send transactions.
 
 ## Install
 
@@ -17,18 +17,33 @@ rust-sdk = { path = "../damm-v2/rust-sdk" }
 cp-amm = { path = "../damm-v2/programs/cp-amm", features = ["no-entrypoint", "no-custom-entrypoint"] }
 ```
 
-If you vendor or pin it from Git, keep the `rust-sdk` and `cp-amm` revisions aligned so account structs, fee logic, and quote math match. The Rust library reads `cp-amm` account structs and math directly.
+If you vendor or pin it from Git, keep the `rust-sdk` and `cp-amm` revisions aligned so account structs, fee logic and quote math match.
+## Quote a Swap
+
+Deserialize the pool account, then pass it with the current time and slot:
+
+```rust
+use cp_amm::state::Pool;
+use rust_sdk::quote_exact_in::get_quote;
+
+fn quote_a_to_b(pool: &Pool, timestamp: u64, slot: u64) -> anyhow::Result<u64> {
+    // 1_000_000 smallest units of token A, no referral
+    let result = get_quote(pool, timestamp, slot, 1_000_000, true, false)?;
+    Ok(result.output_amount)
+}
+```
+
+The quote fails if the pool is disabled or not yet active. It works on amounts the pool receives and sends: for a Token 2022 mint with a transfer fee, subtract the fee from your input first and from the output afterward.
 
 ## What It Provides
 
 | Module | Purpose |
 | --- | --- |
-| `quote_exact_in::get_quote` | Quote exact-    input swaps from a `Pool` state |
+| `quote_exact_in::get_quote` | Quote exact-input swaps from a `Pool` state |
 | `quote_exact_out::get_quote` | Quote exact-output swaps |
 | `quote_partial_fill_in::get_quote` | Quote partial-fill exact-input swaps |
 | `calculate_initial_sqrt_price::calculate_concentrated_initial_sqrt_price` | Calculate concentrated pool initial square-root price |
 | `calculate_initial_sqrt_price::calculate_compounding_initial_sqrt_price_and_liquidity` | Calculate compounding pool initial square-root price and liquidity |
-| `utils` | Activation and swap-enabled helpers |
 
 ## Program ID
 
@@ -47,15 +62,15 @@ Rust quote helpers expect a deserialized `cp_amm::state::Pool` and current chain
 
 | Input | Why it matters |
 | --- | --- |
-| `Pool` | Contains price, liquidity, reserves, fee state, activation settings, and collect fee mode |
-| Current timestamp | Used by timestamp-activated fees and dynamic fee updates |
-| Current slot | Used by slot-activated fees |
-| Swap amount and direction | Determines exact-in, partial-fill, or exact-out result |
+| `Pool` | Contains price, liquidity, reserves, fee state, activation settings and collect fee mode |
+| Current timestamp | The current point of a timestamp-activated pool: activation and fee schedule |
+| Current slot | The current point of a slot-activated pool |
+| Swap amount and direction | Determines exact-in, partial-fill or exact-out result |
 | Referral flag | Changes protocol/referral fee split |
 
 Use the on-chain account data for transaction-critical quotes. API data is useful for discovery and charts, but the pool account is the source of truth for execution.
 
-The quote modules return the same `SwapResult2` shape used by the program and TypeScript SDK, including `claiming_fee`, `compounding_fee`, `protocol_fee`, `referral_fee`, `included_fee_input_amount`, `excluded_fee_input_amount`, `output_amount`, `next_sqrt_price`, and `amount_left`.
+The quote modules return the same `SwapResult2` shape used by the program and TypeScript SDK, including `claiming_fee`, `compounding_fee`, `protocol_fee`, `referral_fee`, `included_fee_input_amount`, `excluded_fee_input_amount`, `output_amount`, `next_sqrt_price` and `amount_left`.
 
 ## Initial Price Helpers
 
@@ -66,9 +81,9 @@ Use the initial-price helpers when preparing pool creation inputs in Rust:
 | `calculate_concentrated_initial_sqrt_price(token_a_amount, token_b_amount, min_sqrt_price, max_sqrt_price)` | Computes a concentrated pool initial square-root price from initial token amounts and price bounds. |
 | `calculate_compounding_initial_sqrt_price_and_liquidity(token_a_amount, token_b_amount)` | Computes compounding pool initial square-root price and liquidity from full-range reserves. |
 
-For transaction construction, use the TypeScript SDK unless your Rust stack owns signing, simulation, and account planning.
+For transaction construction, use the TypeScript SDK unless your Rust stack owns signing, simulation and account planning.
 
-## Tests
+## Run the Tests
 
 The public repository includes Rust tests and fixtures for quote paths and initial price calculations:
 
@@ -78,12 +93,23 @@ cd damm-v2
 cargo test -p rust-sdk
 ```
 
-These tests are suitable for quote-engine regression coverage. CPI programs should also add Anchor/local-validator tests for account metas, signer constraints, remaining accounts, and Token 2022 behavior.
+These tests are suitable for quote-engine regression coverage. CPI programs should also add Anchor/local-validator tests for account metas, signer constraints, remaining accounts and Token 2022 behavior.
 
-## Rust SDK Or CPI
+## Rust Library or CPI
 
 | Need | Use |
 | --- | --- |
 | Off-chain Rust quote engine | Rust library |
 | On-chain program composing swaps or liquidity | [Rust CPI](/developer-guides/damm-v2/rust-integration/cpi) |
 | Full transaction construction from an app | [TypeScript SDK](/developer-guides/damm-v2/typescript-sdk/getting-started) |
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Rust CPI" icon="rust" iconType="solid" href="/developer-guides/damm-v2/rust-integration/cpi">
+    Call DAMM v2 from your own program.
+  </Card>
+  <Card title="Accounts" icon="database" iconType="solid" href="/developer-guides/damm-v2/program/accounts">
+    The pool fields a quote reads.
+  </Card>
+</CardGroup>

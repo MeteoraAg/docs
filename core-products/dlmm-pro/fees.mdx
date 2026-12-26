@@ -1,11 +1,28 @@
 ---
 title: "Fees"
 sidebarTitle: "Fees"
-description: "How a DLMM Pro pool sets its trading fee from a base fee mode and an optional dynamic fee, which token it collects the fee in, and who receives each part."
+description: "Set how your pool charges traders, from a flat rate to a launch schedule, and see who earns from each swap."
 llmsDescription: "Explains DLMM Pro trading fees: total fee as base fee plus dynamic fee capped at 99% (MAX_FEE_NUMERATOR), FEE_DENOMINATOR of 1e9, base fee modes Fixed, TimeSchedulerLinear, TimeSchedulerExponential, MarketCapSchedulerLinear and MarketCapSchedulerExponential with cliff fee, reduction factor, periods, sqrt price step and scheduler expiration, the dynamic fee driven by price movement from a reference with filter period, decay period, reduction factor and variable fee control, getDynamicFeeParams defaults, collect fee modes OutputToken and OnlyY, the fee split between LP liquidity and limit orders, protocol shares of 10% (20% on launch pools) and 50% on limit-order fees, the 20% referral host fee, partner fees on dynamic-config pools, and fee claiming."
 ---
 
-Every DLMM Pro swap pays one trading fee. The fee rate is the pool's base fee plus its dynamic fee, if enabled, and never exceeds 99%.
+Every swap pays one trading fee, made of a base fee and an optional dynamic fee. It is divided between the LPs and limit order makers that filled the swap, the protocol and, where they apply, a referral host and a pool partner.
+
+## Where a 1,000 USDC Swap Pays Its Fee
+
+A swapper buys a token with 1,000 USDC on a pool with a 0.30% fee that collects in USDC. The pool has no partner, the swap passes a referral account and LP liquidity fills all of it:
+
+| Recipient | Amount |
+| --- | --- |
+| LPs in range | 2.70 USDC (2.40 on a launch pool) |
+| Referral host | 0.06 USDC, taken from the protocol's part |
+| Protocol | 0.24 USDC (0.48 on a launch pool, with a 0.12 USDC referral) |
+| **Total fee** | 3.00 USDC |
+
+The other 997 USDC trades against the pool.
+
+## Fee Rate
+
+The fee rate is the pool's base fee plus its dynamic fee, if enabled, and never exceeds 99%.
 
 ```text
 trading fee rate = min(base fee + dynamic fee, 99%)
@@ -25,7 +42,7 @@ The base fee follows one of five modes. Fee numerators are over `1,000,000,000`,
 | `MarketCapSchedulerLinear` | Starts at the cliff fee and drops by a fixed amount each time the square-root price rises another step above its initial value. |
 | `MarketCapSchedulerExponential` | Same as linear, but each step drops the fee by a percentage. |
 
-Schedulers exist for launches. A new pool can open with a high fee that taxes the first buyers and snipers, then falls to a normal fee as time passes or as the price climbs.
+Schedulers are designed for launches. A new pool can open with a high fee, which discourages sniping, and lower it to a long-term level as time passes or as the price climbs.
 
 - A **time scheduler** counts periods (in slots or seconds, per the pool's activation type) from the activation point. After the last period the fee stays at its settled value.
 - A **market cap scheduler** counts how many steps the square-root price has risen above its initial value, so the fee only falls if buyers push the price up. The step count is recomputed from the current price on every swap, so the fee rises again if the price falls back. It also has an expiration, in slots or seconds per the activation type: after that much time from activation, the fee settles regardless of price.
@@ -73,7 +90,6 @@ A market cap scheduler with the same fees, `priceMultiple` 4 and `schedulerExpir
 | Any price, after expiration | Settled | 1.0000% | 1.0009% |
 
 The expiration check is strict. At exactly activation time plus 86,400 the fee still follows the price, and one unit later it settles.
-
 
 ## Dynamic Fee
 
@@ -127,7 +143,6 @@ Walk-through with those parameters, a 0.25% base fee, the reference set at time 
 
 Every swap here moves the price by at least 10 ticks, so each counts as significant and restarts the timer. At time 1030 the 24 seconds fall between the filter and decay periods, so the reference moves to the current price and `5,990,000 × 5,000 / 10,000 = 2,995,000` carries over, and the fee is `⌈238 × 2,995,000² / 10^11⌉ = 21,349` on top of the base. At time 1200 the 170 seconds pass the decay period, so nothing carries over. The SDK's `quoteExactIn` reproduces the fee numerators of the swaps at times 1003, 1006, 1030 and 1200.
 
-
 ## Fee Token
 
 The collect fee mode decides which token the fee is taken in.
@@ -152,8 +167,7 @@ With a 0.30% fee, a pool holding `1,000,000,000,000` liquidity at price 1 and a 
 
 The fee in each row is split 90% to LPs and 10% to the protocol, for example 2,697,303 and 299,700 in the first row. In the `OnlyY` buy row, the fee comes off the input first, so only `997,000,000` Y trades. The fee is always rounded up, so the swapper pays the extra atom.
 
-
-## Where the Fee Goes
+## Fee Split
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
@@ -187,9 +201,10 @@ Notes on the split:
 
 - **Referral host.** Any token account that holds the fee token can be passed as the referral, including the swapper's own. For the limit-order part, the host's 20% is worked out as if the protocol took the LP rate, not 50%.
 - **Partner.** Only pools created from a dynamic config have a partner: the config's pool creator authority. The partner fee bps comes from the config, and an operator can change it on a pool later.
-- **Rounding.** Shares are rounded so the pool never pays out more than it collected.
 
 Passing a referral does not change what the swapper receives, only who gets paid: a quote with or without a referral returns the same output.
+
+### Rounding
 
 Every share of the fee is rounded so the pool never pays out more than it collected:
 
@@ -200,6 +215,8 @@ Every share of the fee is rounded so the pool never pays out more than it collec
 - Each position's fee, each maker's fee share and each reward is rounded down when it is credited.
 
 Two edge cases: when a step fills nothing on the side the fee is taken from, the protocol takes the whole step fee, and when a limit-order fill rounds down to zero output, the protocol takes that step's limit-order fee.
+
+### Fee Split Example
 
 The swap from [Worked Swap](/core-products/dlmm-pro/ticks-and-liquidity#worked-swap), a 0.30% fee, 5,200,000,000 Y in, an ask for 5,000,000 X filled in step 1, split for a normal pool and a launch pool. The swapper receives 5,157,598,797 X and the fees total 15,519,356 X in every row. A partner fee bps of 2,000 is 20%:
 
@@ -216,10 +233,19 @@ Rows with a partner fee apply to dynamic-config pools, the only pools that have 
 
 The protocol's gross share in the first normal row is `1,496,181 + 54,253` from the two LP parts and `7,500` from the order. With a referral, the host's 20% applies to `1,496,181 + 54,253 + 1,500`, where 1,500 is 10% of the 15,000 limit-order fee, not the 7,500 the protocol actually took. That gives `⌊1,551,934 × 0.2⌋ = 310,386`. The partner's share then applies to what is left after the host: `⌊1,247,548 × 0.2⌋ = 249,509`.
 
-Who collects each part: LPs with `claim_fee` on their position, makers when the order is canceled, the host in the swap itself, the pool partner with `claim_partner_fee` and Meteora with its protocol fee claim. `claim_partner_fee` takes `max_amount_x` and `max_amount_y`, caps on the accrued fee before any transfer fee, and `min_amount_x` and `min_amount_y`, minimums after it that fail with `ExceededSlippage`. It sends nothing and returns when both amounts are zero. An operator can change the partner fee bps on a pool that has a partner.
+### Fee Collection
 
+| Recipient | Collection |
+| --- | --- |
+| LPs | `claim_fee` on their position |
+| Makers | By canceling the order |
+| Referral host | Paid in the swap |
+| Pool partner | `claim_partner_fee` |
+| Meteora | Its protocol fee claim |
 
-## Related
+`claim_partner_fee` takes `max_amount_x` and `max_amount_y`, caps on the accrued fee before any transfer fee, and `min_amount_x` and `min_amount_y`, minimums after it that fail with `ExceededSlippage`. It sends nothing and returns when both amounts are zero. An operator can change the partner fee bps on a pool that has a partner.
+
+## Next Steps
 
 <CardGroup cols={2}>
   <Card title="Pool Creation and Activation" href="/core-products/dlmm-pro/pool-creation-and-activation" icon="rocket">

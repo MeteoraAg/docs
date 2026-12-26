@@ -1,18 +1,37 @@
 ---
-title: "DBC TS SDK Examples"
+title: "DBC TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Explore TypeScript examples for DBC config creation, pool creation, swap quotes, swaps, fee claims, migration, and state reads."
-llmsDescription: "DBC TypeScript SDK examples for @meteora-ag/dynamic-bonding-curve-sdk 2.0.0. Covers client construction, buildCurveWithCustomSqrtPrices, createConfig2, createPool, deriveDbcPoolAddress, getSwapQuoteTransferFees, swapQuote2 includedTransferFeeAmountIn and excludedTransferFeeAmountOut, swap2, fee claims, and DAMM v2 migration."
+description: "Copy working code to create a DBC config and pool, swap, claim fees and migrate to DAMM v2."
+llmsDescription: "DBC TypeScript SDK examples for @meteora-ag/dynamic-bonding-curve-sdk 3 with @solana/kit. Covers a setup block with a send helper, buildCurveWithCustomSqrtPrices, createConfig2, createPool, deriveDbcPoolAddress, getSwapQuoteTransferFees, swapQuote2 includedTransferFeeAmountIn and excludedTransferFeeAmountOut, swap2, fee claims, and DAMM v2 migration."
 ---
 
-These examples are based on the local `dynamic-bonding-curve-sdk` examples and tests. They focus on transaction construction patterns. For the full method catalog, see the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference).
+Launch a token from config to DAMM v2, one task at a time. The examples use `@meteora-ag/dynamic-bonding-curve-sdk` `3.0.0` or later with `@solana/kit`. They send real transactions, so run them on devnet first. For every method, see the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference).
 
 ## Setup
 
+Run this first. Every later block uses the names it declares. `payer` pays for and signs each transaction.
+
 ```typescript
-import BN from "bn.js";
-import { NATIVE_MINT } from "@solana/spl-token";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { readFileSync } from "node:fs";
+import {
+  address,
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  estimateResourceLimitsFactory,
+  generateKeyPairSigner,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
 import {
   ActivationType,
   BaseFeeMode,
@@ -23,23 +42,52 @@ import {
   DammV2DynamicFeeMode,
   deriveDbcPoolAddress,
   DynamicBondingCurveClient,
+  getCurrentPoint,
   getSwapQuoteTransferFees,
   MigratedCollectFeeMode,
   MigrationFeeOption,
   MigrationOption,
+  NATIVE_MINT,
   SwapMode,
   TokenDecimal,
   TokenType,
   TokenAuthorityOption,
 } from "@meteora-ag/dynamic-bonding-curve-sdk";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const client = new DynamicBondingCurveClient(connection, "confirmed");
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const client = new DynamicBondingCurveClient(rpc);
+const payer = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(readFileSync("keypair.json", "utf-8"))),
+);
+
+const sendAndConfirm = sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions });
+const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
+
+// Signs with every signer attached to the instructions, then confirms
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const { computeUnitLimit } = await estimateResourceLimits(message);
+  const transaction = await signTransactionMessageWithSigners(
+    setTransactionMessageComputeUnitLimit(
+      Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
+      message,
+    ),
+  );
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
 ```
 
-## Build A Curve Config
+## Build a Curve Config
 
-`buildCurveWithCustomSqrtPrices` gives explicit control over the curve checkpoints. Other supported helpers are listed in the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference#curve-builder-helpers).
+`buildCurveWithCustomSqrtPrices` gives explicit control over the curve checkpoints. Other supported helpers are listed in the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference/build-curve-functions).
 
 ```typescript
 const sqrtPrices = createSqrtPrices(
@@ -106,63 +154,73 @@ const curveConfig = buildCurveWithCustomSqrtPrices({
 });
 ```
 
-## Create A Config
+## Create a Config
+
+The partner does this once. Pool creators reuse the config, and it cannot be changed later.
 
 ```typescript
-const partner = Keypair.generate();
-const config = Keypair.generate();
+const partner = payer;
+const config = await generateKeyPairSigner();
 
-const createConfigTx = await client.partner.createConfig2({
-  config: config.publicKey,
-  feeClaimer: partner.publicKey,
-  leftoverReceiver: partner.publicKey,
-  payer: partner.publicKey,
-  quoteMint: NATIVE_MINT,
-  ...curveConfig,
-});
+const { instructions: createConfigInstructions } =
+  await client.partner.createConfig2({
+    config,
+    feeClaimer: partner.address,
+    leftoverReceiver: partner.address,
+    payer: partner,
+    quoteMint: NATIVE_MINT,
+    ...curveConfig,
+  });
 
-createConfigTx.feePayer = partner.publicKey;
+await send(createConfigInstructions, partner);
 ```
 
-The transaction must be signed by the payer and the new `config` signer.
+The `config` signer is attached to the instructions, so `send` signs with it.
 
-## Create A Pool
+## Create a Pool
+
+Creates the base mint and the pool. The creator pays the config's pool creation fee, if it has one.
 
 ```typescript
-const creator = Keypair.generate();
-const baseMint = Keypair.generate();
+const creator = payer;
+const baseMint = await generateKeyPairSigner();
 
-const createPoolTx = await client.creator.createPool({
-  baseMint: baseMint.publicKey,
-  config: config.publicKey,
-  name: "TEST",
-  symbol: "TEST",
-  uri: "https://example.com/token.json",
-  payer: creator.publicKey,
-  poolCreator: creator.publicKey,
-});
+const { instructions: createPoolInstructions } =
+  await client.creator.createPool({
+    baseMint,
+    config: config.address,
+    name: "TEST",
+    symbol: "TEST",
+    uri: "https://example.com/token.json",
+    payer: creator,
+    poolCreator: creator,
+  });
 
-createPoolTx.feePayer = creator.publicKey;
+await send(createPoolInstructions, creator);
 
-const pool = deriveDbcPoolAddress(
+const pool = await deriveDbcPoolAddress(
   NATIVE_MINT,
-  baseMint.publicKey,
-  config.publicKey
+  baseMint.address,
+  config.address,
 );
 ```
 
-## Quote And Swap
+## Quote and Swap
+
+Quote right before you send, since the price moves with every trade. The quote helpers need the current slot or timestamp and, for Token 2022 mints, the transfer fees.
 
 ```typescript
 const poolState = await client.state.getPool(pool);
+if (!poolState) {
+  throw new Error("Pool not found");
+}
 const configState = await client.state.getPoolConfig(poolState.poolState.config);
+if (!configState) {
+  throw new Error("Config not found");
+}
 
-const currentPoint =
-  configState.activationType === ActivationType.Slot
-    ? new BN(await connection.getSlot())
-    : new BN(Math.floor(Date.now() / 1000));
-
-const transferFees = await getSwapQuoteTransferFees(connection, configState, {
+const currentPoint = await getCurrentPoint(rpc, configState.activationType);
+const transferFees = await getSwapQuoteTransferFees(rpc, configState, {
   baseMint: poolState.poolState.baseMint,
 });
 
@@ -171,10 +229,8 @@ const quote = client.pool.swapQuote2({
   config: configState,
   swapBaseForQuote: false,
   swapMode: SwapMode.ExactIn,
-  amountIn: new BN(1_000_000_000),
+  amountIn: 1_000_000_000n,
   slippageBps: 100,
-  hasReferral: false,
-  eligibleForFirstSwapWithMinFee: false,
   currentPoint,
   ...transferFees,
 });
@@ -182,17 +238,20 @@ const quote = client.pool.swapQuote2({
 // quote.includedTransferFeeAmountIn is what the user pays.
 // quote.excludedTransferFeeAmountOut is what the user receives after a Token 2022 transfer fee.
 
-const swapTx = await client.pool.swap2({
-  owner: new PublicKey("USER_WALLET"),
-  payer: new PublicKey("FEE_PAYER"),
+const { instructions: swapInstructions } = await client.pool.swap2({
+  owner: payer,
   pool,
   swapBaseForQuote: false,
   swapMode: SwapMode.ExactIn,
-  amountIn: new BN(1_000_000_000),
+  amountIn: 1_000_000_000n,
   minimumAmountOut: quote.minimumAmountOut,
   referralTokenAccount: null,
 });
+
+await send(swapInstructions, payer);
 ```
+
+Pass `receiver` to send the output to a different wallet.
 
 ## Partial Fill Near Completion
 
@@ -204,25 +263,26 @@ const partialQuote = client.pool.swapQuote2({
   config: configState,
   swapBaseForQuote: false,
   swapMode: SwapMode.PartialFill,
-  amountIn: new BN(5_000_000_000),
+  amountIn: 5_000_000_000n,
   slippageBps: 100,
-  hasReferral: false,
-  eligibleForFirstSwapWithMinFee: false,
   currentPoint,
+  ...transferFees,
 });
 
-const partialFillTx = await client.pool.swap2({
-  owner: new PublicKey("USER_WALLET"),
+const { instructions: partialFillInstructions } = await client.pool.swap2({
+  owner: payer,
   pool,
   swapBaseForQuote: false,
   swapMode: SwapMode.PartialFill,
-  amountIn: new BN(5_000_000_000),
+  amountIn: 5_000_000_000n,
   minimumAmountOut: partialQuote.minimumAmountOut,
   referralTokenAccount: null,
 });
 ```
 
-## Read Progress And Fees
+## Read Progress and Fees
+
+Read these to show how close a pool is to migration and what can be claimed.
 
 ```typescript
 const quoteProgress = await client.state.getPoolQuoteTokenCurveProgress(pool);
@@ -233,49 +293,68 @@ const feeBreakdown = await client.state.getPoolFeeBreakdown(pool);
 console.log({
   quoteProgress,
   baseProgress,
-  currentPartnerQuoteFee: feeMetrics.current.partnerQuoteFee.toString(),
-  totalTradingQuoteFee: feeMetrics.total.totalTradingQuoteFee.toString(),
-  partnerUnclaimedQuoteFee: feeBreakdown.partner.unclaimedQuoteFee.toString(),
+  currentPartnerQuoteFee: feeMetrics.current.partnerQuoteFee,
+  totalTradingQuoteFee: feeMetrics.total.totalTradingQuoteFee,
+  partnerUnclaimedQuoteFee: feeBreakdown.partner.unclaimedQuoteFee,
 });
 ```
 
 ## Claim Fees
 
-```typescript
-const partnerClaimTx = await client.partner.claimPartnerTradingFeeToReceiver({
-  feeClaimer: partner.publicKey,
-  payer: partner.publicKey,
-  pool,
-  maxBaseAmount: new BN("18446744073709551615"),
-  maxQuoteAmount: new BN("18446744073709551615"),
-  receiver: partner.publicKey,
-});
-
-const creatorClaimTx = await client.creator.claimCreatorTradingFeeToReceiver({
-  creator: creator.publicKey,
-  payer: creator.publicKey,
-  pool,
-  maxBaseAmount: new BN("18446744073709551615"),
-  maxQuoteAmount: new BN("18446744073709551615"),
-  receiver: creator.publicKey,
-});
-```
-
-## Migration Flow
-
-| Destination | SDK sequence |
-| --- | --- |
-| DAMM v1 | Deprecated from DAMM v1 release 0.6.0. `claimDammV1LpToken` still works for pools that already migrated. |
-| DAMM v2 | Optional `createLocker`, then `migrateToDammV2`. |
+The partner signs as the config's fee claimer and the creator as the pool creator. Passing `U64_MAX` claims everything accrued.
 
 ```typescript
-const { transaction: migrateToDammV2Tx } = await client.migration.migrateToDammV2({
-  payer: new PublicKey("MIGRATOR"),
+const U64_MAX = 18_446_744_073_709_551_615n;
+
+const partnerClaim = await client.partner.claimPartnerTradingFeeToReceiver({
+  feeClaimer: partner,
+  payer: partner,
   pool,
-  dammConfig: new PublicKey("DAMM_V2_CONFIG"),
+  maxBaseAmount: U64_MAX,
+  maxQuoteAmount: U64_MAX,
+  receiver: partner.address,
 });
+
+await send(partnerClaim.instructions, partner);
+
+const creatorClaim = await client.creator.claimCreatorTradingFeeToReceiver({
+  creator,
+  payer: creator,
+  pool,
+  maxBaseAmount: U64_MAX,
+  maxQuoteAmount: U64_MAX,
+  receiver: creator.address,
+});
+
+await send(creatorClaim.instructions, creator);
 ```
+
+## Migrate to DAMM v2
+
+Once the curve completes, run the optional `createLocker` when the config has locked vesting, then `migrateToDammV2`. The pool creator [claims the locked tokens](/developer-guides/met-lock/typescript-sdk/examples#claim) from Met Lock. The DAMM v2 config defaults to the one for the pool config's `migrationFeeOption`.
+
+```typescript
+const migration = await client.migration.migrateToDammV2({
+  payer,
+  pool,
+});
+
+await send(migration.instructions, payer);
+```
+
+The keypairs of the two position NFT mints are already attached to the instructions.
 
 <Note>
   Meteora runs one mainnet migration keeper, [`9rpVELNUXLoMjAcc19UCVLJ73xjXNoYKENvRMHcci2V2`](https://solscan.io/account/9rpVELNUXLoMjAcc19UCVLJ73xjXNoYKENvRMHcci2V2), for eligible pools, including matching quote-mint thresholds, Stock Token quote pairs, and Jupiter Verified quote tokens with Organic Score greater than 50 and notional value greater than 750 USD. The SDK migration builders are still useful for manual migration, devnet validation, and custom keeper infrastructure. See [DBC Migration and Liquidity](/core-products/dbc/migration-and-liquidity) for the full keeper criteria.
 </Note>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Transfer Hooks" icon="code-branch" iconType="solid" href="/developer-guides/dbc/typescript-sdk/transfer-hooks">
+    Launch with a Token 2022 transfer hook.
+  </Card>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/dbc/typescript-sdk/reference">
+    Every method and helper with parameters.
+  </Card>
+</CardGroup>

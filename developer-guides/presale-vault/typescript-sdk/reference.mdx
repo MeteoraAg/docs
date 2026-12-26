@@ -1,218 +1,304 @@
 ---
-title: "Presale Vault TS SDK Reference"
+title: "Presale Vault TypeScript SDK Reference"
 sidebarTitle: "Reference"
-description: "Understand @meteora-ag/presale exports, enums, PDA helpers, transaction builders, state wrappers, math helpers, Token 2022 helpers, and account readers."
-llmsDescription: "Explains the Presale Vault TypeScript SDK reference for @meteora-ag/presale. Covers dependencies, program IDs, core exports, enums, constants, Presale client creation, static presale creation methods, instance transaction builders, state reader methods, instruction builders, PDA helpers, account wrappers, math helpers, Token 2022 helpers, RPC helpers, account filters, permissioned metadata URL behavior, common workflow, and integration notes."
+description: "Signatures for every export of @meteora-ag/presale: client methods, wrappers, instruction builders, helpers and types."
+llmsDescription: "Reference for @meteora-ag/presale 0.1.1. Lists every public export with its signature: the Presale class static and instance methods with their parameter objects, PresaleWrapper, PresaleRegistryWrapper and EscrowWrapper methods, instruction builders and their parameter interfaces, PDA helpers, math helpers, RPC helpers, program ID and integer constants, enums, account and response types, permissioned server URL behavior and SDK behaviors to know about."
 ---
 
-This page is based on `@meteora-ag/presale`. Use it as the high-level map for the SDK, then open the package types when you need exact parameter shapes.
-
 ```typescript
-import {
-  Presale,
-  PRESALE_PROGRAM_ID,
-  PresaleMode,
-  WhitelistMode,
-  UnsoldTokenAction,
-  derivePresale,
-  uiPriceToQPrice,
-} from "@meteora-ag/presale";
+import { Presale, PRESALE_PROGRAM_ID, derivePresale } from "@meteora-ag/presale";
 ```
 
-## Program IDs
+Signatures below use `PublicKey`, `Connection`, `Transaction` and `TransactionInstruction` from `@solana/web3.js`, `BN` from `bn.js` and `Decimal` from `decimal.js`. Amounts are in the token's smallest unit unless a method name contains `Ui`.
+
+## `Presale` Static Methods
+
+`shouldOptimizeComputeUnit` defaults to `true` and adds a compute unit limit from a simulation. A `programId?` defaults to `PRESALE_PROGRAM_ID`.
+
+| Signature | What it does |
+| --- | --- |
+| `create(connection, presaleAddress, programId?): Promise<Presale>` | Fetches the sale, both mints and transfer hook accounts, and returns a client. |
+| `createFixedPricePresale(connection, programId, presaleParams, fixedPriceParams, shouldOptimizeComputeUnit?): Promise<Transaction>` | Creates the price params account and the sale. SPL Token mints only. |
+| `createProrataPresale(connection, programId, params, shouldOptimizeComputeUnit?): Promise<Transaction>` | Creates a Pro Rata sale. |
+| `createFcfsPresale(connection, programId, params, shouldOptimizeComputeUnit?): Promise<Transaction>` | Creates an FCFS sale. |
+| `closeFixedPricePresaleArgs(connection, { baseMint, quoteMint, base, owner }, programId, shouldOptimizeComputeUnit?): Promise<Transaction>` | Closes the price params account. `owner` signs and receives the rent. |
+| `revokeOperator({ connection, operator, creator, programId? }, shouldOptimizeComputeUnit?): Promise<Transaction>` | Closes an operator account. `creator` signs. |
+| `getPresales(connection, programId?): Promise<{ pubkey: PublicKey; account: PresaleAccount }[]>` | Fetches every sale of the program. |
+
+`params` and `presaleParams` are `ICreateInitializePresaleIxParams` without `program`. `fixedPriceParams` is `{ price: Decimal; disableWithdraw: boolean; rounding: Rounding }`, with `price` in quote token per base token.
+
+The creation transaction is signed by `feePayerPubkey` and `basePubkey`. The base supply comes from the fee payer's associated token account.
+
+## `Presale` Instance Methods
+
+### Client State
+
+| Signature | What it does |
+| --- | --- |
+| `refetchState(): Promise<void>` | Reloads the sale account and transfer hook accounts. |
+| `setComputeUnitOptimization(enable: boolean): void` | Turns the compute unit limit on or off. |
+| `getParsedPresale(): PresaleWrapper` | Wraps the cached sale account. |
+
+The client also exposes `program`, `presaleAddress`, `presaleAccount`, `baseMint`, `quoteMint`, `baseTransferHookAccountInfo`, `quoteTransferHookAccountInfo` and `shouldOptimizeComputeUnit`.
+
+### Buyers
+
+All return `Promise<Transaction>`.
+
+| Method and parameters | What it does | Signers |
+| --- | --- | --- |
+| `createPermissionlessEscrow({ owner, payer })` | Opens an escrow in a permissionless sale. | `payer` |
+| `createPermissionedEscrowWithMerkleProof({ owner, payer, registryIndex, depositCap, merkleRootConfig, proof })` | Opens an escrow with a proof. `proof` is `number[][]`. | `payer` |
+| `createPermissionedEscrowWithCreator({ owner, payer, operator, registryIndex, depositCap, presaleAccount })` | Opens an escrow approved by an operator. | `payer`, `operator` |
+| `deposit({ owner, amount, registryIndex? })` | Deposits. See below. | `owner` |
+| `withdraw({ owner, amount, registryIndex })` | Withdraws deposit during the sale. | `owner` |
+| `claim({ owner, registryIndex })` | Claims unlocked tokens. | `owner` |
+| `withdrawRemainingQuote({ owner, registryIndex })` | Takes back quote token after a failed or oversubscribed Pro Rata sale. | `owner` |
+| `refreshEscrow({ owner, registryIndex })` | Updates the pending claim amount. | `owner` pays the fee |
+| `closeEscrow({ owner, registryIndex })` | Closes the escrow. Rent goes to `owner`. | `owner` |
+
+`deposit` behaves by whitelist mode. `registryIndex` defaults to `0` and is needed for any other registry.
+
+| Whitelist mode | When the buyer has no escrow |
+| --- | --- |
+| Permissionless | Adds the escrow creation to the transaction. |
+| Merkle proof | Fetches the proof from the server URL on-chain and adds the escrow creation. |
+| Authority | Returns the server's partly signed transaction instead of building one. |
+
+`claim`, `withdraw` and `withdrawRemainingQuote` create the buyer's associated token account if it is missing. `deposit` wraps and unwraps SOL. The others leave wrapped SOL in the token account.
+
+`createPermissionedEscrowWithAutoFetchMerkleProofFromMetadata({ owner, payer, registryIndex, depositCap }): Promise<TransactionInstruction>` fetches the proof and returns the instruction, not a transaction. It uses the server's `deposit_cap`, so the `depositCap` you pass is ignored.
+
+### Creator
+
+| Signature | What it does | Signers |
+| --- | --- | --- |
+| `creatorWithdraw({ creator }): Promise<Transaction>` | Raise if completed, token supply if failed. | `creator` |
+| `creatorCollectFee(): Promise<Transaction>` | Sends deposit fees to the owner's token account. | Sale owner |
+| `performUnsoldBaseTokenAction(payer: PublicKey): Promise<Transaction>` | Refunds or burns unsold tokens. | `payer`, sale owner |
+| `createOperator({ creator, operator }): Promise<Transaction>` | Registers an operator. | `creator` |
+| `createPermissionedServerMetadata({ owner, serverUrl }): Promise<Transaction>` | Publishes the server URL. | `owner` |
+| `closePermissionedServerMetadata({ owner }): Promise<Transaction>` | Closes it. Rent goes to `owner`. | `owner` |
+
+`creatorWithdraw` decides what to withdraw from the cached account and your machine's clock. Call `refetchState` first.
+
+### Allowlists
+
+| Signature | What it does |
+| --- | --- |
+| `createMerkleRootConfig({ root, version, creator }): Promise<Transaction>` | Publishes one root. `root` is a `Buffer`, `version` a `BN`. |
+| `closeMerkleRootConfig({ version, creator }): Promise<Transaction>` | Closes a root config while the sale is not ongoing. |
+| `createMerkleRootConfigFromAddresses({ creator, whitelistWallets, walletPerTree? }): Promise<Transaction[]>` | One transaction per tree, versions from `0`. `walletPerTree` defaults to `10,000`. |
+| `createMerkleProofResponse({ whitelistWallets, walletPerTree? }): Promise<Record<string, MerkleProofResponse>>` | Proofs keyed `address-registryIndex`. Empties the array you pass. |
+
+A whitelist wallet is `{ account: PublicKey; registryIndex: BN; depositCap: BN }`.
+
+### Reads
+
+| Signature | What it does |
+| --- | --- |
+| `getPresaleEscrowByOwner(owner): Promise<IEscrowWrapper[]>` | The owner's escrows in every registry. Empty when there are none. |
+| `getEscrowsByPresale(): Promise<{ pubkey: PublicKey; account: EscrowAccount }[]>` | Every escrow of the sale. |
+| `getEscrowsByPresaleRegistry(registryIndex: BN): Promise<{ pubkey: PublicKey; account: EscrowAccount }[]>` | Every escrow of one registry. |
+
+## Wrappers
+
+The package does not export the wrapper classes. You get them from `getParsedPresale`, `getPresaleEscrowByOwner` and `getAllPresaleRegistries`. They compute from cached accounts and your machine's clock, so treat their answers as estimates and refetch before you act.
+
+### `PresaleWrapper`
+
+| Method | Returns |
+| --- | --- |
+| `getPresaleAccount()` | `PresaleAccount` |
+| `getPresaleProgressState()` | `PresaleProgress` |
+| `getPresaleProgressPercentage()` | `number`, raised over maximum cap, at most 100 |
+| `getPresaleModeName()` | `"FixedPrice" \| "Prorata" \| "Fcfs"` |
+| `getWhitelistModeName()` | `"Permissionless" \| "PermissionWithMerkleProof" \| "PermissionWithAuthority"` |
+| `getTimings()` | Start, end, immediate release, lock and vesting times in seconds, and `subjectToEarlyEnd` |
+| `getTotalDepositRawAmount()`, `getTotalDepositUiAmount()` | `BN`, `number` |
+| `getPresaleMinimumRawCap()`, `getPresaleMinimumUiCap()` | `BN`, `number` |
+| `getPresaleMaximumRawCap()`, `getPresaleMaximumUiCap()` | `BN`, `number` |
+| `getRemainingDepositRawQuota()`, `getRemainingDepositUiQuota()` | `BN`, `number`. `U64_MAX` for Pro Rata. |
+| `getTotalBaseTokenSold()`, `getUiTotalBaseTokenSold()` | `BN`, `number` |
+| `getAverageTokenPrice()` | `number`, weighted by registry supply |
+| `getImmediateReleaseBps()`, `getImmediateReleasePercentage()` | `number` |
+| `getImmediateReleaseRawAmount()`, `getImmediateReleaseUiAmount()` | `BN`, `number` |
+| `getCreatorWithdrawableToken()` | `{ amount: BN; uiAmount: number; isBaseToken: boolean }` |
+| `getWithdrawableRemainingRawQuoteAmount()`, `getWithdrawableRemainingQuoteUiAmount()` | `BN`, `number`. Zero outside Pro Rata. |
+| `getAllPresaleRegistries()` | `IPresaleRegistryWrapper[]` |
+| `getPresaleRegistry(registryIndex: BN)` | The registry wrapper |
+| `canDeposit()`, `canWithdraw()`, `canWithdrawRemainingQuote()` | `boolean` |
+| `canClaim()` | `boolean`. True once the sale is completed and vesting has started. |
+| `canCreatorWithdraw()`, `canCreatorCollectFee()` | `boolean` |
+
+With a lock and an immediate release, `canClaim` stays false during the lock. Use `getPendingClaimableRawAmount` to see whether the immediate share is claimable.
+
+### `PresaleRegistryWrapper`
+
+| Method | Returns |
+| --- | --- |
+| `isInitialized()` | `boolean` |
+| `getPresaleRegistry()` | `PresaleRegistry` |
+| `getRegistryIndex()` | `number` |
+| `getPresaleRawSupply()`, `getPresaleUiSupply()` | `BN`, `number` |
+| `getTotalDepositRawAmount()`, `getTotalDepositUiAmount()` | `BN`, `number` |
+| `getBuyerMinimumRawDepositCap()`, `getBuyerMinimumUiDepositCap()` | `BN`, `number` |
+| `getBuyerMaximumRawDepositCap()`, `getBuyerMaximumUiDepositCap()` | `BN`, `number` |
+| `getDepositFeeBps()`, `getDepositFeePercentage()` | `number` |
+| `getTokenPrice()` | `number`, quote token per base token. Zero for a dynamic price with no deposits. |
+| `getTotalDepositFeeRawAmount()`, `getTotalDepositFeeUiAmount()` | `BN`, `number` |
+| `getWithdrawableRemainingQuote()`, `getWithdrawableRemainingQuoteUiAmount()` | `BN`, `number`. Pro Rata excess with fees. |
+| `getTotalBaseTokenSold()`, `getTotalBaseTokenSoldUiAmount()` | `BN`, `number` |
+
+### `EscrowWrapper`
+
+`presaleWrapper` is the result of `getParsedPresale`.
+
+| Method | Returns |
+| --- | --- |
+| `getEscrowAccount()` | `EscrowAccount` |
+| `getDepositRawAmount()`, `getDepositUiAmount()` | `BN`, `number` |
+| `getDepositFeeRawAmount()`, `getDepositFeeUiAmount()` | `BN`, `number` |
+| `getIndividualDepositCap()`, `getIndividualDepositUiCap()` | `BN`, `number` |
+| `getRemainingDepositAmount(presaleWrapper)`, `getRemainingDepositUiAmount(presaleWrapper)` | `BN`, `number` |
+| `suggestDepositAmount(presaleWrapper, maxAmount)`, `suggestDepositUiAmount(presaleWrapper, maxAmount)` | `BN`, `number`. What the program would accept. |
+| `suggestWithdrawAmount(presaleWrapper, maxAmount)`, `suggestWithdrawUiAmount(presaleWrapper, maxAmount)` | `BN`, `number` |
+| `getTotalClaimableRawAmount(presaleWrapper)`, `getTotalClaimableUiAmount(presaleWrapper)` | `BN`, `number`. Whole allocation before vesting. |
+| `getPendingClaimableRawAmount(presaleWrapper, currentTimestamp)`, `getPendingClaimableUiAmount(presaleWrapper, currentTimestamp)` | `BN`, `number`. Unlocked and not yet claimed. |
+| `getClaimedRawAmount()`, `getClaimedUiAmount()` | `BN`, `number` |
+| `canWithdrawRemainingQuoteAmount(presaleWrapper)` | `boolean` |
+| `getWithdrawableRemainingQuoteAmount(presaleWrapper)`, `getWithdrawableRemainingQuoteUiAmount(presaleWrapper)` | `BN`, `number` |
+| `canClose(presaleWrapper)` | `boolean` |
+
+Take `currentTimestamp` from `Number(await getOnChainTimestamp(connection))`. In a sale with more than one registry, refresh the escrow and read `pendingClaimToken` for the exact amount.
+
+## Instruction Builders
+
+Each builder takes an Anchor `Program` as `program` or `presaleProgram`. A client's `presale.program` is one. A builder that returns an array includes account setup instructions.
+
+| Builder | Parameters | Returns |
+| --- | --- | --- |
+| `createInitializeFixedPricePresaleArgsIx` | `{ program, baseMintPubkey, quoteMintPubkey, basePubkey, ownerPubkey, feePayerPubkey, qPrice, disableWithdraw }` | Instruction |
+| `createInitializeFixedPricePresaleIx` | `presaleParams: ICreateInitializePresaleIxParams`, `fixedPriceParams` as above | Instructions |
+| `createInitializeProrataPresaleIx` | `ICreateInitializePresaleIxParams` | Instruction |
+| `createInitializeFcfsPresaleIx` | `ICreateInitializePresaleIxParams` | Instruction |
+| `createCloseFixedPriceArgsIx` | `{ presaleProgram, baseMint, quoteMint, base, owner }` | Instruction |
+| `createMerkleRootConfigIx` | `{ presaleProgram, presaleAddress, root, version, creator }` | Instruction |
+| `closeMerkleRootConfigIx` | `{ presaleProgram, presaleAddress, version, creator }` | Instruction |
+| `createOperatorIx`, `createRevokeOperatorIx` | `{ presaleProgram, operator, creator }` | Instruction |
+| `createPermissionlessEscrowIx`, `getOrCreatePermissionlessEscrowIx` | `{ presaleProgram, presaleAddress, owner, payer }` | Instruction |
+| `createPermissionedEscrowWithMerkleProofIx` | `{ presaleProgram, presaleAddress, owner, payer, merkleRootConfig, registryIndex, depositCap, proof }` | Instruction |
+| `autoFetchProofAndCreatePermissionedEscrowWithMerkleProofIx`, `getOrCreatePermissionedEscrowWithMerkleProofIx` | `{ presaleProgram, presaleAddress, owner, payer, registryIndex }` | Instruction |
+| `createPermissionedEscrowWithCreatorIx`, `getOrCreatePermissionedEscrowWithCreatorIx` | `{ presaleProgram, presaleAddress, presaleAccount, owner, operator, payer, registryIndex, depositCap }` | Instruction |
+| `fetchPartialSignedInitEscrowAndDepositTransactionFromOperator` | `{ presaleProgram, presaleAddress, presaleAccount, owner, registryIndex, amount }` | `Transaction` |
+| `createDepositIx` | `{ presaleProgram, presaleAddress, presaleAccount, owner, amount, transferHookAccountInfo, registryIndex? }` | Instructions |
+| `createWithdrawIx` | `{ presaleProgram, presaleAddress, presaleAccount, owner, amount, transferHookAccountInfo, registryIndex }` | Instructions |
+| `createClaimIx`, `createWithdrawRemainingQuoteIx` | `{ presaleProgram, presaleAddress, presaleAccount, owner, transferHookAccountInfo, registryIndex }` | Instructions |
+| `createRefreshEscrowIx`, `createCloseEscrowIx` | `{ presaleProgram, presaleAddress, owner, registryIndex }` | Instruction |
+| `createPerformUnsoldBaseTokenActionIx` | `{ presaleProgram, presaleAddress, presaleAccount, creator, transferHookAccountInfo }` | Instructions |
+| `createCreatorWithdrawIx` | `{ presaleProgram, presaleAddress, presaleAccount, creator, baseTransferHookAccountInfo, quoteTransferHookAccountInfo }` | Instructions |
+| `createCreatorCollectFeeIx` | `{ presaleProgram, presaleAddress, presaleAccount, quoteTransferHookAccountInfo }` | Instructions |
+| `createClosePermissionedServerMetadataIx` | `{ presaleProgram, presaleAddress, owner }` | Instruction |
+
+The `getOrCreate` builders return nothing when the escrow already exists. Pass `registryIndex` to `createDepositIx`, which needs it to derive the escrow. The package has no standalone builder for creating server metadata. Use `createPermissionedServerMetadata`.
+
+Parameter interfaces are exported: `ICreateInitializePresaleIxParams`, `ICreateCloseFixedPriceArgsParams`, `ICreateMerkleRootConfigParams`, `ICloseMerkleRootConfigParams`, `ICreateOperatorParams`, `IRevokeOperatorParams`, `ICreatePermissionlessEscrowParams`, `ICreatePermissionedEscrowWithMerkleProofParams`, `ICreatePermissionedEscrowWithCreatorParams`, `IDepositParams`, `IWithdrawParams`, `IClaimParams`, `IWithdrawRemainingQuoteParams`, `IRefreshEscrowParams`, `ICloseEscrowParams`, `IPerformUnsoldBaseTokenActionParams`, `ICreatorWithdrawParams`, `ICreatorCollectFeeParams` and `IClosePermissionedServerMetadataParams`.
+
+### Initialization Inputs
+
+| Interface | Fields |
+| --- | --- |
+| `ICreateInitializePresaleIxParams` | `program`, `presaleArgs`, `lockedVestingArgs?`, `presaleRegistries`, `basePubkey`, `baseMintPubkey`, `quoteMintPubkey`, `creatorPubkey`, `feePayerPubkey` |
+| `IPresaleArgs` (`presaleArgs` omits `presaleMode`) | `presaleMaximumCap: BN`, `presaleMinimumCap: BN`, `presaleStartTime: BN`, `presaleEndTime: BN`, `whitelistMode: WhitelistMode`, `presaleMode: PresaleMode`, `unsoldTokenAction: UnsoldTokenAction`, `disableEarlierPresaleEndOnceCapReached: boolean` |
+| `ILockedVestingArgs` | `immediateReleaseBps: BN`, `immediateReleaseTimestamp: BN`, `lockDuration: BN`, `vestDuration: BN` |
+| `IPresaleRegistryArgs` | `buyerMinimumDepositCap: BN`, `buyerMaximumDepositCap: BN`, `presaleSupply: BN`, `depositFeeBps: BN` |
+
+| Export | What it does |
+| --- | --- |
+| `toIdlPresaleParams(args, presaleMode): IdlPresaleArgs` | Converts `presaleArgs` to the instruction argument. |
+| `toIdlLockedVestingParams(lockedVestingArgs?): IdlLockedVestingArgs` | Converts the schedule, all zeros when omitted. |
+| `INITIALIZE_PRESALE_PARAMS_PADDING` | Padding array for `initialize_presale`. |
+
+## PDA Helpers
+
+All return a `PublicKey`.
+
+| Signature |
+| --- |
+| `derivePresale(mint, quote, base, programId)` |
+| `derivePresaleAuthority(programId)` |
+| `derivePresaleVault(presale, programId)` |
+| `deriveQuoteTokenVault(presale, programId)` |
+| `deriveFixedPricePresaleExtraArgs(presale, programId)` |
+| `deriveEscrow(presale, owner, registryIndex: BN, programId)` |
+| `deriveMerkleRootConfig(presale, programId, version: BN)` |
+| `deriveOperator(creator, operator, programId)` |
+| `derivePermissionedServerMetadata(presale, programId)` |
+| `deriveMetaplexMetadata(mint)` |
+
+## Math Helpers
+
+| Signature | What it does |
+| --- | --- |
+| `uiPriceToQPrice(price: number, baseTokenDecimal: number, quoteTokenDecimal: number, rounding: Rounding): BN` | Converts a price to `q_price`. Returns zero when out of range. |
+| `qPriceToPrice(qPrice: BN): Decimal` | `q_price` divided by `2^64`, in smallest units. |
+| `calculateDynamicLamportPrice(presaleSupply: BN, totalDeposit: BN): Decimal` | Deposit divided by supply, in smallest units. |
+| `calculateDepositFeeIncludedAmount(depositAmount: BN, feeBps: BN, rounding: Rounding): BN` | Deposit plus fee. |
+| `calculateImmediateReleaseToken(totalSoldToken: BN, immediateReleaseBps: BN): { immediateReleasedAmount: BN; vestedAmount: BN }` | Splits sold tokens. |
+| `calculateLockAndVestDurationFromTimestamps(presaleEndTime: BN, lockEndTime: BN, vestEndTime: BN): { lockDuration: BN; vestDuration: BN }` | Turns timestamps into durations. Throws when they are out of order. |
+| `calculateMinimumQuoteAmountForBaseLamport(uiPrice: Decimal, baseDecimal: BN, quoteDecimal: BN, rounding: Rounding): BN` | Quote needed for one base unit. |
+| `calculateMaximumQuoteAmountForPresaleSupply(uiPrice: Decimal, baseDecimal: BN, quoteDecimal: BN, presaleSupply: BN, rounding: Rounding): { maxPresaleCap: BN; remainingPresaleSupply: BN }` | Largest maximum cap a Fixed Price supply can fill, and what stays unsold. |
+
+## RPC Helpers
+
+| Signature | What it does |
+| --- | --- |
+| `getOnChainTimestamp(connection): Promise<bigint>` | Unix time from the clock sysvar. |
+| `fetchMultipleAccountsAutoChunk(connection, addresses): Promise<{ pubkey; account }[]>` | Fetches accounts 100 at a time. Empties the array you pass. |
+| `getSimulationComputeUnits(connection, instructions, payer, lookupTables, commitment?): Promise<number \| null>` | Simulates and returns the units used. Throws when the simulation fails. |
+
+## Constants
 
 | Export | Value |
 | --- | --- |
 | `PRESALE_PROGRAM_ID` | `presSVxnf9UU8jMxhgSMqaRwNiT36qeBdNeTRKjTdbj` |
 | `MEMO_PROGRAM_ID` | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` |
 | `METAPLEX_PROGRAM_ID` | `metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s` |
-
-## Core Exports
-
-| Export | Use |
-| --- | --- |
-| `Presale` | Main SDK client for transaction builders and state readers. |
-| `PRESALE_PROGRAM_ID` | Default deployed program ID. |
-| IDL exports | Bundled Anchor IDL JSON and generated TypeScript IDL type. |
-| `pda` exports | PDA derivation helpers for presale, vault, escrow, operator, Merkle root, and metadata accounts. |
-| `instructions` exports | Low-level instruction builders for every public program instruction. |
-| `type` exports | Program account aliases, enums, and response types. |
-| `math` exports | Price, cap, lock/vest, claim, and fee helper functions. |
-| `accounts` exports | Presale, registry, and escrow wrapper classes plus account filters. |
-| `rpc` exports | On-chain timestamp, account chunking, and compute-unit simulation helpers. |
-| `token2022` exports | Transfer-hook account discovery and transfer-fee calculation helpers. |
+| `DEFAULT_PERMISSIONLESS_REGISTRY_INDEX` | `BN(0)` |
+| `U64_MAX` | `18446744073709551615` as `BN` |
+| `U128_MAX` | `U64_MAX` squared, as `BN` |
 
 ## Enums
 
 | Enum | Values |
 | --- | --- |
-| `UnsoldTokenAction` | `Refund = 0`, `Burn = 1`. |
-| `WhitelistMode` | `Permissionless = 0`, `PermissionWithMerkleProof = 1`, `PermissionWithAuthority = 2`. |
-| `PresaleMode` | `FixedPrice = 0`, `Prorata = 1`, `Fcfs = 2`. |
-| `PresaleProgress` | `NotStarted = 0`, `Ongoing = 1`, `Completed = 2`, `Failed = 3`. |
-| `AccountsType` | `TransferHookBase = 0`, `TransferHookQuote = 1`. |
-| `Rounding` | `Up = 0`, `Down = 1`. |
+| `PresaleMode` | `FixedPrice = 0`, `Prorata = 1`, `Fcfs = 2` |
+| `WhitelistMode` | `Permissionless = 0`, `PermissionWithMerkleProof = 1`, `PermissionWithAuthority = 2` |
+| `PresaleProgress` | `NotStarted = 0`, `Ongoing = 1`, `Completed = 2`, `Failed = 3` |
+| `UnsoldTokenAction` | `Refund = 0`, `Burn = 1` |
+| `Rounding` | `Up = 0`, `Down = 1` |
+| `AccountsType` | `TransferHookBase = 0`, `TransferHookQuote = 1` |
 
-## Constants
+## Types
 
-| Constant | Use |
+| Type | What it is |
 | --- | --- |
-| `DEFAULT_PERMISSIONLESS_REGISTRY_INDEX` | `BN(0)`, used by permissionless escrow and deposit helpers. |
-| `U64_MAX` | `18446744073709551615` as `BN`. |
-| `U128_MAX` | SDK integer bound helper. |
+| `PresaleProgram` | Anchor `Program` typed with the presale IDL |
+| `PresaleAccount`, `EscrowAccount` | Decoded accounts, with camel case field names |
+| `PresaleRegistry`, `RemainingAccountsSlice`, `IdlPresaleArgs`, `IdlLockedVestingArgs` | IDL struct types |
+| `TransferHookAccountInfo` | `{ slices: RemainingAccountsSlice[]; extraAccountMetas: AccountMeta[] }` |
+| `MerkleProofResponse` | `{ merkle_root_config: string; deposit_cap: number; proof: number[][] }` |
+| `PartialSignedTransactionResponse` | `{ serialized_transaction: number[] }` |
 
-## Creating A Client
+`deposit_cap` is a JSON number, so keep personal caps within `Number.MAX_SAFE_INTEGER`.
 
-```typescript
-import { Connection, PublicKey } from "@solana/web3.js";
-import { Presale, PRESALE_PROGRAM_ID } from "@meteora-ag/presale";
+## Permissioned Server URLs
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const presale = await Presale.create(
-  connection,
-  new PublicKey("PRESALE_ADDRESS"),
-  PRESALE_PROGRAM_ID
-);
-```
+There is no Meteora-hosted API for allowlisted sales. You host the server and store its base URL on-chain with `createPermissionedServerMetadata`. The SDK appends the path and trims one trailing slash.
 
-The client caches presale state, base and quote mint data, and Token 2022 transfer-hook metadata. Call `refetchState()` before building transactions from a long-lived UI session.
-
-## `Presale` Static Methods
-
-| Method | Returns | Use |
+| Whitelist mode | Request | Response |
 | --- | --- | --- |
-| `Presale.create(connection, presaleAddress, programId?)` | `Promise<Presale>` | Fetch state and create a client for an existing presale. |
-| `Presale.createFixedPricePresale(connection, programId, presaleParams, fixedPriceParams, shouldOptimizeComputeUnit?)` | `Promise<Transaction>` | Build a fixed-price presale initialization transaction. Includes fixed-price extra-args creation and `initialize_presale`. |
-| `Presale.createProrataPresale(connection, programId, params, shouldOptimizeComputeUnit?)` | `Promise<Transaction>` | Build a prorata presale initialization transaction. |
-| `Presale.createFcfsPresale(connection, programId, params, shouldOptimizeComputeUnit?)` | `Promise<Transaction>` | Build an FCFS presale initialization transaction. |
-| `Presale.closeFixedPricePresaleArgs(connection, params, programId, shouldOptimizeComputeUnit?)` | `Promise<Transaction>` | Build a transaction to close the fixed-price extra-args PDA. |
-| `Presale.revokeOperator(params, shouldOptimizeComputeUnit?)` | `Promise<Transaction>` | Build a transaction to revoke an operator account. |
-| `Presale.getPresales(connection, programId?)` | `Promise<{ pubkey; account }[]>` | Fetch and decode all presale accounts for a program ID. |
+| Merkle proof | `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}` | `MerkleProofResponse` |
+| Authority | `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}?amount={amount}` | `PartialSignedTransactionResponse` |
 
-## `Presale` Instance Methods
-
-| Method | Returns | Use |
-| --- | --- | --- |
-| `setComputeUnitOptimization(enable)` | `void` | Enable or disable automatic compute-unit estimation and compute-budget instruction prepending. |
-| `refetchState()` | `Promise<void>` | Refresh cached presale state and transfer-hook metadata. |
-| `createMerkleRootConfig(params)` | `Promise<Transaction>` | Build a transaction to create a Merkle root config. |
-| `closeMerkleRootConfig(params)` | `Promise<Transaction>` | Build a transaction to close a Merkle root config. |
-| `createMerkleRootConfigFromAddresses(params)` | `Promise<Transaction[]>` | Build Merkle root config transactions from whitelisted wallets, chunked by tree size. |
-| `createMerkleProofResponse(params)` | `Promise<Record<string, MerkleProofResponse>>` | Generate proof responses keyed by `address-registryIndex`. |
-| `createPermissionlessEscrow(params)` | `Promise<Transaction>` | Build a transaction to create a permissionless escrow. |
-| `createPermissionedEscrowWithMerkleProof(params)` | `Promise<Transaction>` | Build a transaction to create a Merkle-proof escrow. |
-| `createPermissionedEscrowWithAutoFetchMerkleProofFromMetadata(params)` | `Promise<TransactionInstruction>` | Fetch proof data from `PermissionedServerMetadata.server_url` and return an escrow creation instruction. |
-| `createPermissionedEscrowWithCreator(params)` | `Promise<Transaction>` | Build a transaction to create an authority-permissioned escrow with an operator signer. |
-| `createOperator(params)` | `Promise<Transaction>` | Build a transaction to create an operator account. |
-| `deposit(params)` | `Promise<Transaction>` | Build a deposit transaction. It may include escrow creation or return a partially signed transaction from a permissioned authority server. |
-| `withdraw(params)` | `Promise<Transaction>` | Build an in-presale withdrawal transaction. |
-| `claim(params)` | `Promise<Transaction>` | Build a base token claim transaction. |
-| `withdrawRemainingQuote(params)` | `Promise<Transaction>` | Build a remaining quote refund transaction. |
-| `performUnsoldBaseTokenAction(payer)` | `Promise<Transaction>` | Build the unsold base token burn or refund transaction. |
-| `creatorWithdraw(params)` | `Promise<Transaction>` | Build a creator withdrawal transaction for completed or failed presales. |
-| `creatorCollectFee()` | `Promise<Transaction>` | Build a creator deposit-fee collection transaction. |
-| `refreshEscrow(params)` | `Promise<Transaction>` | Build an escrow refresh transaction. |
-| `closeEscrow(params)` | `Promise<Transaction>` | Build an escrow close transaction. |
-| `createPermissionedServerMetadata(params)` | `Promise<Transaction>` | Store a permissioned metadata URL. |
-| `closePermissionedServerMetadata(params)` | `Promise<Transaction>` | Close the permissioned metadata account. |
-| `getPresaleEscrowByOwner(owner)` | `Promise<IEscrowWrapper[]>` | Fetch escrow wrappers for an owner across initialized registries. |
-| `getEscrowsByPresale()` | `Promise<{ pubkey; account }[]>` | Fetch and decode all escrow accounts for the presale. |
-| `getEscrowsByPresaleRegistry(registryIndex)` | `Promise<{ pubkey; account }[]>` | Fetch and decode escrow accounts for one registry. |
-| `getParsedPresale()` | `PresaleWrapper` | Return a parsed wrapper for display and derived values. |
-
-## PDA Helpers
-
-| Function | Use |
-| --- | --- |
-| `derivePresale(mint, quote, base, programId)` | Main presale PDA. |
-| `derivePresaleAuthority(programId)` | Presale authority PDA. |
-| `deriveFixedPricePresaleExtraArgs(presale, programId)` | Fixed-price extra-args PDA. |
-| `derivePresaleVault(presale, programId)` | Base token vault PDA. |
-| `deriveQuoteTokenVault(presale, programId)` | Quote token vault PDA. |
-| `deriveMerkleRootConfig(presale, programId, version)` | Merkle root config PDA. |
-| `deriveEscrow(presale, owner, registryIndex, programId)` | Buyer escrow PDA. |
-| `deriveOperator(creator, operator, programId)` | Operator PDA. |
-| `derivePermissionedServerMetadata(presale, programId)` | Permissioned metadata PDA. |
-| `deriveMetaplexMetadata(mint)` | Metaplex metadata PDA for a mint. |
-
-## Low-level Instruction Builders
-
-| Builder | Program instruction |
-| --- | --- |
-| `createInitializeFixedPricePresaleArgsIx` | `initialize_fixed_price_presale_args` |
-| `createInitializeFixedPricePresaleIx` | `initialize_presale` with fixed-price mode |
-| `createInitializeProrataPresaleIx` | `initialize_presale` with prorata mode |
-| `createInitializeFcfsPresaleIx` | `initialize_presale` with FCFS mode |
-| `createCloseFixedPriceArgsIx` | `close_fixed_price_presale_args` |
-| `createMerkleRootConfigIx` | `create_merkle_root_config` |
-| `closeMerkleRootConfigIx` | `close_merkle_root_config` |
-| `createPermissionlessEscrowIx` / `getOrCreatePermissionlessEscrowIx` | `create_permissionless_escrow` |
-| `createPermissionedEscrowWithMerkleProofIx` / `getOrCreatePermissionedEscrowWithMerkleProofIx` | `create_permissioned_escrow_with_merkle_proof` |
-| `createPermissionedEscrowWithCreatorIx` / `getOrCreatePermissionedEscrowWithCreatorIx` | `create_permissioned_escrow_with_creator` |
-| `fetchPartialSignedInitEscrowAndDepositTransactionFromOperator` | Fetches a creator-hosted partially signed transaction for authority mode. |
-| `createOperatorIx` | `create_operator` |
-| `createRevokeOperatorIx` | `revoke_operator` |
-| `createDepositIx` | `deposit` |
-| `createWithdrawIx` | `withdraw` |
-| `createClaimIx` | `claim` |
-| `createWithdrawRemainingQuoteIx` | `withdraw_remaining_quote` |
-| `createPerformUnsoldBaseTokenActionIx` | `perform_unsold_base_token_action` |
-| `createCreatorWithdrawIx` | `creator_withdraw` |
-| `createCreatorCollectFeeIx` | `creator_collect_fee` |
-| `createRefreshEscrowIx` | `refresh_escrow` |
-| `createCloseEscrowIx` | `close_escrow` |
-| `createInitializePermissionedServerMetadataIx` | `create_permissioned_server_metadata` |
-| `createClosePermissionedServerMetadataIx` | `close_permissioned_server_metadata` |
-
-## Account Wrappers
-
-| Wrapper | Useful methods |
-| --- | --- |
-| `PresaleWrapper` | `getPresaleProgressState`, `getPresaleProgressPercentage`, `getPresaleModeName`, `getWhitelistModeName`, `getRemainingDepositRawQuota`, `getTotalDepositRawAmount`, `getAllPresaleRegistries`, `getAverageTokenPrice`, `getTimings`, `canDeposit`, `canWithdraw`, `canWithdrawRemainingQuote`, `canClaim`, `canCreatorWithdraw`, `canCreatorCollectFee`. |
-| `PresaleRegistryWrapper` | `isInitialized`, `getRegistryIndex`, `getPresaleRawSupply`, `getTotalDepositRawAmount`, `getBuyerMaximumRawDepositCap`, `getBuyerMinimumRawDepositCap`, `getDepositFeeBps`, `getDepositFeePercentage`, `getTokenPrice`, `getTotalDepositFeeRawAmount`, `getWithdrawableRemainingQuote`, `getTotalBaseTokenSold`. |
-| `EscrowWrapper` | `getDepositRawAmount`, `getDepositFeeRawAmount`, `getIndividualDepositCap`, `getRemainingDepositAmount`, `getTotalClaimableRawAmount`, `getPendingClaimableRawAmount`, `getClaimedRawAmount`, `canWithdrawRemainingQuoteAmount`, `getWithdrawableRemainingQuoteAmount`, `canClose`. |
-
-## Math Helpers
-
-| Function | Use |
-| --- | --- |
-| `uiPriceToQPrice(price, baseDecimals, quoteDecimals, rounding)` | Convert a UI fixed price into the program's Q64 `q_price`. |
-| `qPriceToPrice(qPrice)` | Convert a Q64 fixed price back to a `Decimal` price. |
-| `calculateDynamicLamportPrice(presaleSupply, totalDeposit)` | Compute dynamic lamport price from supply and total deposit. |
-| `calculateImmediateReleaseToken(totalSoldToken, immediateReleaseBps)` | Split sold token amount into immediate and vested portions. |
-| `calculateLockAndVestDurationFromTimestamps(presaleEnd, lockEnd, vestEnd)` | Convert absolute timestamps into lock and vest durations. |
-| `calculateMinimumQuoteAmountForBaseLamport(qPrice)` | Compute minimum quote needed to buy at least one base lamport. |
-| `calculateMaximumQuoteAmountForPresaleSupply(qPrice, presaleSupply)` | Compute quote cap for a fixed-price supply. |
-| `calculateDepositFeeIncludedAmount(depositAmount, feeBps, rounding)` | Calculate the fee-included quote amount for a net deposit amount. |
-
-## Token 2022 Helpers
-
-| Function | Use |
-| --- | --- |
-| `getSliceAndExtraAccountMetasForTransferHook(connection, mint, mintAccount, accountsType)` | Fetch remaining-account slice metadata and account metas for a transfer-hook mint. |
-| `getExtraAccountMetasForTransferHook(connection, mint, mintAccount, source, destination, authority, amount)` | Resolve extra account metas for a transfer-hook transfer. |
-| `calculateTransferFeeIncludedAmount(mint, transferFeeExcludedAmount, epoch?)` | Include Token 2022 transfer fee for an intended net transfer amount. |
-| `calculateTransferFeeExcludedAmount(mint, transferFeeIncludedAmount, epoch?)` | Exclude Token 2022 transfer fee from a gross transfer amount. |
-| `getTokenProgramIdFromFlag(flag)` | Map program token flag to SPL Token or Token 2022 program ID. |
-
-## Account Filters And RPC Helpers
-
-| Helper | Use |
-| --- | --- |
-| `getPresaleFilter()` | Memcmp discriminator filter for presale accounts. |
-| `getEscrowFilter()` | Memcmp discriminator filter for escrow accounts. |
-| `getEscrowPresaleFilter(presale)` | Filter escrows by parent presale. |
-| `getEscrowRegistryIndexFilter(registryIndex)` | Filter escrows by registry index. |
-| `getEscrowOwnerFilter(owner)` | Filter escrows by owner. |
-| `getOnChainTimestamp(connection)` | Read current on-chain Unix timestamp from the Clock sysvar. |
-| `fetchMultipleAccountsAutoChunk(connection, pubkeys)` | Fetch many accounts in chunks. |
-| `getSimulationComputeUnits(connection, instructions, payer, lookupTables)` | Estimate compute units by simulation. |
-
-## Permissioned Metadata URLs
-
-Presale Vault has no Meteora-hosted public API. Permissioned presales can store a creator-managed `server_url` in `PermissionedServerMetadata`.
-
-| Whitelist mode | SDK behavior |
-| --- | --- |
-| `PermissionWithMerkleProof` | Auto-fetch helper requests `/{presaleAddress}/{registryIndex}/{owner}` from the stored base URL and expects `MerkleProofResponse`. |
-| `PermissionWithAuthority` | Deposit flow may request `/{presaleAddress}/{registryIndex}/{owner}?amount={amount}` from the stored base URL and expects a serialized partially signed transaction. |
+The authority response is a transaction your server wrote. Show the buyer what they are signing.

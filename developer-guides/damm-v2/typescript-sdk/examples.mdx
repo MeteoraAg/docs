@@ -1,0 +1,535 @@
+---
+title: "DAMM v2 TypeScript SDK Examples"
+sidebarTitle: "Examples"
+description: "Copy working TypeScript for DAMM v2: swap, add and remove liquidity, claim fees and rewards, lock and create pools."
+llmsDescription: "Explains practical DAMM v2 TypeScript SDK examples using @meteora-ag/cp-amm-sdk. Covers setup with @solana/kit, pool state reads, user position discovery, getQuote2 and swap2, createPositionAndAddLiquidity, addLiquidity, removeAllLiquidityAndClosePosition, claimPositionFee2, permanentLockPosition, scheduled lockPosition vesting, initializeAndFundReward, claimReward, createCustomPool, dynamic fee parameters and Token 2022 transfer-fee quote inputs."
+---
+
+Copy the task you need: each example builds and sends one transaction with `@meteora-ag/cp-amm-sdk`. New to the SDK? Start with [Getting Started](/developer-guides/damm-v2/typescript-sdk/getting-started). Every method is in the [SDK Reference](/developer-guides/damm-v2/typescript-sdk/reference).
+
+## Setup
+
+Every example below uses these imports, clients and the `send` helper. The builders wrap and unwrap SOL for swaps and deposits, so you work with token amounts in their smallest unit.
+
+```typescript
+import {
+  ActivationType,
+  BaseFeeMode,
+  CollectFeeMode,
+  CpAmm,
+  MAX_SQRT_PRICE,
+  MIN_SQRT_PRICE,
+  SwapMode,
+  derivePositionAddress,
+  derivePositionNftAccount,
+  getBaseFeeParams,
+  getCurrentPoint,
+  getDynamicFeeParams,
+  getSqrtPriceFromPrice,
+  getTokenProgram,
+  type PoolFeesParams,
+} from "@meteora-ag/cp-amm-sdk";
+import {
+  address,
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  generateKeyPairSigner,
+  getSignatureFromTransaction,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
+import {
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+  fetchMint,
+} from "@solana-program/token-2022";
+
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+const cpAmm = new CpAmm(rpc);
+
+// Replace this with your server-side signer or wallet signing flow.
+const user = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(process.env.PRIVATE_KEY!)),
+);
+const pool = address("POOL_ADDRESS");
+
+// The builders attach every other signer to its instruction.
+async function send(instructions: Instruction[]) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(user, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+  return getSignatureFromTransaction(transaction);
+}
+```
+
+Install `@solana-program/token-2022` next to the SDK, and use devnet while testing.
+
+## Fetch a Pool and Your Positions
+
+Start here before acting on a position. `getUserPositionByPool` returns your positions in one pool, largest first.
+
+```typescript
+const poolState = await cpAmm.fetchPoolState(pool);
+
+const userPositions = await cpAmm.getUserPositionByPool(
+  pool,
+  user.address,
+);
+
+const largestPosition = userPositions[0];
+
+console.log({
+  tokenA: poolState.tokenAMint,
+  tokenB: poolState.tokenBMint,
+  position: largestPosition?.position,
+});
+```
+
+Use `getPositionsByUser(user)` when you need a wallet-level position view across all pools.
+
+## Quote and Swap
+
+Quote with `getQuote2`, then pass its limit to `swap2`. Fetch the pool state and the current point just before quoting, because both change the result. Set the decimals to those of your two mints.
+
+```typescript
+const poolState = await cpAmm.fetchPoolState(pool);
+const currentPoint = await getCurrentPoint(
+  rpc,
+  poolState.activationType as ActivationType,
+);
+
+const amountIn = 1_000_000n;
+
+const quote = cpAmm.getQuote2({
+  inputTokenMint: poolState.tokenAMint,
+  poolState,
+  currentPoint,
+  amountIn,
+  slippage: 50, // 0.5%, in basis points
+  swapMode: SwapMode.ExactIn,
+  tokenADecimal: 6,
+  tokenBDecimal: 6,
+  hasReferral: false,
+});
+
+const { instructions } = await cpAmm.swap2({
+  payer: user,
+  pool,
+  inputTokenMint: poolState.tokenAMint,
+  outputTokenMint: poolState.tokenBMint,
+  tokenAMint: poolState.tokenAMint,
+  tokenBMint: poolState.tokenBMint,
+  tokenAVault: poolState.tokenAVault,
+  tokenBVault: poolState.tokenBVault,
+  tokenAProgram: getTokenProgram(poolState.tokenAFlag),
+  tokenBProgram: getTokenProgram(poolState.tokenBFlag),
+  referralTokenAccount: null,
+  swapMode: SwapMode.ExactIn,
+  amountIn,
+  minimumAmountOut: quote.minimumAmountOut!,
+});
+
+console.log("Swap signature", await send(instructions));
+```
+
+<Tip>
+  Use `SwapMode.PartialFill` when the swap may consume less than the requested input. Use `SwapMode.ExactOut` with `maximumAmountIn` when the output amount is fixed.
+</Tip>
+
+## Create a Position and Add Liquidity
+
+Use this for a first deposit: `createPositionAndAddLiquidity` mints the position NFT and deposits in one transaction. The two thresholds are the most you are willing to pay.
+
+```typescript
+const poolState = await cpAmm.fetchPoolState(pool);
+const positionNft = await generateKeyPairSigner();
+const position = await derivePositionAddress(positionNft.address);
+
+const maxAmountTokenA = 1_000_000n;
+const maxAmountTokenB = 1_000_000n;
+
+const liquidityDelta = cpAmm.getLiquidityDelta({
+  maxAmountTokenA,
+  maxAmountTokenB,
+  sqrtPrice: poolState.sqrtPrice,
+  sqrtMinPrice: poolState.sqrtMinPrice,
+  sqrtMaxPrice: poolState.sqrtMaxPrice,
+  collectFeeMode: poolState.collectFeeMode,
+  tokenAAmount: poolState.tokenAAmount,
+  tokenBAmount: poolState.tokenBAmount,
+  liquidity: poolState.liquidity,
+});
+
+const { instructions } = await cpAmm.createPositionAndAddLiquidity({
+  owner: user,
+  pool,
+  positionNft,
+  liquidityDelta,
+  maxAmountTokenA,
+  maxAmountTokenB,
+  tokenAAmountThreshold: maxAmountTokenA,
+  tokenBAmountThreshold: maxAmountTokenB,
+  tokenAMint: poolState.tokenAMint,
+  tokenBMint: poolState.tokenBMint,
+  tokenAProgram: getTokenProgram(poolState.tokenAFlag),
+  tokenBProgram: getTokenProgram(poolState.tokenBFlag),
+});
+
+await send(instructions);
+
+console.log("Created position", position);
+```
+
+For compounding pools, include `tokenAAmount`, `tokenBAmount` and `liquidity` when calculating liquidity so the quote uses the current pool reserves.
+
+## Add Liquidity to a Position
+
+Use `getDepositQuote` to turn an amount of one token into a liquidity delta and the matching amount of the other. Replace the `address("...")` placeholders with your own accounts.
+
+```typescript
+const poolState = await cpAmm.fetchPoolState(pool);
+const positionNftMint = address("...");
+const position = await derivePositionAddress(positionNftMint);
+const positionNftAccount = await derivePositionNftAccount(positionNftMint);
+
+const inAmount = 1_000_000n;
+const depositQuote = cpAmm.getDepositQuote({
+  inAmount,
+  isTokenA: true,
+  sqrtPrice: poolState.sqrtPrice,
+  minSqrtPrice: poolState.sqrtMinPrice,
+  maxSqrtPrice: poolState.sqrtMaxPrice,
+  collectFeeMode: poolState.collectFeeMode,
+  tokenAAmount: poolState.tokenAAmount,
+  tokenBAmount: poolState.tokenBAmount,
+  liquidity: poolState.liquidity,
+});
+
+const { instructions } = await cpAmm.addLiquidity({
+  owner: user,
+  pool,
+  position,
+  positionNftAccount,
+  liquidityDelta: depositQuote.liquidityDelta,
+  maxAmountTokenA: depositQuote.actualInputAmount,
+  maxAmountTokenB: depositQuote.outputAmount,
+  tokenAAmountThreshold: depositQuote.actualInputAmount,
+  tokenBAmountThreshold: depositQuote.outputAmount,
+  tokenAMint: poolState.tokenAMint,
+  tokenBMint: poolState.tokenBMint,
+  tokenAVault: poolState.tokenAVault,
+  tokenBVault: poolState.tokenBVault,
+  tokenAProgram: getTokenProgram(poolState.tokenAFlag),
+  tokenBProgram: getTokenProgram(poolState.tokenBFlag),
+});
+
+await send(instructions);
+```
+
+## Remove Liquidity and Close a Position
+
+`removeAllLiquidityAndClosePosition` claims fees and rewards, removes all liquidity and closes the position. It throws while any liquidity is still locked, so it needs the vesting accounts and the current point. The zero thresholds below accept any amount out: set real minimums in production.
+
+```typescript
+const poolState = await cpAmm.fetchPoolState(pool);
+const position = address("...");
+const positionNftAccount = address("...");
+const positionState = await cpAmm.fetchPositionState(position);
+const currentPoint = await getCurrentPoint(
+  rpc,
+  poolState.activationType as ActivationType,
+);
+
+const vestings = (await cpAmm.getAllVestingsByPosition(position)).map(
+  ({ publicKey, account }) => ({
+    account: publicKey,
+    vestingState: account,
+  }),
+);
+
+const { instructions } = await cpAmm.removeAllLiquidityAndClosePosition({
+  owner: user,
+  position,
+  positionNftAccount,
+  poolState,
+  positionState,
+  tokenAAmountThreshold: 0n,
+  tokenBAmountThreshold: 0n,
+  vestings,
+  currentPoint,
+});
+
+await send(instructions);
+```
+
+Use `removeLiquidity` when you only want to remove a specific liquidity delta and keep the position open.
+
+## Claim Position Fees
+
+Fees build up on the position until you claim them. `claimPositionFee2` sends both sides to a `receiver` you choose.
+
+```typescript
+const poolState = await cpAmm.fetchPoolState(pool);
+const userPositions = await cpAmm.getUserPositionByPool(pool, user.address);
+const { position, positionNftAccount } = userPositions[0];
+
+const { instructions } = await cpAmm.claimPositionFee2({
+  receiver: user.address,
+  owner: user,
+  pool,
+  position,
+  positionNftAccount,
+  tokenAMint: poolState.tokenAMint,
+  tokenBMint: poolState.tokenBMint,
+  tokenAVault: poolState.tokenAVault,
+  tokenBVault: poolState.tokenBVault,
+  tokenAProgram: getTokenProgram(poolState.tokenAFlag),
+  tokenBProgram: getTokenProgram(poolState.tokenBFlag),
+});
+
+await send(instructions);
+```
+
+## Lock Liquidity
+
+Locked liquidity keeps earning fees and rewards. `permanentLockPosition` cannot be undone.
+
+```typescript
+const positionNftMint = address("...");
+const position = await derivePositionAddress(positionNftMint);
+const positionNftAccount = await derivePositionNftAccount(positionNftMint);
+const unlockedLiquidity = 1000000000000n;
+
+const { instructions } = await cpAmm.permanentLockPosition({
+  owner: user,
+  pool,
+  position,
+  positionNftAccount,
+  unlockedLiquidity,
+});
+
+await send(instructions);
+```
+
+For a lock that releases over time, use `lockPosition` with a new vesting account. This schedule releases 1000000000000 units of liquidity in four equal parts, one per day on a pool that activates by timestamp. On a slot-activated pool `periodFrequency` counts slots.
+
+```typescript
+const vestingAccount = await generateKeyPairSigner();
+
+const { instructions: vestingInstructions } = await cpAmm.lockPosition({
+  owner: user,
+  payer: user,
+  pool,
+  position,
+  positionNftAccount,
+  cliffPoint: null,
+  periodFrequency: 86_400n,
+  cliffUnlockLiquidity: 0n,
+  liquidityPerPeriod: 250000000000n,
+  numberOfPeriod: 4,
+  vestingAccount,
+});
+
+await send(vestingInstructions);
+```
+
+## Initialize and Claim Rewards
+
+`initializeAndFundReward` opens a reward slot and funds its first campaign in one transaction. The pool creator can do this for slot `0`. Slot `1` needs a Meteora operator.
+
+```typescript
+const rewardMint = address("...");
+const rewardIndex = 0;
+
+const { instructions } = await cpAmm.initializeAndFundReward({
+  rewardIndex,
+  rewardDuration: 86_400n,
+  pool,
+  creator: user,
+  payer: user,
+  rewardMint,
+  carryForward: false,
+  amount: 1_000_000_000n,
+  rewardMintProgram: TOKEN_PROGRAM_ADDRESS,
+});
+
+await send(instructions);
+```
+
+As a position holder, claim with the current pool and position state. Set `isSkipReward` to `true` only to give up a reward held in a frozen vault.
+
+```typescript
+const position = address("...");
+const positionNftAccount = address("...");
+const poolState = await cpAmm.fetchPoolState(pool);
+const positionState = await cpAmm.fetchPositionState(position);
+
+const { instructions: claimInstructions } = await cpAmm.claimReward({
+  user,
+  position,
+  poolState,
+  positionState,
+  positionNftAccount,
+  rewardIndex: 0,
+  isSkipReward: false,
+});
+
+await send(claimInstructions);
+```
+
+Use `initializeReward` plus `fundReward` when initialization and funding should be separate admin actions.
+
+## Create a Customizable Pool
+
+Launch a pool with your own fees and no config. This one starts at price 1 and opens immediately. Its base fee falls from 50% to 0.25% over an hour, with a dynamic fee on top. Set `isLockLiquidity` to lock the first position forever.
+
+```typescript
+const tokenAMint = address("...");
+const tokenBMint = address("...");
+const tokenADecimals = 6;
+const tokenBDecimals = 6;
+
+const tokenAAmount = 1_000_000n * 10n ** BigInt(tokenADecimals);
+const tokenBAmount = 1_000_000n * 10n ** BigInt(tokenBDecimals);
+const initSqrtPrice = getSqrtPriceFromPrice("1", tokenADecimals, tokenBDecimals);
+
+const liquidityDelta = cpAmm.getLiquidityDelta({
+  maxAmountTokenA: tokenAAmount,
+  maxAmountTokenB: tokenBAmount,
+  sqrtPrice: initSqrtPrice,
+  sqrtMinPrice: MIN_SQRT_PRICE,
+  sqrtMaxPrice: MAX_SQRT_PRICE,
+  collectFeeMode: CollectFeeMode.BothToken,
+});
+
+const baseFee = getBaseFeeParams({
+  baseFeeMode: BaseFeeMode.FeeTimeSchedulerExponential,
+  feeTimeSchedulerParam: {
+    startingFeeBps: 5000,
+    endingFeeBps: 25,
+    numberOfPeriod: 60,
+    totalDuration: 3600,
+  },
+});
+
+const poolFees: PoolFeesParams = {
+  baseFee,
+  compoundingFeeBps: 0,
+  padding: 0,
+  dynamicFee: getDynamicFeeParams(25),
+};
+
+const positionNft = await generateKeyPairSigner();
+
+const {
+  instructions,
+  pool: newPool,
+  position: initialPosition,
+} = await cpAmm.createCustomPool({
+  payer: user,
+  creator: user.address,
+  positionNft,
+  tokenAMint,
+  tokenBMint,
+  tokenAAmount,
+  tokenBAmount,
+  sqrtMinPrice: MIN_SQRT_PRICE,
+  sqrtMaxPrice: MAX_SQRT_PRICE,
+  liquidityDelta,
+  initSqrtPrice,
+  poolFees,
+  hasAlphaVault: false,
+  activationType: ActivationType.Timestamp,
+  collectFeeMode: CollectFeeMode.BothToken,
+  activationPoint: null,
+  tokenAProgram: TOKEN_PROGRAM_ADDRESS,
+  tokenBProgram: TOKEN_PROGRAM_ADDRESS,
+  isLockLiquidity: false,
+});
+
+await send(instructions);
+
+console.log({
+  pool: newPool,
+  position: initialPosition,
+});
+```
+
+Use `createPool` instead when you are creating against an existing DAMM v2 config account. Use `createCustomPoolWithDynamicConfig` when your flow needs to create through a dynamic config account.
+
+## Token 2022 Transfer Fee Inputs
+
+If either mint charges a transfer fee, pass its mint account and the current epoch to the quote. Without them the quote ignores the fee.
+
+```typescript
+async function getTransferFeeInfo(mint: Address, tokenProgram: Address) {
+  if (tokenProgram !== TOKEN_2022_PROGRAM_ADDRESS) {
+    return undefined;
+  }
+
+  const [mintAccount, epochInfo] = await Promise.all([
+    fetchMint(rpc, mint),
+    rpc.getEpochInfo().send(),
+  ]);
+
+  return {
+    mint: mintAccount,
+    currentEpoch: epochInfo.epoch,
+  };
+}
+
+const poolState = await cpAmm.fetchPoolState(pool);
+const tokenAProgram = getTokenProgram(poolState.tokenAFlag);
+const tokenBProgram = getTokenProgram(poolState.tokenBFlag);
+
+const quote = cpAmm.getQuote2({
+  inputTokenMint: poolState.tokenAMint,
+  poolState,
+  currentPoint: await getCurrentPoint(
+    rpc,
+    poolState.activationType as ActivationType,
+  ),
+  amountIn: 1_000_000n,
+  slippage: 50, // 0.5%, in basis points
+  swapMode: SwapMode.ExactIn,
+  tokenADecimal: 6,
+  tokenBDecimal: 6,
+  hasReferral: false,
+  inputTokenInfo: await getTransferFeeInfo(poolState.tokenAMint, tokenAProgram),
+  outputTokenInfo: await getTransferFeeInfo(poolState.tokenBMint, tokenBProgram),
+});
+
+console.log(quote.minimumAmountOut?.toString());
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/reference">
+    Every method, PDA helper and fee helper.
+  </Card>
+  <Card title="Program Instructions" icon="list" iconType="solid" href="/developer-guides/damm-v2/program/instructions">
+    Accounts, signers and failure rules behind each builder.
+  </Card>
+</CardGroup>

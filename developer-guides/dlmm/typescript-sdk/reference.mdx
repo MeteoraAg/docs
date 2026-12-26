@@ -1,14 +1,15 @@
 ---
-title: "DLMM TS SDK Reference"
+title: "DLMM TypeScript SDK Reference"
 sidebarTitle: "Reference"
-description: "Understand @meteora-ag/dlmm exports, client methods, pool creation, positions, liquidity, swaps, fees, rewards, and helpers."
-llmsDescription: "Explains the DLMM TypeScript SDK reference based on the public ts-client source. Covers dependencies, program IDs, core types, enums, constants, DLMM.create, static discovery methods, pool creation methods, instance state, pool reads, price helpers, positions, liquidity, swaps, fees, rewards, limit orders, rebalancing, seed liquidity, bin arrays, pool controls, Token 2022 support, helper exports, oracle helpers, limit order wrappers, error handling, and integration notes."
+description: "Look up the real signature of any @meteora-ag/dlmm method, from pool creation and swaps to rebalancing and limit orders."
+llmsDescription: "Explains the DLMM TypeScript SDK reference based on the public ts-client source. Covers the Solana Kit dependency, the generated client, program IDs, core types, enums, constants, DLMM.create, static discovery methods, pool creation methods, instance state, pool reads, price helpers, positions, liquidity, swaps, fees, rewards, limit orders, rebalancing, seed liquidity, bin arrays, pool controls, Token 2022 support, helper exports, oracle helpers, limit order views, error handling and integration notes."
 ---
 
-This page is based on the public `ts-client` source for `@meteora-ag/dlmm`. The package exports the `DLMM` class as its default export, plus helper modules, constants, IDL types, account filters, and low-level wrappers.
+Every method and export of `@meteora-ag/dlmm` 2.0.1. To learn the SDK, start with [Getting Started](/developer-guides/dlmm/typescript-sdk/getting-started). The package exports the `DLMM` class as its default export, plus helper modules, constants, IDL types, account filters, the generated program client and low-level wrappers.
 
 ```typescript
 import DLMM, {
+  ActionType,
   ActivationType,
   CollectFeeMode,
   ConcreteFunctionType,
@@ -16,30 +17,107 @@ import DLMM, {
   ResizeSide,
   StrategyType,
   deriveBinArray,
+  findBinsBelowMinimumLiquidity,
   getBinArrayIndexesCoverage,
-} from "@meteora-ag/dlmm"
+  toAmountsBothSideByStrategy,
+} from "@meteora-ag/dlmm";
+import type {
+  BinArray,
+  BinArrayAccount,
+  BinLiquidity,
+  DlmmRpc,
+  EmissionRate,
+  FeeInfo,
+  GetPositionsOpt,
+  IDynamicOracle,
+  InitializeMultiplePositionAndAddLiquidityByStrategyResponse,
+  InitializeMultiplePositionAndAddLiquidityByStrategyResponse2,
+  LbPairAccount,
+  LbPosition,
+  LimitOrderInfo,
+  Opt,
+  PairLockInfo,
+  ParsedLimitOrderWithPubkey,
+  PlaceLimitOrderParamsArgs,
+  PositionData,
+  PositionInfo,
+  PresetParameter,
+  PresetParameter2,
+  ProgramAccount,
+  RebalancePositionBinArrayRentalCostQuote,
+  RebalancePositionResponse,
+  RebalanceWithDeposit,
+  RebalanceWithWithdraw,
+  RemainingAccountsInfoSlice,
+  SeedLiquidityResponse,
+  SeedLiquiditySingleBinResponse,
+  StrategyParameters,
+  SwapExactOutParams,
+  SwapParams,
+  SwapQuote,
+  SwapQuoteExactOut,
+  SwapWithPriceImpactParams,
+  TAddLiquidityParams,
+  TAddLiquidityParamsByStrategy,
+  TInitializePositionAndAddLiquidityParams,
+  TInitializePositionAndAddLiquidityParamsByStrategy,
+  TQuoteCreatePositionParams,
+  sParameters,
+  vParameters,
+} from "@meteora-ag/dlmm";
+import { address, createSolanaRpc, generateKeyPairSigner } from "@solana/kit";
+import type {
+  AccountMeta,
+  Address,
+  Instruction,
+  TransactionSigner,
+} from "@solana/kit";
+import type Decimal from "decimal.js";
+
+const rpc: DlmmRpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+const poolAddress = address("ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq");
+const user = await generateKeyPairSigner();
 ```
+
+The signature blocks below list static methods under `DlmmStatic`, which you call as `DLMM.method`, and instance methods under `DlmmInstance`, which you call on a pool client. `/* = value */` marks a default.
 
 ## Dependencies
 
-Important runtime dependencies:
-
 | Package | Use |
 | --- | --- |
-| `@coral-xyz/anchor` | Program client, BN, IDL-derived types. |
-| `@solana/web3.js` | Connections, transactions, instructions, public keys. |
-| `@solana/spl-token` | ATA creation, Token and Token-2022 account handling, transfer fee and transfer hook data. |
-| `decimal.js` | Price, fee, and UI conversion arithmetic. |
+| `@solana/kit` | Peer dependency. RPC, addresses, signers and instructions. |
+| `@solana-program/system`, `@solana-program/token-2022` | System transfers, ATA creation, mint and token account handling, transfer fee and transfer hook data. |
+| `decimal.js` | Price, fee and UI conversion arithmetic. |
+
+Users of `@solana/web3.js` can stay on `@meteora-ag/dlmm@1.9.17`.
+
+## Calling Conventions
+
+| Topic | Rule |
+| --- | --- |
+| RPC | `DLMM.create`, `DLMM.createMultiple` and the static readers take a Kit RPC, typed as `DlmmRpc`. |
+| Values | Keys are an `Address`. Values of 64 bits or wider are a `bigint`. Bin ids, bin step, base factor, fee basis points and slippage are a `number`. |
+| Signers | A parameter whose account signs is a `TransactionSigner`, which the builder attaches to its instructions. |
+| Builders | Return `{ instructions }` for one transaction, or `{ instructions }[]` for several. `initializeBinArrays` returns `Instruction[]`. |
+| Sending | The caller sets the fee payer, lifetime and compute unit limit, then signs and sends. The SDK adds no compute budget instructions. |
+
+## Generated Client
+
+The package also exports a client generated from the program IDL with Codama. It covers every instruction, account and event of the program, including what `DLMM` does not wrap.
+
+| Export | Use |
+| --- | --- |
+| `get<Name>Instruction`, `get<Name>InstructionAsync` | Build an instruction. |
+| `parse<Name>Instruction`, `parseLbClmmInstruction`, `identifyLbClmmInstruction` | Parse and identify instructions. |
+| `fetch<Name>`, `fetchAll<Name>`, `decode<Name>` | Read and decode accounts. |
+| `<NAME>_DISCRIMINATOR` | Check an account discriminator. The `fetch` and `decode` functions do not check the owner or discriminator. |
+| `LB_CLMM_ERROR__<NAME>`, `isLbClmmError` | Program errors. |
+
+The generated builders take the accounts the IDL names. Append remaining accounts, such as bin arrays and transfer hook accounts, yourself.
 
 ## Program IDs
 
-```typescript
-LBCLMM_PROGRAM_IDS = {
-  devnet: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-  localhost: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-  "mainnet-beta": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-}
-```
+`LBCLMM_PROGRAM_IDS` maps `devnet`, `localhost` and `mainnet-beta` to `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`.
 
 `localhost` is an SDK constant for local test harnesses. From `1.9.16` it is `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`, the program ID of local program builds since 0.13.0. Earlier versions use `LbVRzDTvBDEcrthxfZ4RL6yiq3uZw8bS6MwtdY6UhFQ`.
 
@@ -47,10 +125,10 @@ Pass `opt` to most static methods and `DLMM.create` when you need a non-default 
 
 ```typescript
 type Opt = {
-  cluster?: Cluster | "localhost"
-  programId?: PublicKey
-  skipSolWrappingOperation?: boolean
-}
+  cluster?: "devnet" | "mainnet-beta" | "localhost";
+  programAddress?: Address;
+  skipSolWrappingOperation?: boolean;
+};
 ```
 
 `skipSolWrappingOperation` is useful when another integration, such as a zap flow, manages wrapped SOL accounts itself.
@@ -59,23 +137,23 @@ type Opt = {
 
 | Type | Description |
 | --- | --- |
-| `ClmmProgram` | Anchor `Program&lt;LbClmm&gt;`. |
-| `LbPair`, `LbPairAccount` | Pool account state and Anchor account wrapper. |
+| `DlmmRpc` | Kit RPC with the account read methods the SDK needs. |
+| `LbPair`, `LbPairAccount` | Pool account state, and the state with its address (`ProgramAccount<LbPair>`). |
 | `Bin`, `BinArray`, `BinArrayAccount` | Bin and bin array state. |
 | `BinArrayBitmapExtensionAccount` | Bitmap extension account wrapper. |
 | `PositionV2`, `LbPosition`, `PositionInfo`, `PositionData` | Position account and SDK-normalized position data. |
 | `LimitOrder`, `ParsedLimitOrderWithPubkey` | Limit order account and parsed SDK view. |
-| `TokenReserve` | Mint, reserve, raw balance, token program owner, and transfer-hook metas. |
+| `TokenReserve` | `publicKey` (mint address), `reserve`, `mint` (`Account<Mint>`), `amount`, `owner` (token program), `transferHookAccountMetas`. |
 | `SwapQuote`, `SwapQuoteExactOut` | Exact-in and exact-out quote result types. |
 | `FeeInfo`, `EmissionRate` | Current pool fee and reward emission views. |
-| `StrategyParameters` | Position/liquidity strategy input. |
+| `StrategyParameters` | Range and shape of a deposit. |
 
 ```typescript
 interface StrategyParameters {
-  maxBinId: number
-  minBinId: number
-  strategyType: StrategyType
-  singleSidedX?: boolean
+  maxBinId: number;
+  minBinId: number;
+  strategyType: StrategyType;
+  singleSidedX?: boolean;
 }
 ```
 
@@ -94,6 +172,8 @@ interface StrategyParameters {
 | `ShrinkMode` | `ShrinkBoth`, `NoShrinkLeft`, `NoShrinkRight`, `NoShrinkBoth` |
 | `ResizeSide` | `Lower`, `Upper` |
 | `ActionType` | `Liquidity`, `Reward` |
+| `ProgramStrategyType` | The program's strategy type enum, such as `SpotOneSide` or `SpotImBalanced`. |
+| `PositionPermission`, `LimitOrderStatus` | `ClaimFee`; `NotFilled`, `PartialFilled`, `Fulfilled`. |
 
 ## Important Constants
 
@@ -102,6 +182,7 @@ interface StrategyParameters {
 | `BASIS_POINT_MAX` | `10000`. Used for bps calculations. |
 | `FEE_PRECISION` | Program fee precision. |
 | `MAX_FEE_RATE` | Maximum fee rate in program precision. |
+| `DEFAULT_ADDRESS`, `NATIVE_MINT`, `LAMPORTS_PER_SOL` | Common addresses and units. |
 | `BIN_ARRAY_DEFAULT_VERSION` | Current bin array layout version. |
 | `MAX_BINS_PER_POSITION` / `POSITION_MAX_LENGTH` | Maximum dynamic position width. |
 | `MAX_RESIZE_LENGTH` | Maximum position resize increment per instruction. |
@@ -110,122 +191,197 @@ interface StrategyParameters {
 | `MAX_EXTRA_BIN_ARRAYS` | Maximum extra bin arrays quote helpers may include. |
 | `MAX_BIN_PER_LIMIT_ORDER` | Maximum bins allowed in one limit order account. |
 | `LIMIT_ORDER_FEE_SHARE` | Program constant for limit order fee share. |
-| `MINIMUM_LIQUIDITY` | Minimum liquidity shares a position must keep in each bin it holds liquidity in, `2^64` from program 0.13.1. Added in `1.9.16`. |
+| `MINIMUM_LIQUIDITY` | Minimum liquidity shares a position must keep in each bin it holds liquidity in, `2^64`. Added in `1.9.16`. |
 | `MAX_CLAIM_ALL_ALLOWED` | Claim-all transaction chunk size. |
 
-The SDK also exports approximate rent constants such as `BIN_ARRAY_FEE`, `POSITION_FEE`, `POOL_FEE`, `TOKEN_ACCOUNT_FEE`, and `BIN_ARRAY_BITMAP_FEE`, plus BN versions of those amounts.
+The SDK also exports approximate rent constants such as `BIN_ARRAY_FEE`, `POSITION_FEE`, `POOL_FEE`, `TOKEN_ACCOUNT_FEE` and `BIN_ARRAY_BITMAP_FEE`, plus `bigint` versions of those amounts with a `_BN` suffix.
 
-## Creating A Client
+## Creating a Client
 
 ### `DLMM.create`
 
 ```typescript
-static create(
-  connection: Connection,
-  dlmm: PublicKey,
-  opt?: Opt,
-): Promise<DLMM>
-```
-
-Creates one hydrated `DLMM` pool client. It fetches:
-
-- `LbPair`
-- `BinArrayBitmapExtension`, if initialized
-- `SYSVAR_CLOCK`
-- reserve token accounts
-- token X/Y mint accounts
-- reward vaults and reward mint accounts
-- Token-2022 transfer-hook extra account metas for pool and reward mints
-
-```typescript
-const pool = await DLMM.create(connection, poolAddress, {
-  cluster: "mainnet-beta",
-})
-```
-
-### `DLMM.createMultiple`
-
-```typescript
-static createMultiple(
-  connection: Connection,
-  dlmmList: PublicKey[],
-  opt?: Opt,
-): Promise<DLMM[]>
-```
-
-Batch version of `create`. Prefer this for dashboards, portfolio pages, routing, or any flow loading multiple pools. It batches pool, reserve, mint, reward, bitmap, and transfer-hook reads.
-
-## Static Discovery Methods
-
-| Method | Signature | Description |
-| --- | --- | --- |
-| `getLbPairs` | `(connection, opt?) =&gt; Promise&lt;LbPairAccount[]&gt;` | Fetches all `LbPair` accounts from the configured program. Requires RPC support for `getProgramAccounts`. |
-| `getPairPubkeyIfExists` | `(connection, tokenX, tokenY, binStep, baseFactor, baseFeePowerFactor, concreteFunctionType?, collectFeeMode?, opt?) =&gt; Promise&lt;PublicKey | null&gt;` | Checks v2 PDA, legacy PDA, and `PresetParameter2`-derived candidate pool addresses. `concreteFunctionType` defaults to `LimitOrder` from `1.9.16`, and to `LiquidityMining` in earlier versions. |
-| `getCustomizablePermissionlessLbPairIfExists` | `(connection, tokenX, tokenY, opt?) =&gt; Promise&lt;PublicKey | null&gt;` | Checks the customizable permissionless pool PDA for a token pair. |
-| `getAllPresetParameters` | `(connection, opt?) =&gt; Promise&lt;{ presetParameter; presetParameter2 }&gt;` | Fetches legacy and v2 preset parameter accounts. |
-| `getAllLbPairPositionsByUser` | `(connection, userPubKey, opt?, getPositionsOpt?) =&gt; Promise&lt;Map&lt;string, PositionInfo&gt;&gt;` | Fetches every `PositionV2` owned by a user, groups by pool, loads bin arrays and pool accounts, and returns processed position data. |
-| `getPricePerLamport` | `(baseTokenDecimal, quoteTokenDecimal, price) =&gt; string` | Converts UI price to price-per-lamport. |
-| `getBinIdFromPrice` | `(price, binStep, min) =&gt; number` | Converts price to bin ID. `min` controls rounding side. |
-| `calculateFeeInfo` | `(baseFactor, binStep, protocolShare, baseFeePowerFactor?) =&gt; FeeInfo` | Computes base/max/protocol fee percentages from fee parameters. |
-| `updateVolatilityAccumulator` | `(vParameter, sParameter, activeId) =&gt; void` | In-memory helper used by quote simulation. |
-| `updateReference` | `(activeId, vParameter, sParameter, currentTimestamp) =&gt; void` | In-memory helper used by quote simulation. |
-
-`getPositionsOpt` supports chunked position loading:
-
-```typescript
-type GetPositionsOpt = {
-  chunkSize?: number
-  onChunkFetched?: ChunkCallback
-  isParallelExecution?: boolean
+interface DlmmStatic {
+  create(rpc: DlmmRpc, dlmm: Address, opt?: Opt): Promise<DLMM>;
+  createMultiple(rpc: DlmmRpc, dlmmList: Address[], opt?: Opt): Promise<DLMM[]>;
 }
 ```
 
+`create` returns one hydrated `DLMM` pool client. It fetches:
+
+- `LbPair`
+- `BinArrayBitmapExtension`, if initialized
+- the clock sysvar
+- reserve token accounts
+- the mint accounts of token X and token Y
+- reward vaults and reward mint accounts
+- Token 2022 transfer hook account metas for pool and reward mints
+
+To load several pools, such as for a dashboard, a portfolio page or a router, use `createMultiple`. It batches the same reads.
+
+```typescript
+const pool = await DLMM.create(rpc, poolAddress, {
+  cluster: "mainnet-beta",
+});
+```
+
+## Static Discovery Methods
+
+| Method | Description |
+| --- | --- |
+| `getLbPairs` | Fetches all `LbPair` accounts from the configured program. Requires RPC support for `getProgramAccounts`. |
+| `getPairPubkeyIfExists` | Finds an existing pool among the permissionless pool addresses. `concreteFunctionType` defaults to `LimitOrder`. |
+| `getCustomizablePermissionlessLbPairIfExists` | Checks the customizable permissionless pool PDA for a token pair. |
+| `getAllPresetParameters` | Fetches legacy and v2 preset parameter accounts. |
+| `getAllLbPairPositionsByUser` | Every position a user owns, keyed by pool address. |
+| `getPositionsByUserAndTokenAddress` | A user's positions in pools that hold a token mint. |
+| `getLimitOrdersByUserAndTokenAddress` | A user's limit orders in pools that hold a token mint, grouped by pool. |
+| `getPricePerLamport` | Converts UI price to price per lamport. |
+| `getBinIdFromPrice` | Converts price to bin ID. `min` controls rounding side. |
+| `calculateFeeInfo` | Computes base and max fee percentages from fee parameters. |
+| `updateVolatilityAccumulator` | In-memory helper used by quote simulation. |
+| `updateReference` | In-memory helper used by quote simulation. |
+
+```typescript
+interface DlmmStatic {
+  getLbPairs(rpc: DlmmRpc, opt?: Opt): Promise<LbPairAccount[]>;
+  getPairPubkeyIfExists(
+    rpc: DlmmRpc,
+    tokenX: Address,
+    tokenY: Address,
+    binStep: number,
+    baseFactor: number,
+    baseFeePowerFactor: number,
+    concreteFunctionType?: ConcreteFunctionType,
+    collectFeeMode?: CollectFeeMode,
+    opt?: Opt,
+  ): Promise<Address | null>;
+  getCustomizablePermissionlessLbPairIfExists(
+    rpc: DlmmRpc,
+    tokenX: Address,
+    tokenY: Address,
+    opt?: Opt,
+  ): Promise<Address | null>;
+  getAllPresetParameters(
+    rpc: DlmmRpc,
+    opt?: Opt,
+  ): Promise<{ presetParameter: ProgramAccount<PresetParameter>[]; presetParameter2: ProgramAccount<PresetParameter2>[] }>;
+  getAllLbPairPositionsByUser(
+    rpc: DlmmRpc,
+    userPubKey: Address,
+    opt?: Opt,
+    getPositionsOpt?: GetPositionsOpt,
+  ): Promise<Map<string, PositionInfo>>;
+  getPositionsByUserAndTokenAddress(
+    rpc: DlmmRpc,
+    userPubKey: Address,
+    tokenMint: Address,
+    opt?: Opt,
+    getPositionsOpt?: GetPositionsOpt,
+  ): Promise<Map<string, PositionInfo>>;
+  getLimitOrdersByUserAndTokenAddress(
+    rpc: DlmmRpc,
+    userPubKey: Address,
+    tokenMint: Address,
+    opt?: Opt,
+  ): Promise<Map<string, LimitOrderInfo>>;
+  getPricePerLamport(
+    tokenXDecimal: number,
+    tokenYDecimal: number,
+    price: number,
+  ): string;
+  calculateFeeInfo(
+    baseFactor: number | string,
+    binStep: number | string,
+    baseFeePowerFactor?: number | string,
+  ): Omit<FeeInfo, "protocolFeePercentage">;
+  updateVolatilityAccumulator(
+    vParameter: vParameters,
+    sParameter: sParameters,
+    activeId: number,
+  ): void;
+  updateReference(
+    activeId: number,
+    vParameter: vParameters,
+    sParameter: sParameters,
+    currentTimestamp: number,
+  ): void;
+  getBinIdFromPrice(
+    price: string | number | Decimal,
+    binStep: number,
+    min: boolean,
+  ): number;
+}
+```
+
+`getPositionsOpt` loads positions in chunks: `chunkSize`, an `onChunkFetched` callback and `isParallelExecution`.
+
 ## Pool Creation Methods
 
-Creation helpers return unsigned `Transaction` objects. The caller still signs and sends.
+Creation helpers are static and return `Promise<{ instructions }>`. The signer you pass pays for the pool.
 
 | Method | Underlying instruction | Token support | Notes |
 | --- | --- | --- | --- |
-| `createLbPair` | `initialize_lb_pair` | SPL Token only | Legacy permissionless creation. Requires `binStep`, `baseFactor`, and legacy `presetParameter`. |
-| `createLbPair2` | `initialize_lb_pair2` | SPL Token and Token-2022 | Current permissionless path. Reads `PresetParameter2`, token badges, token program IDs, and derives pool PDA from preset parameter. From program release 0.13.1, the transaction fails with `Deprecated` when the preset's `concreteFunctionType` is `LiquidityMining`. |
-| `createCustomizablePermissionlessLbPair` | `initialize_customizable_permissionless_lb_pair` | SPL Token only | Creator-configurable pool. Throws if computed base fee power factor overflows legacy path. |
-| `createCustomizablePermissionlessLbPair2` | `initialize_customizable_permissionless_lb_pair2` | SPL Token and Token-2022 | Current customizable path. Supports `ConcreteFunctionType` and `CollectFeeMode`. From program release 0.13.1, only `ConcreteFunctionType.LimitOrder` is accepted. |
-
-### `createLbPair2`
+| `createLbPair` | `initialize_lb_pair` | SPL Token only | Legacy permissionless creation. Requires `binStep`, `baseFactor` and legacy `presetParameter`. |
+| `createLbPair2` | `initialize_lb_pair2` | SPL Token and Token 2022 | Current permissionless path. Reads `PresetParameter2` and token badges. The transaction fails with `Deprecated` when the preset's `concreteFunctionType` is `LiquidityMining`. |
+| `createCustomizablePermissionlessLbPair` | `initialize_customizable_permissionless_lb_pair` | SPL Token only | Creator-configurable pool. Throws if the computed base fee power factor overflows the legacy path. |
+| `createCustomizablePermissionlessLbPair2` | `initialize_customizable_permissionless_lb_pair2` | SPL Token and Token 2022 | Current customizable path. Supports `ConcreteFunctionType` and `CollectFeeMode`. Only `ConcreteFunctionType.LimitOrder` is accepted. |
 
 ```typescript
-static createLbPair2(
-  connection: Connection,
-  funder: PublicKey,
-  tokenX: PublicKey,
-  tokenY: PublicKey,
-  presetParameter: PublicKey,
-  activeId: BN,
-  opt?: Opt,
-): Promise<Transaction>
-```
-
-Use this for new permissionless pools when you already know the `PresetParameter2` account.
-
-### `createCustomizablePermissionlessLbPair2`
-
-```typescript
-static createCustomizablePermissionlessLbPair2(
-  connection: Connection,
-  binStep: BN,
-  tokenX: PublicKey,
-  tokenY: PublicKey,
-  activeId: BN,
-  feeBps: BN,
-  activationType: ActivationType,
-  hasAlphaVault: boolean,
-  creatorKey: PublicKey,
-  activationPoint?: BN,
-  creatorPoolOnOffControl?: boolean,
-  concreteFunctionType?: ConcreteFunctionType,
-  collectFeeMode?: CollectFeeMode,
-  opt?: Opt,
-): Promise<Transaction>
+interface DlmmStatic {
+  createLbPair(
+    rpc: DlmmRpc,
+    funder: TransactionSigner,
+    tokenX: Address,
+    tokenY: Address,
+    binStep: number,
+    baseFactor: number,
+    presetParameter: Address,
+    activeId: number,
+    opt?: Opt,
+  ): Promise<{ instructions: Instruction[] }>;
+  createLbPair2(
+    rpc: DlmmRpc,
+    funder: TransactionSigner,
+    tokenX: Address,
+    tokenY: Address,
+    presetParameter: Address,
+    activeId: number,
+    opt?: Opt,
+  ): Promise<{ instructions: Instruction[] }>;
+  createCustomizablePermissionlessLbPair(
+    rpc: DlmmRpc,
+    binStep: number,
+    tokenX: Address,
+    tokenY: Address,
+    activeId: number,
+    feeBps: number,
+    activationType: ActivationType,
+    hasAlphaVault: boolean,
+    creatorKey: TransactionSigner,
+    activationPoint?: bigint,
+    creatorPoolOnOffControl?: boolean,
+    concreteFunctionType?: ConcreteFunctionType,
+    collectFeeMode?: CollectFeeMode,
+    opt?: Opt,
+  ): Promise<{ instructions: Instruction[] }>;
+  createCustomizablePermissionlessLbPair2(
+    rpc: DlmmRpc,
+    binStep: number,
+    tokenX: Address,
+    tokenY: Address,
+    activeId: number,
+    feeBps: number,
+    activationType: ActivationType,
+    hasAlphaVault: boolean,
+    creatorKey: TransactionSigner,
+    activationPoint?: bigint,
+    creatorPoolOnOffControl?: boolean,
+    concreteFunctionType?: ConcreteFunctionType,
+    collectFeeMode?: CollectFeeMode,
+    opt?: Opt,
+  ): Promise<{ instructions: Instruction[] }>;
+}
 ```
 
 Defaults:
@@ -234,161 +390,333 @@ Defaults:
 - `collectFeeMode`: `CollectFeeMode.InputOnly`
 - `creatorPoolOnOffControl`: `false`
 
-When either token is native SOL and `skipSolWrappingOperation` is not set, the SDK adds temporary wrap and unwrap instructions.
-
 ## Instance State
 
 Each `DLMM` instance exposes these public fields:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `pubkey` | `PublicKey` | Pool address. |
-| `program` | `ClmmProgram` | Anchor program client. |
+| `pubkey` | `Address` | Pool address. |
+| `rpc` | `DlmmRpc` | The RPC the client reads with. |
+| `programAddress` | `Address` | DLMM program address. |
 | `lbPair` | `LbPair` | Current pool account state. |
 | `binArrayBitmapExtension` | `BinArrayBitmapExtensionAccount | null` | Bitmap extension account if present. |
-| `tokenX`, `tokenY` | `TokenReserve` | Pool token mint/reserve metadata. |
+| `tokenX`, `tokenY` | `TokenReserve` | Mint and reserve of each pool token. |
 | `rewards` | `(TokenReserve | null)[]` | Up to two reward token reserves. |
-| `clock` | `Clock` | Clock state loaded when the client was created/refetched. |
+| `clock` | `Clock` | Clock read when the client was created or last refetched. |
 
 Call `refetchStates()` after sending transactions if you need the client to reflect current pool state.
 
 ## Reading Pool State
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `refetchStates` | `() =&gt; Promise&lt;void&gt;` | Reloads pool, bitmap, reserves, rewards, token mints, transfer hooks, and clock. |
-| `getLbPairLockInfo` | `(lockDurationOpt?, getPositionsOpt?) =&gt; Promise&lt;PairLockInfo&gt;` | Finds positions whose `lockReleasePoint` is greater than the current slot/timestamp plus optional duration. |
-| `getBinArrays` | `() =&gt; Promise&lt;BinArrayAccount[]&gt;` | Fetches initialized bin arrays tracked by pool bitmap and bitmap extension. |
-| `getBinArrayForSwap` | `(swapForY, count?) =&gt; Promise&lt;BinArrayAccount[]&gt;` | Fetches bin arrays from the active bin in the swap direction. |
-| `getBinsAroundActiveBin` | `(numberOfBinsToTheLeft, numberOfBinsToTheRight) =&gt; Promise&lt;{ activeBin; bins }&gt;` | Reads a window of bins around `activeId`. |
-| `getBinsBetweenMinAndMaxPrice` | `(minPrice, maxPrice) =&gt; Promise&lt;BinLiquidity[]&gt;` | Reads bins in a UI price range. |
-| `getBinsBetweenLowerAndUpperBound` | `(lowerBinId, upperBinId) =&gt; Promise&lt;BinLiquidity[]&gt;` | Reads bins in an absolute bin range. |
-| `getActiveBin` | `() =&gt; Promise&lt;BinLiquidity&gt;` | Returns processed active-bin liquidity. |
-| `getFeeInfo` | `() =&gt; FeeInfo` | Returns base, max, and protocol fee percentages. |
-| `getDynamicFee` | `() =&gt; Decimal` | Returns current variable fee percentage. |
-| `getEmissionRate` | `() =&gt; EmissionRate` | Returns reward emissions for reward slots. |
-| `getOracle` | `() =&gt; Promise&lt;IDynamicOracle&gt;` | Wraps the oracle account for observation and TWAP reads. |
-| `increaseOracleLength` | `(lengthToAdd, funder) =&gt; Promise&lt;Transaction&gt;` | Builds a transaction to increase oracle account length. |
+| Method | Description |
+| --- | --- |
+| `refetchStates` | Reloads pool, bitmap, reserves, rewards, token mints, transfer hooks and clock. |
+| `getLbPairLockInfo` | Finds positions whose `lockReleasePoint` is later than the current slot or timestamp plus an optional duration. |
+| `getBinArrays` | Fetches initialized bin arrays tracked by pool bitmap and bitmap extension. |
+| `getBinArrayForSwap` | Fetches bin arrays from the active bin in the swap direction. |
+| `getBinsAroundActiveBin` | Reads a window of bins around `activeId`. |
+| `getBinsBetweenMinAndMaxPrice` | Reads bins in a UI price range. |
+| `getBinsBetweenLowerAndUpperBound` | Reads bins in an absolute bin range. |
+| `getActiveBin` | Returns processed active-bin liquidity. |
+| `getFeeInfo` | Returns base, max and protocol fee percentages. |
+| `getDynamicFee` | Returns current variable fee percentage. |
+| `getEmissionRate` | Returns reward emissions for reward slots. |
+| `getOracle` | Wraps the oracle account for observation and TWAP reads. |
+| `increaseOracleLength` | Increases the oracle account length. `lengthToAdd` is a `bigint`. |
+
+```typescript
+interface DlmmInstance {
+  refetchStates(): Promise<void>;
+  getLbPairLockInfo(
+    lockDurationOpt?: number,
+    getPositionsOpt?: GetPositionsOpt,
+  ): Promise<PairLockInfo>;
+  getBinArrays(): Promise<BinArrayAccount[]>;
+  getBinArrayForSwap(
+    swapForY: boolean,
+    count?: number /* = 4 */,
+  ): Promise<BinArrayAccount[]>;
+  getBinsAroundActiveBin(
+    numberOfBinsToTheLeft: number,
+    numberOfBinsToTheRight: number,
+  ): Promise<{ activeBin: number; bins: BinLiquidity[] }>;
+  getBinsBetweenMinAndMaxPrice(
+    minPrice: number,
+    maxPrice: number,
+  ): Promise<{ activeBin: number; bins: BinLiquidity[] }>;
+  getBinsBetweenLowerAndUpperBound(
+    lowerBinId: number,
+    upperBinId: number,
+    lowerBinArray?: BinArray,
+    upperBinArray?: BinArray,
+  ): Promise<{ activeBin: number; bins: BinLiquidity[] }>;
+  getActiveBin(): Promise<BinLiquidity>;
+  getFeeInfo(): FeeInfo;
+  getDynamicFee(): Decimal;
+  getEmissionRate(): EmissionRate;
+  getOracle(): Promise<IDynamicOracle>;
+  increaseOracleLength(
+    lengthToAdd: bigint,
+    funder: TransactionSigner,
+  ): Promise<{ instructions: Instruction[] }>;
+}
+```
 
 ## Price Helpers
 
 | Method | Description |
 | --- | --- |
 | `toPricePerLamport(price)` | Converts UI token price using the pool token decimals. |
+| `toPricePerLamportScale(price)`, `fromPricePerLamportScale(pricePerLamport)` | The same conversions with the Token 2022 scaled UI amount multiplier applied. |
 | `fromPricePerLamport(pricePerLamport)` | Converts price-per-lamport into UI token price. |
 | `getBinIdFromPrice(price, min)` | Pool-aware bin ID conversion using the pool `binStep`. |
-| `getMaxPriceInBinArrays(binArrayAccounts)` | Finds the max price with token X liquidity in a set of bin arrays. |
+| `getMaxPriceInBinArrays(binArrayAccounts)` | Price of the highest bin with token X to buy, ask-side limit orders included, or `null`. Returns a promise. |
+
+```typescript
+interface DlmmInstance {
+  getBinIdFromPrice(price: number, min: boolean): number;
+  toPricePerLamport(price: number): string;
+  fromPricePerLamport(pricePerLamport: number): string;
+  toPricePerLamportScale(price: number): string;
+  fromPricePerLamportScale(pricePerLamport: number): string;
+  getMaxPriceInBinArrays(
+    binArrayAccounts: BinArrayAccount[],
+  ): Promise<string | null>;
+}
+```
 
 Example:
 
 ```typescript
-const activeBin = await pool.getActiveBin()
-const price = pool.fromPricePerLamport(Number(activeBin.price))
-const binId = pool.getBinIdFromPrice(Number(price), true)
+const pool = await DLMM.create(rpc, poolAddress);
+const activeBin = await pool.getActiveBin();
+const price = pool.fromPricePerLamport(Number(activeBin.price));
+const binId = pool.getBinIdFromPrice(Number(price), true);
 ```
 
 ## Positions
 
 ### Querying Positions
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `getPosition` | `(positionPubKey) =&gt; Promise&lt;LbPosition&gt;` | Fetches one position, loads covered bin arrays, and returns processed balances, fees, rewards, and per-bin data. |
-| `getPositionsByUserAndLbPair` | `(userPubKey?, getPositionsOpt?) =&gt; Promise&lt;{ activeBin; userPositions }&gt;` | Fetches user positions for this pool. If no user is provided, returns only `activeBin` and an empty array. |
-| `DLMM.getAllLbPairPositionsByUser` | Static | Fetches positions across all pools and returns a map keyed by pool address. |
+| Method | Description |
+| --- | --- |
+| `getPosition` | Fetches one position, loads covered bin arrays and returns processed balances, fees, rewards and per-bin data. |
+| `getPositionsByUserAndLbPair` | Fetches user positions for this pool. If no user is provided, returns only `activeBin` and an empty array. |
+| `DLMM.getAllLbPairPositionsByUser` | Fetches positions across all pools and returns a map keyed by pool address. |
 
 `PositionData` includes:
 
-- total token X/Y amounts
+- total amounts of token X and token Y
 - per-bin position data
 - fees and rewards
-- transfer-fee-excluded amounts
+- the same amounts after the token transfer fee
 - owner and fee owner
-- claimed fee/reward totals
+- total fees and rewards claimed
+
+```typescript
+interface DlmmInstance {
+  getPosition(positionPubKey: Address): Promise<LbPosition>;
+  getPositionsByUserAndLbPair(
+    userPubKey?: Address,
+    getPositionsOpt?: GetPositionsOpt,
+  ): Promise<{ activeBin: BinLiquidity; userPositions: LbPosition[] }>;
+}
+```
 
 ### Creating Positions
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `createEmptyPosition` | `({ positionPubKey, minBinId, maxBinId, user }) =&gt; Promise&lt;Transaction&gt;` | Initializes a legacy-width position and needed bin arrays. |
-| `createExtendedEmptyPosition` | `(lowerBinId, upperBinId, position, owner) =&gt; Promise&lt;Transaction&gt;` | Creates a position and adds extension instructions for wide ranges. |
-| `initializePositionByOperator` | `({ lowerBinId, positionWidth, owner, feeOwner, base, operator, payer, lockReleasePoint }) =&gt; Promise&lt;Transaction&gt;` | Creates an operator-managed PDA position with fee owner and lock release point. |
-| `quoteCreatePosition` | `({ strategy }) =&gt; Promise&lt;QuoteCreatePositionResult&gt;` | Estimates position count, position rent, realloc cost, bitmap extension cost, bin array count, and transaction count. |
-| `quoteExtendPosition` | `(currentMinBinId, currentMaxBinId, binCountToExpand) =&gt; Promise&lt;{ positionExtendCost; binArrayCost }&gt;` | Estimates rent and bin array costs for extension. |
+| Method | Description |
+| --- | --- |
+| `createEmptyPosition` | Initializes a position and needed bin arrays. |
+| `createExtendedEmptyPosition` | Creates a position and adds extension instructions for wide ranges. |
+| `initializePositionByOperator` | Creates an operator-managed PDA position with fee owner and lock release point. |
+| `quoteCreatePosition` | Estimates position count, position rent, realloc cost, bitmap extension cost, bin array count and transaction count. |
+| `quoteExtendPosition` | Estimates rent and bin array costs for extension. |
 
-### Resizing And Closing Positions
+`positionPubKey`, `position` and `base` are signers. `owner` in `initializePositionByOperator` is an `Address`.
+
+```typescript
+interface DlmmInstance {
+  createEmptyPosition(params: {
+    positionPubKey: TransactionSigner;
+    minBinId: number;
+    maxBinId: number;
+    user: TransactionSigner;
+  }): Promise<{ instructions: Instruction[] }>;
+  createExtendedEmptyPosition(
+    lowerBinid: number,
+    upperBinId: number,
+    position: TransactionSigner,
+    owner: TransactionSigner,
+  ): Promise<{ instructions: Instruction[] }>;
+  initializePositionByOperator(params: {
+    lowerBinId: number;
+    positionWidth: number;
+    owner: Address;
+    feeOwner: Address;
+    operator: TransactionSigner;
+    payer: TransactionSigner;
+    base: TransactionSigner;
+    lockReleasePoint: bigint;
+  }): Promise<{ instructions: Instruction[] }>;
+  quoteCreatePosition(
+    params: TQuoteCreatePositionParams,
+  ): Promise<{ positionCount: number; positionCost: number; positionReallocCost: number; bitmapExtensionCost: number; binArraysCount: number; binArrayCost: number; transactionCount: number }>;
+  quoteExtendPosition(
+    currentMinBinId: number,
+    currentMaxBinId: number,
+    binCountToExpand: number,
+  ): Promise<{ positionExtendCost: Decimal; binArrayCost: Decimal }>;
+}
+```
+
+### Resizing and Closing Positions
 
 | Method | Description |
 | --- | --- |
-| `increasePositionLength(position, side, length, funder, allowParallelExecution?)` | Builds one or more transactions to extend lower or upper side. The final width is capped at `POSITION_MAX_LENGTH`. |
-| `decreasePositionLength(position, side, length, allowParallelExecution?)` | Builds one or more transactions to shrink an empty lower or upper segment. The position keeps at least one bin. |
+| `increasePositionLength(position, side, length, funder, owner, allowParallelExecution?)` | Extends the lower or upper side, up to `POSITION_MAX_LENGTH`. |
+| `decreasePositionLength(position, side, length, owner, allowParallelExecution?)` | Shrinks an empty lower or upper segment. The position keeps at least one bin. |
 | `closePosition({ owner, position })` | Closes a position with `closePosition2`. |
-| `closePositionIfEmpty({ owner, position })` | Closes only when empty; otherwise the program no-ops/fails according to program rules. |
+| `closePositionIfEmpty({ owner, position })` | Closes only when empty. |
 | `enablePositionPermissionlessClaimFee({ position, owner })` | Sets the position permission bit for permissionless fee claiming. |
+
+`position` is an `LbPosition` for the close methods and an `Address` for the others.
+
+```typescript
+interface DlmmInstance {
+  increasePositionLength(
+    position: Address,
+    side: ResizeSide,
+    length: number,
+    funder: TransactionSigner,
+    owner: TransactionSigner,
+    allowParallelExecution?: boolean /* = true */,
+  ): Promise<{ instructions: Instruction[] }[] | undefined>;
+  decreasePositionLength(
+    position: Address,
+    side: ResizeSide,
+    length: number,
+    owner: TransactionSigner,
+    allowParallelExecution?: boolean /* = true */,
+  ): Promise<{ instructions: Instruction[] }[] | undefined>;
+  closePosition(params: {
+    owner: TransactionSigner;
+    position: LbPosition;
+  }): Promise<{ instructions: Instruction[] }>;
+  closePositionIfEmpty(params: {
+    owner: TransactionSigner;
+    position: LbPosition;
+  }): Promise<{ instructions: Instruction[] }>;
+  enablePositionPermissionlessClaimFee(params: {
+    position: Address;
+    owner: TransactionSigner;
+  }): Promise<{ instructions: Instruction[] }>;
+}
+```
 
 ## Liquidity
 
-From program release 0.13.1, a deposit or partial withdrawal fails with `InvalidMinimumLiquidity` if it leaves the position with more than zero but fewer than `MINIMUM_LIQUIDITY` liquidity shares in a bin. The methods in this section do not check this. They send the amounts you pass, so a small deposit spread across many bins can fail on-chain. In a bin without liquidity, the minimum is worth about one smallest unit of token Y. Of the deposit methods, only `seedLiquidity` leaves out bins below the minimum. From `1.9.17`, [`findBinsBelowMinimumLiquidity`](#checking-minimum-liquidity) returns the bins of a deposit that would fail, so you can check a deposit before sending it.
+A deposit or partial withdrawal fails with `InvalidMinimumLiquidity` if it leaves the position with more than zero but fewer than `MINIMUM_LIQUIDITY` liquidity shares in a bin. The methods in this section do not check this. They send the amounts you pass, so a small deposit spread across many bins can fail on-chain. In a bin without liquidity, the minimum is worth about one smallest unit of token Y. Of the deposit methods, only `seedLiquidity` leaves out bins below the minimum. From `1.9.17`, [`findBinsBelowMinimumLiquidity`](#checking-minimum-liquidity) returns the bins of a deposit that would fail, so you can check a deposit before sending it.
 
 ### Strategy-Based Liquidity
 
 | Method | Return | Description |
 | --- | --- | --- |
-| `initializePositionAndAddLiquidityByStrategy(params)` | `Promise&lt;Transaction&gt;` | Initializes a position, initializes needed bin arrays, creates ATAs, handles SOL wrapping, and calls `addLiquidityByStrategy2`. |
-| `initializeMultiplePositionAndAddLiquidityByStrategy(...)` | `Promise&lt;InitializeMultiplePositionAndAddLiquidityByStrategyResponse&gt;` | Splits a range across multiple base-width positions and returns grouped instructions. |
-| `initializeMultiplePositionAndAddLiquidityByStrategy2(...)` | `Promise&lt;InitializeMultiplePositionAndAddLiquidityByStrategyResponse2&gt;` | Current multi-position path. Supports extended positions, optional ALT, and chunked transaction instruction groups. |
-| `addLiquidityByStrategy(params)` | `Promise&lt;Transaction&gt;` | Adds liquidity to an existing position using `addLiquidityByStrategy2`. |
-| `addLiquidityByStrategyChunkable(params)` | `Promise&lt;Transaction[]&gt;` | Adds strategy liquidity with chunked transaction output. Can auto-expand through rebalance endpoint. |
-
-`params` for single-position strategy flows:
+| `initializePositionAndAddLiquidityByStrategy(params)` | `Promise<{ instructions }>` | Initializes a position, initializes needed bin arrays, creates ATAs, handles SOL wrapping and calls `addLiquidityByStrategy2`. |
+| `initializeMultiplePositionAndAddLiquidityByStrategy(...)` | `Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse>` | Splits a range across multiple base-width positions and returns grouped instructions. |
+| `initializeMultiplePositionAndAddLiquidityByStrategy2(...)` | `Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse2>` | Current multi-position path. Supports extended positions and an optional address lookup table, and returns groups of instructions. |
+| `addLiquidityByStrategy(params)` | `Promise<{ instructions }>` | Adds liquidity to an existing position using `addLiquidityByStrategy2`. |
+| `addLiquidityByStrategyChunkable(params)` | `Promise<{ instructions }[]>` | Adds strategy liquidity over several transactions through `rebalance_liquidity`, which can also grow the position. |
 
 ```typescript
-type TInitializePositionAndAddLiquidityParamsByStrategy = {
-  positionPubKey: PublicKey
-  totalXAmount: BN
-  totalYAmount: BN
-  strategy: StrategyParameters
-  user: PublicKey
-  slippage?: number
+interface DlmmInstance {
+  initializePositionAndAddLiquidityByStrategy(
+    params: TInitializePositionAndAddLiquidityParamsByStrategy,
+  ): Promise<{ instructions: Instruction[] }>;
+  initializeMultiplePositionAndAddLiquidityByStrategy(
+    positionKeypairGenerator: (count: number) => Promise<TransactionSigner[]>,
+    totalXAmount: bigint,
+    totalYAmount: bigint,
+    strategy: StrategyParameters,
+    owner: TransactionSigner,
+    payer: TransactionSigner,
+    slippagePercentage: number,
+  ): Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse>;
+  initializeMultiplePositionAndAddLiquidityByStrategy2(
+    positionKeypairGenerator: (count: number) => Promise<TransactionSigner[]>,
+    totalXAmount: bigint,
+    totalYAmount: bigint,
+    strategy: StrategyParameters,
+    owner: TransactionSigner,
+    payer: TransactionSigner,
+    slippagePercentage: number,
+    altAddress?: Address,
+  ): Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse2>;
+  addLiquidityByStrategy(
+    params: TAddLiquidityParamsByStrategy,
+  ): Promise<{ instructions: Instruction[] }>;
+  addLiquidityByStrategyChunkable(
+    params: TAddLiquidityParamsByStrategy,
+  ): Promise<{ instructions: Instruction[] }[]>;
 }
 ```
+
+The single-position params are these. `positionPubKey` is a new signer when the position is created and an `Address` in `TAddLiquidityParamsByStrategy`, for an existing position.
+
+| Field | Type |
+| --- | --- |
+| `positionPubKey` | `TransactionSigner` or `Address` |
+| `totalXAmount`, `totalYAmount` | `bigint` |
+| `strategy` | `StrategyParameters` |
+| `user` | `TransactionSigner` |
+| `slippage` | `number`, optional |
 
 ### Weight-Based Liquidity
 
 | Method | Return | Description |
 | --- | --- | --- |
-| `initializePositionAndAddLiquidityByWeight(params)` | `Promise&lt;Transaction | Transaction[]&gt;` | Deprecated legacy path. Initializes a position and deposits explicit bin weights. |
-| `addLiquidityByWeight(params)` | `Promise&lt;Transaction | Transaction[]&gt;` | Legacy explicit-weight deposit path. |
-| `addLiquidityByWeight2(params, binPerChunk?)` | `Promise&lt;Transaction[]&gt;` | Current chunked weight deposit path for existing positions. Validates the deposit range is inside the position range. |
-
-Weight params:
+| `initializePositionAndAddLiquidityByWeight(params)` | One or several `{ instructions }` | Deprecated legacy path. Initializes a position and deposits explicit bin weights. |
+| `addLiquidityByWeight(params)` | One or several `{ instructions }` | Legacy explicit-weight deposit path. |
+| `addLiquidityByWeight2(params, binPerChunk?)` | `Promise<{ instructions }[]>` | Current chunked weight deposit path for existing positions. Validates the deposit range is inside the position range. |
 
 ```typescript
-type TInitializePositionAndAddLiquidityParams = {
-  positionPubKey: PublicKey
-  totalXAmount: BN
-  totalYAmount: BN
-  xYAmountDistribution: BinAndAmount[]
-  user: PublicKey
-  slippage?: number
+interface DlmmInstance {
+  initializePositionAndAddLiquidityByWeight(
+    params: TInitializePositionAndAddLiquidityParams,
+  ): Promise<{ instructions: Instruction[] } | { instructions: Instruction[] }[]>;
+  addLiquidityByWeight(
+    params: TAddLiquidityParams,
+  ): Promise<{ instructions: Instruction[] } | { instructions: Instruction[] }[]>;
+  addLiquidityByWeight2(
+    params: TAddLiquidityParams,
+    binPerChunk?: number,
+  ): Promise<{ instructions: Instruction[] }[]>;
 }
 ```
 
+`TInitializePositionAndAddLiquidityParams` has `positionPubKey` (a new signer), `totalXAmount`, `totalYAmount`, `xYAmountDistribution` (`BinAndAmount[]`), `user` and an optional `slippage`.
+
 ### Checking Minimum Liquidity
 
-`findBinsBelowMinimumLiquidity(amounts, lbPair, clock, binStates?)`, added in `1.9.17`, returns the entries of `amounts` that program release 0.13.1 rejects with `InvalidMinimumLiquidity`: bins where the deposit's liquidity share rounds to zero, or where the position's share stays below `MINIMUM_LIQUIDITY`. It computes the share as the program does, including the composition fee of a deposit into the active bin. It reads no accounts.
+`findBinsBelowMinimumLiquidity(amounts, lbPair, clock, binStates?)`, added in `1.9.17`, returns the entries of `amounts` that the program rejects with `InvalidMinimumLiquidity`: bins where the deposit's liquidity share rounds to zero, or where the position's share stays below `MINIMUM_LIQUIDITY`. It computes the share as the program does, including the composition fee of a deposit into the active bin. It reads no accounts.
 
 | Parameter | Description |
 | --- | --- |
-| `amounts` | `{ binId: number; amountX: BN; amountY: BN }[]`, the amount each bin receives after transfer fees. |
+| `amounts` | `{ binId: number; amountX: bigint; amountY: bigint }[]`, the amount each bin receives after transfer fees. |
 | `lbPair` | The pool state, such as `pool.lbPair`. |
 | `clock` | The clock, such as `pool.clock`. It sets the dynamic fee of a deposit into the active bin. |
-| `binStates` | Optional `Map<number, BinDepositState>` of the bins that already hold liquidity, by bin ID. Each entry is a `BinLiquidity` from `getBinsBetweenLowerAndUpperBound`, with the position's share of the bin as `positionShare`, which is `new BN(positionLiquidity)` from `getPosition`. A bin not in the map counts as empty. |
+| `binStates` | Optional `Map<number, BinDepositState>` of the bins that already hold liquidity, by bin ID. Each entry is a `BinLiquidity` from `getBinsBetweenLowerAndUpperBound`, with the position's share of the bin as `positionShare`, which is `BigInt(positionLiquidity)` from `getPosition`. A bin not in the map counts as empty. |
 
 For `initializePositionAndAddLiquidityByStrategy` and `addLiquidityByStrategy`, take the amounts from `toAmountsBothSideByStrategy`:
 
 ```typescript
-const activeBin = await pool.getActiveBin()
+const pool = await DLMM.create(rpc, poolAddress);
+const activeBin = await pool.getActiveBin();
+const minBinId = activeBin.binId - 10;
+const maxBinId = activeBin.binId + 10;
+const totalXAmount = 1_000_000n;
+const totalYAmount = 1_000_000n;
 const amounts = toAmountsBothSideByStrategy(
   pool.lbPair.activeId,
   pool.lbPair.binStep,
@@ -402,48 +730,49 @@ const amounts = toAmountsBothSideByStrategy(
   pool.tokenX.mint,
   pool.tokenY.mint,
   pool.clock,
-)
+);
 
-const binsBelowMinimum = findBinsBelowMinimumLiquidity(amounts, pool.lbPair, pool.clock)
+const binsBelowMinimum = findBinsBelowMinimumLiquidity(amounts, pool.lbPair, pool.clock);
 if (binsBelowMinimum.length > 0) {
-  const binIds = binsBelowMinimum.map(({ binId }) => binId).join(", ")
-  throw new Error(`Deposit too small in bins ${binIds}`)
+  const binIds = binsBelowMinimum.map(({ binId }) => binId).join(", ");
+  throw new Error(`Deposit too small in bins ${binIds}`);
 }
 ```
 
-`addLiquidityByStrategyChunkable` deposits through the rebalance endpoint. Its amount in each bin is what `toAmountIntoBins` returns for the parameters that `buildLiquidityStrategyParameters` builds. Convert each `binId` to a number before you pass those amounts.
+`addLiquidityByStrategyChunkable` deposits through the rebalance endpoint. Its amount in each bin is what `toAmountIntoBins` returns for the parameters that `buildLiquidityStrategyParameters` builds.
 
 ### Removing Liquidity
 
 ```typescript
-removeLiquidity({
-  user,
-  position,
-  fromBinId,
-  toBinId,
-  bps,
-  shouldClaimAndClose = false,
-  skipUnwrapSOL = false,
-}): Promise<Transaction[]>
+interface DlmmInstance {
+  removeLiquidity(params: {
+    user: TransactionSigner;
+    position: Address;
+    fromBinId: number;
+    toBinId: number;
+    bps: number;
+    shouldClaimAndClose?: boolean;
+    skipUnwrapSOL?: boolean;
+  }): Promise<{ instructions: Instruction[] }[]>;
+}
 ```
 
 The SDK:
 
-- trims requested range to bins with liquidity, fees, or rewards
-- creates owner and fee-owner ATAs
+- trims the requested range to bins with liquidity, fees or rewards
+- creates the associated token accounts of the owner and the fee owner
 - optionally claims fees and rewards
 - optionally closes the position if empty
-- chunks by bin range
-- uses `removeLiquidityByRange2`
+- splits a wide range over several transactions, each with `removeLiquidityByRange2`
 
 ## Swaps
 
 ### Quote Methods
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `swapQuote` | `(inAmount, swapForY, allowedSlippage, binArrays, isPartialFill?, maxExtraBinArrays?) =&gt; SwapQuote` | Exact-in quote. `swapForY = true` means token X to token Y. Slippage is bps. |
-| `swapQuoteExactOut` | `(outAmount, swapForY, allowedSlippage, binArrays, maxExtraBinArrays?) =&gt; SwapQuoteExactOut` | Exact-out quote. Returns max input amount after slippage. |
+| Method | Description |
+| --- | --- |
+| `swapQuote` | Exact-in quote. `swapForY` is `true` for token X to token Y. Slippage is in basis points. |
+| `swapQuoteExactOut` | Exact-out quote. Returns max input amount after slippage. |
 
 Quote result fields:
 
@@ -461,43 +790,111 @@ Quote result fields:
 | `endPrice` | Yes | No | End bin price after simulated exact-in swap. |
 | `feeOnInput` | Yes | No | Whether fees are collected on input for this direction. |
 
+```typescript
+interface DlmmInstance {
+  swapQuote(
+    inAmount: bigint,
+    swapForY: boolean,
+    allowedSlippage: number,
+    binArrays: BinArrayAccount[],
+    isPartialFill?: boolean,
+    maxExtraBinArrays?: number /* = 0 */,
+  ): SwapQuote;
+  swapQuoteExactOut(
+    outAmount: bigint,
+    swapForY: boolean,
+    allowedSlippage: number,
+    binArrays: BinArrayAccount[],
+    maxExtraBinArrays?: number /* = 0 */,
+  ): SwapQuoteExactOut;
+}
+```
+
 ### Transaction Builders
 
 | Method | Instruction | Description |
 | --- | --- | --- |
 | `swap(params)` | `swap2` | Exact-in swap transaction. |
-| `swapExactOut(params)` | `swap_exact_out2` | Exact-out swap transaction. Uses a fixed `1_400_000` CU limit. |
-| `swapWithPriceImpact(params)` | `swap_with_price_impact2` | Exact-in style swap with price-impact bps guard. |
+| `swapExactOut(params)` | `swap_exact_out2` | Exact-out swap transaction. |
+| `swapWithPriceImpact(params)` | `swap_with_price_impact2` | Exact-in swap that fails above a price impact in basis points. |
 
 ```typescript
-const binArrays = await pool.getBinArrayForSwap(true)
-const quote = pool.swapQuote(new BN(1_000_000), true, new BN(50), binArrays)
+interface DlmmInstance {
+  swap(params: SwapParams): Promise<{ instructions: Instruction[] }>;
+  swapExactOut(
+    params: SwapExactOutParams,
+  ): Promise<{ instructions: Instruction[] }>;
+  swapWithPriceImpact(
+    params: SwapWithPriceImpactParams,
+  ): Promise<{ instructions: Instruction[] }>;
+}
+```
 
-const tx = await pool.swap({
+```typescript
+const pool = await DLMM.create(rpc, poolAddress);
+const binArrays = await pool.getBinArrayForSwap(true);
+const quote = pool.swapQuote(1_000_000n, true, 50, binArrays);
+
+const { instructions } = await pool.swap({
   inToken: pool.tokenX.publicKey,
   outToken: pool.tokenY.publicKey,
   inAmount: quote.consumedInAmount,
   minOutAmount: quote.minOutAmount,
   lbPair: pool.pubkey,
-  user: wallet.publicKey,
+  user,
   binArraysPubkey: quote.binArraysPubkey,
-})
+});
 ```
 
-The swap builders create missing ATAs, handle wrapped SOL unless disabled, add Token-2022 transfer-hook remaining accounts, and pass bin arrays as remaining writable accounts.
+| Params | Fields |
+| --- | --- |
+| `swap` | `inToken`, `outToken`, `inAmount`, `minOutAmount`, `lbPair`, `user`, `binArraysPubkey` |
+| `swapExactOut` | `inToken`, `outToken`, `outAmount`, `maxInAmount`, `lbPair`, `user`, `binArraysPubkey` |
+| `swapWithPriceImpact` | `inToken`, `outToken`, `inAmount`, `priceImpact` (bps), `lbPair`, `user`, `binArraysPubkey` |
 
-## Fees And Rewards
+The swap builders create missing associated token accounts, wrap and unwrap SOL unless you turn that off and add the transfer hook accounts and bin arrays.
+
+## Fees and Rewards
 
 | Method | Return | Description |
 | --- | --- | --- |
-| `claimSwapFee({ owner, position })` | `Promise&lt;Transaction[]&gt;` | Claims swap fees for one position. Throws if there are no fees. |
-| `claimAllSwapFee({ owner, positions })` | `Promise&lt;Transaction[]&gt;` | Claims swap fees for multiple positions. Chunks by `MAX_CLAIM_ALL_ALLOWED`. |
-| `claimLMReward({ owner, position })` | `Promise&lt;Transaction[]&gt;` | Claims liquidity mining rewards for one position. Throws if no rewards. |
-| `claimAllLMRewards({ owner, positions })` | `Promise&lt;Transaction[]&gt;` | Claims LM rewards for multiple positions. |
-| `claimAllRewardsByPosition({ owner, position })` | `Promise&lt;Transaction[]&gt;` | Claims fees and rewards for a single position. |
-| `claimAllRewards({ owner, positions })` | `Promise&lt;Transaction[]&gt;` | Claims fees and rewards across multiple positions. |
+| `claimSwapFee({ owner, position })` | `Promise<{ instructions }[]>` | Claims swap fees for one position. Throws if there are no fees. |
+| `claimAllSwapFee({ owner, positions })` | `Promise<{ instructions }[]>` | Claims swap fees for multiple positions. Chunks by `MAX_CLAIM_ALL_ALLOWED`. |
+| `claimLMReward({ owner, position })` | `Promise<{ instructions }[]>` | Claims liquidity mining rewards for one position. Throws if no rewards. |
+| `claimAllLMRewards({ owner, positions })` | `Promise<{ instructions }[]>` | Claims liquidity mining rewards for multiple positions. |
+| `claimAllRewardsByPosition({ owner, position })` | `Promise<{ instructions }[]>` | Claims fees and rewards for a single position. |
+| `claimAllRewards({ owner, positions })` | `Promise<{ instructions }[]>` | Claims fees and rewards across multiple positions. |
 
-The claim builders create token accounts as needed and use Token-2022 transfer-hook remaining accounts for pool tokens and reward tokens.
+`owner` is a signer and `position` is an `LbPosition`. Fees go to the position's fee owner, or to the owner when there is none and rewards go to the owner. The claim builders create token accounts as needed and add Token 2022 transfer hook accounts for pool tokens and reward tokens.
+
+```typescript
+interface DlmmInstance {
+  claimSwapFee(params: {
+    owner: TransactionSigner;
+    position: LbPosition;
+  }): Promise<{ instructions: Instruction[] }[]>;
+  claimAllSwapFee(params: {
+    owner: TransactionSigner;
+    positions: LbPosition[];
+  }): Promise<{ instructions: Instruction[] }[]>;
+  claimLMReward(params: {
+    owner: TransactionSigner;
+    position: LbPosition;
+  }): Promise<{ instructions: Instruction[] }[]>;
+  claimAllLMRewards(params: {
+    owner: TransactionSigner;
+    positions: LbPosition[];
+  }): Promise<{ instructions: Instruction[] }[]>;
+  claimAllRewardsByPosition(params: {
+    owner: TransactionSigner;
+    position: LbPosition;
+  }): Promise<{ instructions: Instruction[] }[]>;
+  claimAllRewards(params: {
+    owner: TransactionSigner;
+    positions: LbPosition[];
+  }): Promise<{ instructions: Instruction[] }[]>;
+}
+```
 
 ## Limit Orders
 
@@ -507,8 +904,8 @@ Limit order methods are available for pools that support limit orders.
 
 | Method | Return | Description |
 | --- | --- | --- |
-| `getLimitOrder(limitOrder)` | `Promise&lt;ParsedLimitOrderWithPubkey | null&gt;` | Fetches and parses one limit order account. |
-| `getLimitOrderByUserAndLbPair(user)` | `Promise&lt;ParsedLimitOrderWithPubkey[]&gt;` | Fetches parsed limit orders for the user and current pool. |
+| `getLimitOrder(limitOrder)` | `Promise<ParsedLimitOrderWithPubkey>` | Fetches and parses one limit order account. |
+| `getLimitOrderByUserAndLbPair(user)` | `Promise<ParsedLimitOrderWithPubkey[]>` | Fetches parsed limit orders for the user and current pool. |
 | `quoteCreateLimitOrder({ bins, relativeBin? })` | Cost quote | Estimates limit order rent, uninitialized bin arrays, bitmap extension cost. |
 
 `relativeBin` treats each `bin.id` as an offset from current `activeId`.
@@ -517,11 +914,42 @@ Limit order methods are available for pools that support limit orders.
 
 | Method | Description |
 | --- | --- |
-| `placeLimitOrder({ owner, payer, sender, limitOrder, params })` | Creates bin arrays if needed, optionally initializes bitmap extension, wraps SOL if needed, and calls `place_limit_order`. |
-| `cancelLimitOrder({ limitOrderPubkey, owner, rentReceiver, binIds })` | Cancels bins, creates owner ATAs, unwraps SOL if needed, and appends `close_limit_order_if_empty`. |
+| `placeLimitOrder({ owner, payer, sender, limitOrder, params })` | Creates bin arrays if needed, optionally initializes bitmap extension, wraps SOL if needed and calls `place_limit_order`. |
+| `cancelLimitOrder({ limitOrderPubkey, owner, rentReceiver, binIds })` | Cancels bins, creates owner ATAs, unwraps SOL if needed and appends `close_limit_order_if_empty`. |
 | `closeLimitOrderIfEmpty({ limitOrder, owner, rentReceiver })` | Closes an empty limit order account. |
 
-`placeLimitOrder` accepts `params: Omit&lt;PlaceLimitOrderParams, "padding"&gt;`; the SDK injects padding.
+`placeLimitOrder` accepts `params: Omit<PlaceLimitOrderParamsArgs, "padding">`; the SDK injects padding. `owner` is an `Address`, `sender` provides the tokens, `payer` pays for new accounts and `limitOrder` is a new signer. `cancelLimitOrder` takes `owner` as a signer and `rentReceiver` as an `Address`.
+
+```typescript
+interface DlmmInstance {
+  getLimitOrder(limitOrder: Address): Promise<ParsedLimitOrderWithPubkey>;
+  getLimitOrderByUserAndLbPair(
+    userPubKey: Address,
+  ): Promise<ParsedLimitOrderWithPubkey[]>;
+  quoteCreateLimitOrder(params: {
+    bins: { id: number }[];
+    relativeBin?: { activeId: number };
+  }): Promise<{ limitOrderCost: number; binArraysCount: number; binArrayCost: number; bitmapExtensionCost: number }>;
+  placeLimitOrder(params: {
+    owner: Address;
+    payer: TransactionSigner;
+    sender: TransactionSigner;
+    limitOrder: TransactionSigner;
+    params: Omit<PlaceLimitOrderParamsArgs, "padding">;
+  }): Promise<{ instructions: Instruction[] }>;
+  cancelLimitOrder(params: {
+    limitOrderPubkey: Address;
+    owner: TransactionSigner;
+    rentReceiver: Address;
+    binIds: number[];
+  }): Promise<{ instructions: Instruction[] }>;
+  closeLimitOrderIfEmpty(params: {
+    limitOrder: Address;
+    owner: TransactionSigner;
+    rentReceiver: Address;
+  }): Promise<{ instructions: Instruction[] }>;
+}
+```
 
 ## Rebalancing
 
@@ -531,9 +959,9 @@ Rebalance helpers simulate a desired position update off-chain, then build a `re
 | --- | --- |
 | `simulateRebalancePositionWithBalancedStrategy(positionAddress, positionData, strategy, topUpAmountX, topUpAmountY, xWithdrawBps, yWithdrawBps)` | Builds balanced strategy parameters and simulates deposits/withdrawals. |
 | `simulateRebalancePosition(positionAddress, positionData, shouldClaimFee, shouldClaimReward, deposits, withdraws)` | Low-level simulation for custom rebalance parameters. |
-| `rebalancePosition(rebalancePositionResponse, maxActiveBinSlippage, rentPayer?, slippage?)` | Builds initialization instructions for missing bin arrays and the final rebalance instruction group. |
+| `rebalancePosition(rebalancePositionResponse, maxActiveBinSlippage, owner, rentPayer?, slippage?)` | Builds initialization instructions for missing bin arrays and the final rebalance instruction group. |
 
-From program release 0.13.1, the rebalance transaction fails with `InvalidMinimumLiquidity` if its deposits or withdrawals leave the position with more than zero but fewer than `MINIMUM_LIQUIDITY` shares in a bin. The simulation does not check this.
+The rebalance transaction fails with `InvalidMinimumLiquidity` if its deposits or withdrawals leave the position with more than zero but fewer than `MINIMUM_LIQUIDITY` shares in a bin. The simulation does not check this.
 
 Returned simulation data includes:
 
@@ -544,23 +972,43 @@ Returned simulation data includes:
 - `binArrayCost`
 - `bitmapExtensionCost`
 
-`rebalancePosition` returns:
-
 ```typescript
-{
-  initBinArrayInstructions: TransactionInstruction[]
-  rebalancePositionInstruction: TransactionInstruction[]
+interface DlmmInstance {
+  simulateRebalancePositionWithBalancedStrategy(
+    positionAddress: Address,
+    positionData: PositionData,
+    strategy: StrategyType,
+    topUpAmountX: bigint,
+    topUpAmountY: bigint,
+    xWithdrawBps: number,
+    yWithdrawBps: number,
+  ): Promise<RebalancePositionResponse & RebalancePositionBinArrayRentalCostQuote>;
+  simulateRebalancePosition(
+    positionAddress: Address,
+    positionData: PositionData,
+    shouldClaimFee: boolean,
+    shouldClaimReward: boolean,
+    deposits: RebalanceWithDeposit[],
+    withdraws: RebalanceWithWithdraw[],
+  ): Promise<RebalancePositionResponse & RebalancePositionBinArrayRentalCostQuote>;
+  rebalancePosition(
+    rebalancePositionResponse: RebalancePositionResponse,
+    maxActiveBinSlippage: number,
+    owner: TransactionSigner,
+    rentPayer?: TransactionSigner,
+    slippage?: number /* = 100 */,
+  ): Promise<{ initBinArrayInstructions: Instruction[]; rebalancePositionInstruction: Instruction[] }>;
 }
 ```
 
 ## Seed Liquidity
 
-Seed liquidity helpers are for launch/operator workflows and return instruction groups rather than ready-to-send signed transactions.
+Seed liquidity helpers are for launch/operator workflows and return instruction groups rather than ready-to-send signed transactions. `base`, `payer` and `operator` are signers, `feeOwner`, `owner` and `positionOwner` are addresses and amounts and `lockReleasePoint` are `bigint`.
 
 | Method | Return | Description |
 | --- | --- | --- |
-| `seedLiquidity(owner, seedAmount, curvature, minPrice, maxPrice, base, payer, feeOwner, operator, lockReleasePoint, shouldSeedPositionOwner?, throwOnBinBelowMinimumLiquidity?)` | `Promise&lt;SeedLiquidityResponse&gt;` | Creates grouped instructions for owner proof, bin array/position initialization, and one-sided precise deposits across a price range. From `1.9.16`, bins whose deposit would be below `MINIMUM_LIQUIDITY` are left out, and their amount is deposited into the last bin. Pass `throwOnBinBelowMinimumLiquidity` as `true` to throw for such a bin instead. The function throws if the amount left for the last bin is itself below `MINIMUM_LIQUIDITY`. |
-| `seedLiquiditySingleBin(payer, base, seedAmount, price, roundingUp, positionOwner, feeOwner, operator, lockReleasePoint, shouldSeedPositionOwner?)` | `Promise&lt;SeedLiquiditySingleBinResponse&gt;` | Seeds token X into one bin and initializes bin array/position if needed. From program release 0.13.1, the transaction fails with `InvalidMinimumLiquidity` if `seedAmount` gives the position fewer than `MINIMUM_LIQUIDITY` shares in the bin. The function does not check this. |
+| `seedLiquidity(owner, seedAmount, curvature, minPrice, maxPrice, base, payer, feeOwner, operator, lockReleasePoint, shouldSeedPositionOwner?, throwOnBinBelowMinimumLiquidity?)` | `Promise<SeedLiquidityResponse>` | Creates grouped instructions for owner proof, bin array/position initialization and one-sided precise deposits across a price range. From `1.9.16`, bins whose deposit would be below `MINIMUM_LIQUIDITY` are left out, and their amount is deposited into the last bin. Pass `throwOnBinBelowMinimumLiquidity` as `true` to throw for such a bin instead. The function throws if the amount left for the last bin is itself below `MINIMUM_LIQUIDITY`. |
+| `seedLiquiditySingleBin(payer, base, seedAmount, price, roundingUp, positionOwner, feeOwner, operator, lockReleasePoint, shouldSeedPositionOwner?)` | `Promise<SeedLiquiditySingleBinResponse>` | Seeds token X into one bin and initializes bin array/position if needed. The transaction fails with `InvalidMinimumLiquidity` if `seedAmount` gives the position fewer than `MINIMUM_LIQUIDITY` shares in the bin. The function does not check this. |
 
 `SeedLiquidityResponse` groups instructions for parallel/sequential execution:
 
@@ -571,50 +1019,123 @@ Seed liquidity helpers are for launch/operator workflows and return instruction 
 | `addLiquidityIxs` | Grouped deposit instructions. |
 | `costBreakdown` | Estimated rent/lamport costs. |
 
+```typescript
+interface DlmmInstance {
+  seedLiquidity(
+    owner: Address,
+    seedAmount: bigint,
+    curvature: number,
+    minPrice: number,
+    maxPrice: number,
+    base: TransactionSigner,
+    payer: TransactionSigner,
+    feeOwner: Address,
+    operator: TransactionSigner,
+    lockReleasePoint: bigint,
+    shouldSeedPositionOwner?: boolean /* = false */,
+    throwOnBinBelowMinimumLiquidity?: boolean /* = false */,
+  ): Promise<SeedLiquidityResponse>;
+  seedLiquiditySingleBin(
+    payer: TransactionSigner,
+    base: TransactionSigner,
+    seedAmount: bigint,
+    price: number,
+    roundingUp: boolean,
+    positionOwner: Address,
+    feeOwner: Address,
+    operator: TransactionSigner,
+    lockReleasePoint: bigint,
+    shouldSeedPositionOwner?: boolean /* = false */,
+  ): Promise<SeedLiquiditySingleBinResponse>;
+}
+```
+
 ## Bin Arrays
 
 | Method | Description |
 | --- | --- |
-| `initializeBinArrays(binArrayIndexes, funder)` | Returns instructions to initialize missing bin arrays, with compute-budget instruction prepended if needed. |
+| `initializeBinArrays(binArrayIndexes, funder)` | Returns `Instruction[]` that initialize the missing bin arrays. Indexes are `bigint`. |
 | `getBinArrays()` | Fetch all initialized bin arrays for the pool. |
 | `getBinArrayForSwap(swapForY, count?)` | Fetch bin arrays in the swap direction. |
 
-`initialize_bin_array` is compute-heavy because it initializes bin prices. Use the SDK helper or add compute budget manually in custom flows.
+```typescript
+interface DlmmInstance {
+  initializeBinArrays(
+    binArrayIndexes: bigint[],
+    funder: TransactionSigner,
+  ): Promise<Instruction[]>;
+}
+```
+
+`initialize_bin_array` is compute-heavy because it initializes bin prices. Set a higher compute unit limit on the transaction that runs it.
 
 ## Pool Controls
 
 | Method | Description |
 | --- | --- |
 | `setPairStatusPermissionless(enabled, creator)` | Creator-controlled status transaction for eligible customizable permissionless pools. |
-| `setPairStatus(enabled)` | Builds admin/creator pair status transaction using `lbPair.creator` as fee payer/signing account. |
-| `setActivationPoint(activationPoint)` | Builds activation point transaction using `lbPair.creator`. |
-| `isSwapDisabled(swapInitiator)` | Local check for disabled status, permissioned/customizable activation point, and pre-activation swap address. |
-| `canSyncWithMarketPrice(marketPrice, activeBinId)` | Checks whether active bin can be moved to market price without crossing liquidity. |
+| `setPairStatus(enabled, signer)` | Pair status instruction signed by an operator. |
+| `setActivationPoint(activationPoint, creator)` | Activation point instruction signed by the pool creator. |
+| `isSwapDisabled(swapInitiator)` | Local check for disabled status, permissioned/customizable activation point and pre-activation swap address. |
+| `canSyncWithMarketPrice(marketPrice, activeBinId)` | Resolves to whether the active bin can move to the market price without crossing liquidity. |
 | `syncWithMarketPrice(marketPrice, owner)` | Builds `go_to_a_bin` transaction and initializes bitmap extension when needed. |
 
-## Token-2022 Support
+```typescript
+interface DlmmInstance {
+  setPairStatusPermissionless(
+    enable: boolean,
+    creator: TransactionSigner,
+  ): Promise<{ instructions: Instruction[] }>;
+  setPairStatus(
+    enabled: boolean,
+    signer: TransactionSigner,
+  ): Promise<{ instructions: Instruction[] }>;
+  setActivationPoint(
+    activationPoint: bigint,
+    creator: TransactionSigner,
+  ): Promise<{ instructions: Instruction[] }>;
+  isSwapDisabled(swapInitiator: Address): boolean;
+  canSyncWithMarketPrice(
+    marketPrice: number,
+    activeBinId: number,
+  ): Promise<boolean>;
+  syncWithMarketPrice(
+    marketPrice: number,
+    owner: TransactionSigner,
+  ): Promise<{ instructions: Instruction[] }>;
+}
+```
 
-The SDK automatically detects token program ownership when `DLMM.create` or `createMultiple` loads a pool. It also fetches transfer-hook extra account metas for token X, token Y, and reward mints.
+## Token 2022 Support
+
+The SDK automatically detects token program ownership when `DLMM.create` or `createMultiple` loads a pool. It also fetches transfer hook extra account metas for token X, token Y and reward mints.
 
 Internally, transaction builders use:
 
 ```typescript
-getPotentialToken2022IxDataAndAccounts(actionType, rewardIndex?)
+interface DlmmInstance {
+  getPotentialToken2022IxDataAndAccounts(
+    actionType: ActionType,
+    rewardIndex?: number,
+  ): { slices: RemainingAccountsInfoSlice[]; accounts: AccountMeta[] };
+}
 ```
 
-This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 transfer hooks. Public Token-2022 helper exports include:
+This returns `RemainingAccountsInfoSlice[]` and account metas for Token 2022 transfer hooks. Public Token 2022 helper exports include:
 
 | Helper | Description |
 | --- | --- |
-| `getPotentialToken2022IxDataAndAccounts(actionType, rewardIndex?)` | Instance helper that returns remaining-account slices and metas for Token-2022 transfer hooks used by liquidity, swap, fee, and reward flows. |
+| `getPotentialToken2022IxDataAndAccounts(actionType, rewardIndex?)` | Instance helper that returns remaining-account slices and metas for Token 2022 transfer hooks used by liquidity, swap, fee and reward flows. |
 | `calculateTransferFeeIncludedAmount(amount, mint, epoch)` | Grosses up an amount so the receiver gets the intended net amount after transfer fee. |
 | `calculateTransferFeeExcludedAmount(amount, mint, epoch)` | Calculates net amount after transfer fee. |
-| `getExtraAccountMetasForTransferHook(connection, mint, mintAccount)` | Reads transfer-hook extra account metas for one mint. |
-| `getMultipleMintsExtraAccountMetasForTransferHook(connection, mintAccounts)` | Batch version used by `createMultiple`. |
+| `getExtraAccountMetasForTransferHook(rpc, mintAddress, mintAccountInfo)` | Reads the extra account metas of the transfer hook for one mint. |
+| `getMultipleMintsExtraAccountMetasForTransferHook(rpc, mintAddressesWithAccountInfo)` | Batch version used by `createMultiple`. |
 
 ## Helper Exports
 
 ### PDA Helpers
+
+The `derive*` functions are async, take the program address as their last argument and return `[address, bump]`. `deriveOperator` returns only the address.
 
 | Helper | Description |
 | --- | --- |
@@ -657,7 +1178,7 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 tra
 | `calculatePositionSize`, `getPositionRentExemption`, `getPositionExpandRentExemption` | Rent and account-size helpers. |
 | `getExtendedPositionBinCount`, `decodeExtendedPosition` | Dynamic position data helpers. |
 
-### Strategy And Weight Helpers
+### Strategy and Weight Helpers
 
 | Helper | Description |
 | --- | --- |
@@ -666,7 +1187,7 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 tra
 | `calculateBidAskDistribution` | Builds bid/ask weight distribution. |
 | `calculateNormalDistribution` | Builds curve/normal distribution. |
 | `toAmountsBothSideByStrategy` | Converts strategy into token amounts per bin. |
-| `findBinsBelowMinimumLiquidity` | Returns the bins of a deposit that program release 0.13.1 rejects with `InvalidMinimumLiquidity`. Added in `1.9.17`. See [Checking Minimum Liquidity](#checking-minimum-liquidity). |
+| `findBinsBelowMinimumLiquidity` | Returns the bins of a deposit that the program rejects with `InvalidMinimumLiquidity`. Added in `1.9.17`. See [Checking Minimum Liquidity](#checking-minimum-liquidity). |
 | `autoFillYByStrategy`, `autoFillXByStrategy` | Calculates missing side amount for strategy deposits. |
 | `toStrategyParameters` | Converts SDK strategy enum into program strategy parameters. |
 | `toWeightDistribution` | Converts bps distributions into program weights. |
@@ -674,7 +1195,7 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 tra
 | `toAmountBidSide`, `toAmountAskSide`, `toAmountBothSide` | Lower-level helpers for converting weight distribution to token amounts by side. |
 | `autoFillYByWeight`, `autoFillXByWeight` | Calculates missing side amount for weight deposits. |
 
-### Fee And Math Helpers
+### Fee and Math Helpers
 
 | Helper | Description |
 | --- | --- |
@@ -683,24 +1204,21 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 tra
 | `getExcludedFeeAmount`, `getIncludedFeeAmount`, `splitFee` | Fee-inclusive/exclusive calculations. |
 | `computeBaseFactorFromFeeBps` | Converts fee bps into base factor and base fee power factor. |
 | `getQPriceFromId`, `getQPriceBaseFactor` | Q64.64 price helpers. |
-| `mulShr`, `shlDiv`, `mulDiv`, `pow` | Fixed-point arithmetic helpers. |
+| `mulShr`, `shlDiv`, `mulDiv` | Fixed-point arithmetic helpers. |
 | `getC`, `distributeAmountToCompressedBinsByRatio` | Seed-liquidity and compression math helpers. |
 | `generateAmountForBinRange`, `generateBinAmount`, `compressBinAmount`, `findOptimumDecompressMultiplier` | Seed liquidity compression helpers. |
 
-### RPC And Transaction Helpers
+### RPC and Transaction Helpers
 
 | Helper | Description |
 | --- | --- |
 | `chunks`, `range` | Array utilities. |
-| `chunkedFetchMultiplePoolAccount`, `chunkedFetchMultipleBinArrayBitmapExtensionAccount` | Batched account fetch helpers. |
+| `chunkedFetchMultiplePoolAccount`, `chunkedFetchMultipleBinArrayBitmapExtensionAccount`, `fetchBinArrayExistence` | Batched account fetch helpers. |
 | `chunkedGetMultipleAccountInfos`, `chunkedGetProgramAccounts` | RPC-safe batched reads. |
 | `getTokenDecimals`, `getTokenBalance` | Token account reads. |
 | `getOrCreateATAInstruction` | Returns ATA address and optional create instruction. |
 | `wrapSOLInstruction`, `unwrapSOLInstruction` | Native SOL wrapping helpers. |
-| `parseLogs` | Parses Anchor events from transaction logs. |
-| `getEstimatedComputeUnitUsageWithBuffer`, `getEstimatedComputeUnitIxWithBuffer` | Simulation-based compute budget helpers. |
-| `getDefaultExtendPositionCU`, `getSimulationComputeUnits` | Lower-level compute unit helpers. |
-| `createProgram`, `decodeAccount`, `getAccountDiscriminator` | Anchor program/account helpers. |
+| `getProgramAddress`, `getAccountDiscriminator` | Program address for an `Opt`, and account discriminators. |
 | `capSlippagePercentage`, `getAndCapMaxActiveBinSlippage`, `getSlippageMaxAmount`, `getSlippageMinAmount` | Slippage helpers. |
 | `getBinCount`, `getPositionCountByBinCount` | Position/bin count helpers. |
 | `resetUninvolvedLiquidityParams` | Clears liquidity params outside the active update range. |
@@ -718,7 +1236,7 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token-2022 tra
 
 | Helper | Description |
 | --- | --- |
-| `getLiquidityStrategyParameterBuilder` | Returns the strategy parameter builder for spot, curve, or bid/ask strategies. |
+| `getLiquidityStrategyParameterBuilder` | Returns the strategy parameter builder for a Spot, Curve or BidAsk strategy. |
 | `suggestBalancedXParametersFromY`, `suggestBalancedYParametersFromX` | Suggest balanced strategy parameters from a single-side input. |
 | `getAutoFillAmountByRebalancedPosition` | Computes autofill amounts for rebalance simulation. |
 | `buildLiquidityStrategyParameters` | Builds rebalance liquidity strategy parameters. |
@@ -733,16 +1251,16 @@ These exports are available for advanced integrations and tests, but most applic
 | Export | Description |
 | --- | --- |
 | `swapExactInQuoteAtBin`, `swapExactOutQuoteAtBin`, `getAmountIn`, `getAmountOut`, `getBinMaxAmountOut`, `getLimitOrderLiquidity` | Single-bin quote and liquidity helpers used internally by quote simulation. |
-| `BalancedStrategyBuilder`, `SpotStrategyParameterBuilder`, `CurveStrategyParameterBuilder`, `BidAskStrategyParameterBuilder` | Strategy builder classes used by rebalance and liquidity strategy helpers. |
-| `PositionV2Wrapper`, `LimitOrderV1Wrapper`, `LimitOrderBinDataWrapper` | Account wrapper classes for parsed position and limit order data. |
-| `capBps`, `MAX_BPS`, `REBALANCE_POSITION_PADDING` | Rebalance helper constants and bounds. |
-| `DEFAULT_ADD_LIQUIDITY_CU`, `DEFAULT_EXTEND_POSITION_HIGH_CU`, `DEFAULT_EXTEND_POSITION_LOW_CU`, `DEFAULT_INIT_POSITION_CU`, `DEFAULT_INIT_BIN_ARRAY_CU`, `MIN_CU_BUFFER`, `MAX_CU_BUFFER`, `MAX_CU` | Compute unit defaults used by transaction builders. |
+| `PositionV2Wrapper`, `wrapPosition` | Account wrapper for parsed position data. |
+| `REBALANCE_POSITION_PADDING` | Padding bytes of the rebalance instruction. |
 | `POSITION_MIN_SIZE`, `POSITION_BIN_DATA_SIZE`, `LIMIT_ORDER_MIN_SIZE`, `LIMIT_ORDER_BIN_DATA_SIZE` | Dynamic account size constants. |
 | `ClockLayout`, `MEMO_PROGRAM_ID` | Clock account decoder and memo program constant used by v2 builders. |
 | `chunkDepositWithRebalanceEndpoint` | Internal-style helper for chunking deposit instructions through the rebalance endpoint. |
 | `derivePlaceHolderAccountMeta` | Derives the placeholder account meta used for optional accounts. |
 | `getTokensMintFromPoolAddress` | Helper for decoding token mints from a pool address. |
-| `DLMMError` | Legacy SDK error export alongside `DlmmSdkError`. |
+| `DLMMError` | Names a program error. `new DLMMError(code)`, or `new DLMMError(error, transactionMessage)` for a failed transaction. |
+| `wrappingSubU128` | Wrapping subtraction for fee and reward accumulators. |
+| `getScaledUiAmountMultiplier`, `TokenScale` | Token 2022 scaled UI amount helpers. |
 
 ### Account Filters
 
@@ -772,19 +1290,31 @@ Important exports:
 | `wrapOracle` | Wraps a raw oracle account. |
 | `DynamicOracle` | Oracle wrapper class. |
 | `Observation` | Observation wrapper. |
-| `TwapResult&lt;T&gt;` | Result type for TWAP reads. |
+| `TwapResult<T>` | Result type for TWAP reads. |
 
-## Limit Order Wrappers
+## Limit Order Views
 
-Low-level exports from `helpers/limitOrders` include:
+`getLimitOrder` and `getLimitOrderByUserAndLbPair` return `ParsedLimitOrderWithPubkey`. Its `limitOrderData` holds the totals and one entry per bin, with the bin ID, side, deposit, unfilled, filled, swapped and fee amounts and a `LimitOrderStatus`.
 
-| Export | Description |
+## Other Exports
+
+| Export | What it is |
 | --- | --- |
-| `decodeLimitOrderBinData` | Decodes dynamic limit order bin data bytes. |
-| `wrapLimitOrder` | Wraps a `LimitOrder` account and dynamic bin data. |
-| `LimitOrderV1Wrapper` | Wrapper implementing the limit order interface. |
-| `LimitOrderBinDataWrapper` | Wrapper for one limit order bin entry. |
-| `ParsedLimitOrder`, `ParsedLimitOrderBinData` | Parsed limit order views. |
+| `IDL`, `LbClmm` | The program IDL and its TypeScript type. |
+| `AccountName`, `vParameters`, `sParameters`, `RewardInfos`, `UserFeeInfo`, `ExtendedPositionBinData`, `PositionBinData` | Aliases for account and nested state types. |
+| `TAddLiquidityParams`, `TInitializeMultiplePositionAndAddLiquidityParamsByStrategy`, `TQuoteCreatePositionParams` | Parameter types of the liquidity and quote methods. |
+| `SwapParams`, `SwapExactOutParams`, `SwapWithPriceImpactParams` | Parameter types of the swap methods. |
+| `ProgramStrategyParameter`, `ResizeSideEnum`, `RemainingAccountInfo`, `CompressedBinDepositAmounts`, `InitCustomizablePermissionlessPairIx` | Program argument types. |
+| `RebalanceAddLiquidityParam`, `RebalanceRemoveLiquidityParam`, `RebalanceWithDeposit`, `RebalanceWithWithdraw`, `CreateRebalancePositionParams` | Inputs of a rebalance. |
+| `RebalancePosition`, `IPosition`, `AmountIntoBin`, `SimulateRebalanceResp`, `RebalancePositionResponse`, `RebalancePositionBinArrayRentalCostQuote` | Rebalance simulation class and results. |
+| `LiquidityStrategyParameters`, `BidAskParameters`, `LiquidityStrategyParameterBuilder` | Rebalance strategy parameter types. |
+| `SwapFee`, `LMRewards`, `PositionLockInfo`, `SeedLiquidityCostBreakdown`, `GetOrCreateATAResponse`, `ChunkCallbackInfo`, `IAccountsCache`, `FeeMode`, `BitmapType` | Result and internal shapes returned by the methods and helpers above. |
+| `Rounding` | Rounding direction of the math helpers. |
+| `getPositionCount`, `getBinArraysRequiredByPositionRange2` | Position count and bin array helpers. |
+| `ALT_ADDRESS`, `ADMIN`, `Network`, `ILM_BASE`, `SIMULATION_USER` | Network addresses and names used by the SDK. |
+| `SCALE`, `SCALE_OFFSET`, `PRECISION`, `U64_MAX` | Math constants. |
+| `MAX_BIN_ARRAY_SIZE`, `BIN_ARRAY_BITMAP_SIZE`, `EXTENSION_BINARRAY_BITMAP_SIZE`, `MAX_BIN_ID_PER_BIN_STEP`, `MAX_ACTIVE_BIN_SLIPPAGE` | Program and SDK limits. |
+| `BIN_ARRAY_FEE_BN`, `POSITION_FEE_BN`, `TOKEN_ACCOUNT_FEE_BN`, `POOL_FEE_BN`, `BIN_ARRAY_BITMAP_FEE_BN` | Rent amounts as `bigint`. |
 
 ## Error Handling
 
@@ -799,10 +1329,10 @@ Transaction builders may also throw standard `Error` objects for invalid ranges,
 
 ## Notes
 
-- All token amounts are raw integer token amounts, usually `BN`, not UI decimals.
-- Slippage values in quote methods are bps. A 0.5% slippage is `new BN(50)`.
+- All token amounts are raw integer token amounts, usually `bigint`, not UI decimals.
+- Slippage values in quote methods are bps. A 0.5% slippage is `50`.
 - `swapForY = true` means swapping token X into token Y.
-- Most current transaction builders use the v2 program instructions and support Token-2022.
-- Legacy methods remain exported for older flows, but new integrations should prefer v2 creation, v2 liquidity, and v2 swap paths.
-- Methods that return `TransactionInstruction[][]` or grouped instruction objects are intended for callers that need custom transaction assembly, ALT usage, or parallel execution.
+- Most current transaction builders use the v2 program instructions and support Token 2022.
+- Legacy methods remain exported for older flows, but new integrations should prefer v2 creation, v2 liquidity and v2 swap paths.
+- Methods that return `Instruction[][]` or grouped instruction objects are intended for callers that need custom transaction assembly, ALT usage, or parallel execution.
 - After sending a transaction, call `refetchStates()` before quoting or reading from the same `DLMM` instance again.

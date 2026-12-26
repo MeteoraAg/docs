@@ -1,13 +1,25 @@
 ---
 title: "Liquidity Mining"
 sidebarTitle: "Liquidity Mining"
-description: "How DLMM Pro pools stream reward tokens to in-range liquidity, who sets up each reward slot, how emissions are funded, and what happens to ineligible rewards."
+description: "Bring depth to the current price with up to two reward tokens, paid every second to in-range liquidity."
 llmsDescription: "Explains DLMM Pro liquidity mining: the LiquidityMining pool extension chosen at creation, two reward slots (NUM_REWARDS), the creator-managed slot 0 (CREATOR_REWARD_INDEX) and operator-managed slots, reward authority, initialize_reward, update_reward_authority, set_reward_emission with open time, end time, Q64.64 emission per second and an upfront funding cap, MIN_REWARD_DURATION of 1 day, MAX_REWARD_DURATION of 1 year and MAX_REWARD_START_DELAY of 30 days, reward accrual to in-range liquidity by reward growth per tick, claim_reward per slot, locked liquidity earning rewards, ineligible rewards emitted while no liquidity is in range and withdraw_ineligible_rewards, refunding a slot, and reward mint rules including freeze authority and token badges."
 ---
 
-A DLMM Pro pool created with the `LiquidityMining` extension can stream up to two reward tokens to its LPs, on top of trading fees. Rewards go to liquidity that is in range, in proportion to how much each range holds, so a campaign pays for depth near the price rather than for idle liquidity far from it.
+Liquidity mining pays extra reward tokens to LPs on top of trading fees. Rewards go only to liquidity that is in range, so a campaign increases the depth around the current price.
 
-The extension is chosen when the pool is created and cannot be added later. Limit orders work the same with or without it.
+The pool needs the `LiquidityMining` extension, which is chosen when the pool is created and cannot be added later. Limit orders work the same with or without it.
+
+## What an LP Earns per Day
+
+A project funds 1,000 reward tokens over 7 days, which is about 142.86 tokens a day.
+
+| Share of the in-range liquidity | Reward per day |
+| --- | --- |
+| 100% | 142.86 tokens |
+| 25% | 35.71 tokens |
+| Range away from the price | 0 |
+
+The share changes as other LPs add, remove or move liquidity.
 
 ## Reward Slots
 
@@ -31,7 +43,6 @@ The pool creator is the `creator` account recorded when the pool was created, wh
 5. **Refund or hand over.** The authority funds the slot again, or the creator or an operator with `UpdateRewardAuthority` signs `update_reward_authority` with a new authority that differs from the current one. A slot without a mint fails with `RewardUninitialized`, and the same authority fails with `InvalidParameters`.
 
 A wrong reward mint or vault account fails with `InvalidRewardMint` or `InvalidRewardVault`, and a signer who is not the slot's authority fails with `InvalidPermission`. A wrong slot index fails with `InvalidRewardIndex`.
-
 
 ## Funding an Emission
 
@@ -59,14 +70,17 @@ A slot can be funded again once its previous emission has ended and any ineligib
 
 A slot that has never been funded counts as finished. The program has no way to shorten or cancel an emission once it is set.
 
-Example with a reward token of 6 decimals: 1,000 tokens, which is `1,000,000,000` atoms, over 7 days, which is `604,800` seconds. The rate is `⌊1,000,000,000 × 2^64 / 604,800⌋ = 30,500,568,904,943,041,693,121`, about 1,653.44 atoms per second. The amount to pay is `⌈604,800 × 30,500,568,904,943,041,693,121 / 2^64⌉ = 1,000,000,000`, which rounds up. Funding rounds up and every credit rounds down, so the vault always holds at least what is owed. If the mint charges a 1% transfer fee, the vault must receive `1,000,000,000`, so the funder sends `1,010,101,011`, of which `10,101,011` is the fee, and `max_amount` must be at least `1,010,101,011`.
+Example with a reward token of 6 decimals: 1,000 tokens, which is `1,000,000,000` atoms, over 7 days, which is `604,800` seconds. The rate is `⌊1,000,000,000 × 2^64 / 604,800⌋ = 30,500,568,904,943,041,693,121`, about 1,653.44 atoms per second. The amount to pay is `⌈604,800 × 30,500,568,904,943,041,693,121 / 2^64⌉ = 1,000,000,000`, which rounds up. Funding rounds up and every credit rounds down, so the vault always holds at least what is owed.
 
+If the mint charges a 1% transfer fee, the vault must receive `1,000,000,000`, so the funder sends `1,010,101,011`, of which `10,101,011` is the fee, and `max_amount` must be at least `1,010,101,011`.
 
-## How Rewards Accrue
+## Reward Accrual
 
 Every second of an emission, the reward emitted that second is shared among the liquidity in range at the pool's current price. The pool tracks this as reward growth per unit of liquidity, and each tick records the growth on its far side, so every range earns only for the time the price spent inside it.
 
-A position's rewards are credited to its slots when they are refreshed or their liquidity changes. A claim pays out what is credited, and the SDK's claim builder refreshes the slots you select first. Permanently locked and vesting liquidity earn rewards like unlocked liquidity. A delegate with the `ClaimReward` permission can claim on the owner's behalf; the reward always goes to the owner's associated token account.
+A position's rewards are credited to its slots when they are refreshed or their liquidity changes. A claim pays out what is credited, and the SDK's claim builder refreshes the slots you select first.
+
+Permanently locked and vesting liquidity earn rewards like unlocked liquidity. A delegate with the `ClaimReward` permission can claim on the owner's behalf; the reward always goes to the owner's associated token account.
 
 The pool's reward growth goes up by `⌊elapsed seconds × emission_per_second / active liquidity⌋` each time the pool is updated, which happens on every swap, deposit, withdrawal and refresh, and when an emission is set or ineligible reward is withdrawn. The elapsed time is measured from the last update, capped at the end time, and uses the liquidity the pool held at the start of that interval. A position's credit is `⌊slot liquidity × growth inside change / 2^64⌋`, and it stops at the 64-bit limit instead of failing.
 
@@ -83,15 +97,15 @@ Refreshed at the end of each interval, as in the table, P1 is credited `35,099,9
 
 `claim_reward` takes the reward `index` and a `min_amount` measured after any transfer fee, which fails with `ExceededSlippage`. It adds up the pending reward for that reward index across every range slot of the position and zeroes it. If the total is zero, nothing is sent. The pool needs the `LiquidityMining` extension, or the call fails with `InvalidPoolType`.
 
-
 ## Ineligible Rewards
 
-If no liquidity is in range, the reward emitted during that time has nobody to go to. The pool counts those seconds instead of losing the tokens. After the emission ends, the reward authority withdraws that amount with `withdraw_ineligible_rewards`, which also leaves the slot ready to be funded again.
+If no liquidity is in range, the reward emitted during that time is not paid to anyone. The pool counts those seconds. After the emission ends, the reward authority withdraws that amount with `withdraw_ineligible_rewards`, which also leaves the slot ready to be funded again.
 
-The amount is `⌊empty seconds × emission_per_second / 2^64⌋`. The call refreshes the pool's rewards first, so seconds since the last update are counted. It fails with `InvalidRewardState` unless an emission was set and has ended, and with `InvalidPermission` if the signer is not the reward authority. The receiver can be any token account of the reward mint, and `min_amount` is measured after any transfer fee. Seconds are reset to zero even when the amount rounds to zero.
+The amount is `⌊empty seconds × emission_per_second / 2^64⌋`. The call refreshes the pool's rewards first, so seconds since the last update are counted.
+
+It fails with `InvalidRewardState` unless an emission was set and has ended, and with `InvalidPermission` if the signer is not the reward authority. The receiver can be any token account of the reward mint, and `min_amount` is measured after any transfer fee. Seconds are reset to zero even when the amount rounds to zero.
 
 Funding again works like the first time. Rewards that positions have earned but not claimed stay in the vault and the pool's reward growth carries on from where it was, so earlier earnings are not lost. Nothing is emitted before the open time, so a slot funded for a future open time pays nothing until then.
-
 
 ## Reward Mints
 
@@ -99,8 +113,7 @@ A reward mint goes through the same checks as a pool mint (see [Token 2022 Suppo
 
 A slot's cost to the payer is the reward vault, 2,039,280 lamports at the current rent rate for a plain SPL Token account and more for a Token 2022 mint with extensions, and each tick and position on the pool is larger. See [Tick Array Rent](/core-products/dlmm-pro/ticks-and-liquidity#tick-array-rent) and [Opening and Expanding](/core-products/dlmm-pro/positions#opening-and-expanding). A pool with the extension is 352 bytes bigger, 176 bytes per slot.
 
-
-## Related
+## Next Steps
 
 <CardGroup cols={2}>
   <Card title="Positions" href="/core-products/dlmm-pro/positions" icon="layer-group">

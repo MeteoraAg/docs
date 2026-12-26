@@ -1,156 +1,351 @@
 ---
 title: "DBC Program Accounts"
 sidebarTitle: "Accounts"
-description: "Understand DBC dynamic_bonding_curve accounts, including configs, transfer-hook configs, virtual pools, metadata, operators, migration state, constants, and PDA seeds."
-llmsDescription: "Explains the DBC program account model for the public Meteora dynamic_bonding_curve program. Covers PoolConfig, ConfigWithTransferHook, VirtualPool, TransferHookPool, TokenBadge, PoolState, PartnerMetadata, VirtualPoolMetadata, Operator, ClaimFeeOperator, MeteoraDammMigrationMetadata, LockEscrow, config signer accounts, token vaults, constants, enums including deprecated RateLimiter and MeteoraDamm, PDA seeds, state interpretation, and SDK methods for fetching and deriving accounts."
+description: "Derive every DBC address and read each field of configs, pools and metadata accounts."
+llmsDescription: "DBC program account reference for dynamic-bonding-curve 0.2.2. Covers PDA seeds and SDK derive helpers, config signer accounts, token vaults, constants and enums including the deprecated RateLimiter and MeteoraDamm values, every field of PoolConfig, ConfigWithTransferHook, VirtualPool, TransferHookPool and poolState, nested types for fees, dynamic fee, vesting, curve and metrics, PartnerMetadata, VirtualPoolMetadata, TokenBadge, Operator, ClaimFeeOperator, MeteoraDammMigrationMetadata, the DAMM v1 LockEscrow type, and SDK methods for fetching accounts."
 ---
 
-<Note>
-  This page summarizes the `dynamic-bonding-curve` account model. For exact layouts, use the published IDL and generated TypeScript types exported by `@meteora-ag/dynamic-bonding-curve-sdk`.
-</Note>
+Two accounts matter to most integrations. A **config** holds the rules a partner set for every pool launched with it. A **pool** holds the live reserves, price, fees and migration state of one token. Read the pool, then read the config it points to.
+
+```typescript
+import { address, createSolanaRpc } from "@solana/kit";
+import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
+
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+const client = new DynamicBondingCurveClient(rpc);
+
+const pool = await client.state.getPool(address("<POOL_ADDRESS>"));
+if (!pool) throw new Error("Pool not found");
+
+const config = await client.state.getPoolConfig(pool.poolState.config);
+console.log(pool.poolState.quoteReserve, config?.migrationQuoteThreshold);
+```
+
+`getPool` and `getPoolConfig` read both the standard and the transfer hook account and return `null` when the account does not exist. `getPoolConfig` returns the embedded `PoolConfig` for both config variants. For exact layouts, use the IDL and the generated types of `@meteora-ag/dynamic-bonding-curve-sdk`.
 
 ## Address Map
 
 | Address | How it is chosen | Use |
 | --- | --- | --- |
-| `PoolConfig` | New signer account passed to `create_config2` or `create_config` | Partner config for quote mint, fee claimer, leftover receiver, fees, curve, token behavior, migration settings, base transfer fee, and graduated-pool settings. |
-| `ConfigWithTransferHook` | New signer account passed to `create_config_with_transfer_hook` | Transfer-hook config. It stores an embedded `PoolConfig` plus the executable transfer-hook program. |
-| `VirtualPool` | PDA from quote mint, base mint, and config | Standard active DBC pool for one base mint and config. Stores `pool_state`. |
-| `TransferHookPool` | Same pool PDA derivation, initialized by `initialize_virtual_pool_with_token2022_transfer_hook` | Transfer-hook active DBC pool. Stores the same `pool_state` layout as `VirtualPool`, with a separate discriminator. |
-| Base vault | PDA token account from pool and base mint | Program-controlled token account for launched base tokens. |
-| Quote vault | PDA token account from pool and quote mint | Program-controlled token account for quote tokens. |
-| Pool authority | PDA from `pool_authority` | Program authority over vaults and migration flows. The deployed address is `FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM`. |
-| Protocol fee authority | PDA from `protocol_fee_authority` under the protocol fee program | Fixed signer expected by `claim_protocol_fee2`, usually through the protocol fee wrapper program. |
-| Event authority | PDA from `__event_authority` | Anchor event-CPI authority required by event-emitting instructions. |
-| Partner metadata | PDA from `partner_metadata` and fee claimer | Optional public metadata for a partner. |
-| Virtual pool metadata | PDA from `virtual_pool_metadata` and pool | Optional public metadata for a pool. |
-| DAMM v1 migration metadata | PDA from `meteora` and pool | Metadata used by DAMM v1 migration and LP lock/claim flows. |
-| DAMM v2 migration metadata | PDA from `damm_v2` and pool | Deprecated in the program; DAMM v2 migration no longer requires a separate metadata setup step. |
-| Token badge | PDA from `token_badge` and quote mint | Operator-created allowlist for a Token 2022 quote mint that is not permissionless-supported. |
-| Operator | PDA from `operator` | Admin-created permission account for protocol pool creation fee claims and token badge management. |
-| Claim fee operator | PDA from `cf_operator` | Legacy protocol fee claim authorization account. |
+| `PoolConfig` | New signer account passed to `create_config2` or `create_config` | Partner config for quote mint, fee claimer, leftover receiver, fees, curve, token behavior, migration settings, base transfer fee and graduated pool settings. |
+| `ConfigWithTransferHook` | New signer account passed to `create_config_with_transfer_hook` | Transfer hook config. An embedded `PoolConfig` plus the transfer hook program. |
+| `VirtualPool` | `["pool", config, larger mint, smaller mint]`, `deriveDbcPoolAddress(quoteMint, baseMint, config)` | Standard pool for one base mint and config. |
+| `TransferHookPool` | Same derivation, created by `initialize_virtual_pool_with_token2022_transfer_hook` | Transfer hook pool. Same `pool_state` layout as `VirtualPool`, different discriminator. |
+| Base and quote vaults | `["token_vault", mint, pool]`, `deriveDbcTokenVaultAddress(pool, mint)` | Program controlled token accounts holding the pool's base and quote tokens. |
+| Pool authority | `["pool_authority"]`, `deriveDbcPoolAuthority()` | Authority over vaults and migration. Always `FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM`. |
+| Protocol fee authority | `["protocol_fee_authority"]` under program `pFee3tb7qh5z53jRF4PbLwmNd148Q8ypLNZbqsMeinA` | Signer that `claim_protocol_fee2` expects. |
+| Event authority | `["__event_authority"]`, `deriveDbcEventAuthority()` | Account required by instructions that emit events. |
+| Partner metadata | `["partner_metadata", fee_claimer]`, `derivePartnerMetadata(feeClaimer)` | Optional public profile of a partner. |
+| Virtual pool metadata | `["virtual_pool_metadata", pool]`, `deriveDbcPoolMetadata(pool)` | Optional public profile of a pool. |
+| Token badge | `["token_badge", quote mint]`, `deriveTokenBadgeAddress(mint)` | Allowlist entry for a quote mint that is not permissionless. |
+| Locker base | `["base_locker", pool]`, `deriveBaseKeyForLocker(pool)` | Base key of the vesting escrow created by `create_locker`. |
+| DAMM v1 migration metadata | `["meteora", pool]`, `deriveDammV1MigrationMetadataAddress(pool)` | State for DAMM v1 migration and LP lock and claim. |
+| DAMM v2 migration metadata | `["damm_v2", pool]` | Deprecated. DAMM v2 migration needs no metadata setup. |
+| Operator | `["operator", whitelisted_address]` | Permission account for protocol pool creation fee claims and token badge management. |
+| Claim fee operator | Seed prefix `cf_operator` | Legacy protocol fee claim authorization account. |
 
 ## Constants
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `MAX_CURVE_POINT` | `16` | Maximum curve points accepted by public curve builders. |
-| `MAX_CURVE_POINT_CONFIG` | `20` | Fixed on-chain `PoolConfig.curve` capacity. |
-| `FEE_DENOMINATOR` | `1_000_000_000` | Fee numerator denominator used by DBC fee math. |
-| `MIN_FEE_BPS` | `25` | Minimum pre-graduation base fee, equal to 0.25%. |
-| `MAX_FEE_BPS` | `9900` | Maximum pre-graduation total fee, equal to 99%. |
-| `PROTOCOL_FEE_PERCENT` | `20` | Protocol share of trading fees before optional referral split. |
-| `HOST_FEE_PERCENT` | `20` | Referral share of the protocol fee when a referral account is present. |
-| `PROTOCOL_POOL_CREATION_FEE_PERCENT` | `10` | Protocol share of pool creation fees. The remainder is claimable by the partner. |
-| `MIN_POOL_CREATION_FEE` | `1_000_000` lamports | Minimum non-zero pool creation fee. |
-| `MAX_POOL_CREATION_FEE` | `100_000_000_000` lamports | Maximum pool creation fee. |
-| `MIN_LOCKED_LIQUIDITY_BPS` | `1000` | Minimum locked-liquidity requirement, equal to 10%. |
-| `MAX_LOCK_DURATION_IN_SECONDS` | `63_072_000` | Maximum lock duration for migrated DAMM v2 liquidity, equal to two years. |
-| `MAX_BASE_TRANSFER_FEE_BPS` | `1000` | Maximum base-mint transfer fee, equal to 10%. |
-| `CONFIG_VERSION` | `1` | `PoolConfig.version` written by current config creation. `0` is a legacy config. |
+| `MAX_CURVE_POINT` | `16` | Maximum curve points in a config instruction. |
+| `MAX_CURVE_POINT_CONFIG` | `20` | Capacity of `PoolConfig.curve`. |
+| `FEE_DENOMINATOR` | `1_000_000_000` | Denominator of fee numerators. |
+| `MIN_FEE_BPS` | `25` | Lowest base fee before migration, 0.25%. |
+| `MAX_FEE_BPS` | `9900` | Highest total fee before migration, 99%. |
+| `PROTOCOL_FEE_PERCENT` | `20` | Protocol share of trading fees, before any referral share. |
+| `HOST_FEE_PERCENT` | `20` | Referral share of the protocol fee when a referral account is passed. |
+| `PROTOCOL_POOL_CREATION_FEE_PERCENT` | `10` | Protocol share of pool creation fees. The partner claims the rest. |
+| `MIN_POOL_CREATION_FEE` | `1_000_000` lamports | Smallest non-zero pool creation fee. |
+| `MAX_POOL_CREATION_FEE` | `100_000_000_000` lamports | Largest pool creation fee. |
+| `MIN_LOCKED_LIQUIDITY_BPS` | `1000` | Liquidity that must still be locked one day after migration, 10%. |
+| `MAX_LOCK_DURATION_IN_SECONDS` | `63_072_000` | Longest lock of migrated DAMM v2 liquidity, two years. |
+| `MAX_BASE_TRANSFER_FEE_BPS` | `1000` | Largest base mint transfer fee, 10%. |
+| `CONFIG_VERSION` | `1` | `PoolConfig.version` of new configs. `0` is a legacy config. |
 
 ## Enums
 
 | Enum | Values |
 | --- | --- |
 | `ActivationType` | `0` slot, `1` timestamp. |
-| `TokenType` / `PoolType` | `0` SPL Token, `1` Token-2022. |
+| `TokenType` and `PoolType` | `0` SPL Token, `1` Token 2022. |
 | `CollectFeeMode` | `0` quote token, `1` output token. |
-| `MigrationOption` | `0` DAMM v1 (deprecated for new configs and new pools), `1` DAMM v2. |
+| `MigrationOption` | `0` DAMM v1 (deprecated), `1` DAMM v2. |
 | `MigrationFeeOption` | `0` 25 bps, `1` 30 bps, `2` 100 bps, `3` 200 bps, `4` 400 bps, `5` 600 bps, `6` customizable. |
-| `BaseFeeMode` | `0` linear scheduler, `1` exponential scheduler, `2` rate limiter (deprecated for new configs and new pools). |
-| `MigrationProgress` | `0` pre-bonding curve, `1` post-bonding curve, `2` locked vesting, `3` created pool. |
-| `TokenAuthorityOption` | `0` creator update authority, `1` immutable, `2` partner update authority, `3` creator update and mint authority, `4` partner update and mint authority. |
-| `OperatorPermission` | `0` claim protocol fee, `1` zap protocol fee (deprecated bit kept for ordering), `2` create token badge, `3` close token badge. |
+| `BaseFeeMode` | `0` linear scheduler, `1` exponential scheduler, `2` rate limiter (deprecated for new configs and pools). |
+| `MigrationProgress` | `0` pre bonding curve, `1` post bonding curve, `2` locked vesting, `3` created pool. |
+| `TokenAuthorityOption` | `0` creator update authority, `1` immutable, `2` partner update authority, `3` creator update and mint authority, `4` partner update and mint authority. `3` and `4` are for transfer hook configs only. |
+| `OperatorPermission` | `0` claim protocol fee, `1` zap protocol fee (deprecated, kept for ordering), `2` create token badge, `3` close token badge. |
 | `TransferFeeWithheldAuthority` | `0` partner (`fee_claimer`), `1` creator. |
 | `MigratedTransferFeeAuthorityOption` | `0` immutable, `1` revoke after scheduling a zero fee, `2` creator, `3` partner. |
 
 ## PoolConfig
 
-`PoolConfig` is the partner-created account that defines all pools launched with a config.
+The partner creates a config once, and every pool launched with it follows it. `ConfigWithTransferHook` holds the same struct as `config`, followed by `transfer_hook_program` and reserved `padding_0`.
 
-`ConfigWithTransferHook` embeds the same `PoolConfig` as `config` and appends `transfer_hook_program`. The SDK's `StateService.getPoolConfig` returns the embedded `PoolConfig` for both account variants.
+### Identity and Token
 
-| Field | Use |
-| --- | --- |
-| `quote_mint` | Quote mint for every pool using the config. |
-| `fee_claimer` | Partner authority allowed to claim partner fees and partner pool creation fees. |
-| `leftover_receiver` | Receiver for leftover base tokens after migration for fixed-supply launches. |
-| `pool_fees` | `BaseFeeConfig` and optional `DynamicFeeConfig` used before migration. |
-| `partner_liquidity_vesting_info`, `creator_liquidity_vesting_info` | DAMM v2 migrated-liquidity vesting settings. |
-| `collect_fee_mode` | Whether DBC pre-migration fees are collected in quote token or output token. |
-| `migration_option` | Destination AMM. New configs must use DAMM v2. From DAMM v1 release 0.6.0, existing pools set to DAMM v1 can no longer migrate. |
-| `activation_type` | Whether fee schedules and activation checks use slot or timestamp. |
-| `token_decimal`, `token_type`, `quote_token_flag` | Base token decimals, base token program, and quote token classification. |
-| `partner_*_liquidity_percentage`, `creator_*_liquidity_percentage` | Permanent locked and claimable liquidity shares after migration. |
-| `migration_fee_option`, `migration_fee_percentage`, `creator_migration_fee_percentage` | Graduated pool fee key and partner/creator migration fee split. |
-| `fixed_token_supply_flag`, `pre_migration_token_supply`, `post_migration_token_supply` | Fixed-supply behavior and supply limits. |
-| `creator_trading_fee_percentage` | Creator share of trading fees. |
-| `token_update_authority` | Mint and metadata authority mode for pool creation. |
-| `swap_base_amount`, `migration_quote_threshold`, `migration_base_threshold`, `migration_sqrt_price` | Amount and price thresholds computed from the curve configuration. |
-| `locked_vesting_config` | Base token vesting schedule used by locker flows. |
-| `migrated_collect_fee_mode`, `migrated_dynamic_fee`, `migrated_pool_fee_bps`, `migrated_compounding_fee_bps` | DAMM v2 graduated-pool fee behavior. |
-| `migrated_pool_base_fee_mode`, `migrated_pool_base_fee_bytes` | DAMM v2 base-fee mode and serialized market-cap scheduler params. |
-| `enable_first_swap_with_min_fee` | Enables the bundled creator first-swap validation path. |
-| `pool_creation_fee` | Lamport fee charged on pool creation. |
-| `sqrt_start_price`, `curve` | Q64.64 start price and fixed array of liquidity distribution points. |
-| `version` | `1` for configs created by program `0.2.2`. `0` is a legacy config and cannot enter the transfer-fee migration path. |
-| `transfer_fee_flag` | `1` when `create_config2` was given `transfer_fee_parameters`. `0` when it was not. |
-| `transfer_fee_basis_points` | Base-mint transfer fee in basis points. Meaningful when `transfer_fee_flag` is `1`. |
-| `transfer_fee_withheld_authority` | `TransferFeeWithheldAuthority`. The withheld-fee authority is the fee claimer or the pool creator. |
-| `migrated_transfer_fee_authority_option` | `MigratedTransferFeeAuthorityOption` applied to the base mint at migration. |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `quote_mint` | `Pubkey` | Quote mint of every pool using the config. |
+| `fee_claimer` | `Pubkey` | Partner authority that claims partner fees and pool creation fees. |
+| `leftover_receiver` | `Pubkey` | Receiver of leftover base tokens after migration, for fixed supply launches. |
+| `token_type` | `u8` | Base token program: `0` SPL Token, `1` Token 2022. |
+| `token_decimal` | `u8` | Base token decimals, 6 to 9. |
+| `quote_token_flag` | `u8` | Token program of the quote mint: `0` SPL Token, `1` Token 2022. |
+| `token_update_authority` | `u8` | `TokenAuthorityOption` for the base mint and its metadata. |
+| `version` | `u8` | `1` for configs created by program `0.2.2`. `0` is a legacy config and cannot enter the transfer fee migration path. |
 
-## VirtualPool And TransferHookPool
+### Fees
 
-`VirtualPool` and `TransferHookPool` are the accounts traders, indexers, and migration keepers read most often.
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool_fees` | `PoolFeesConfig` | Base fee and optional dynamic fee before migration. See [Nested Types](#nested-types). |
+| `collect_fee_mode` | `u8` | Whether fees before migration are collected in the quote token (`0`) or the output token (`1`). |
+| `creator_trading_fee_percentage` | `u8` | Creator share of the trading fee left after the protocol share, `0` to `100`. |
+| `activation_type` | `u8` | Unit of fee schedules and activation points: `0` slot, `1` timestamp. |
+| `enable_first_swap_with_min_fee` | `u8` | `1` lets the swap bundled with pool creation pay the minimum base fee. |
+| `pool_creation_fee` | `u64` | Lamports charged when a pool is created. `0` means none. |
 
-Both accounts store the active pool fields under `pool_state` in the IDL and `poolState` in the TypeScript SDK. Older integrations that read flat fields such as `pool.config`, `pool.baseMint`, or `pool.quoteReserve` must read `pool.poolState.config`, `pool.poolState.baseMint`, and `pool.poolState.quoteReserve`.
+### Curve and Thresholds
 
-| Field | Use |
-| --- | --- |
-| `volatility_tracker` | Dynamic fee state: reference price, accumulator, and last update timestamp. |
-| `config` | `PoolConfig` used by the pool. |
-| `creator` | Pool creator. This authority can claim creator fees, withdraw creator surplus, and transfer creator rights. |
-| `base_mint`, `base_vault`, `quote_vault` | Token identity and program-controlled vaults. |
-| `base_reserve`, `quote_reserve` | Current reserves. `quote_reserve` is the main migration progress input. |
-| `protocol_base_fee`, `protocol_quote_fee` | Accrued protocol trading fees. |
-| `partner_base_fee`, `partner_quote_fee` | Accrued partner trading fees. |
-| `creator_base_fee`, `creator_quote_fee` | Accrued creator trading fees. |
-| `sqrt_price` | Current Q64.64 sqrt price. |
-| `activation_point` | Slot or timestamp used for fee schedules and rate limiter windows. |
-| `pool_type` | SPL Token or Token-2022 base mint. |
-| `is_migrated` | Boolean-like migration completion flag. |
-| `migration_progress` | State machine for bonding, vesting, and migrated pool creation. |
-| `is_partner_withdraw_surplus`, `is_creator_withdraw_surplus`, `is_protocol_withdraw_surplus` | Surplus withdrawal flags. |
-| `is_withdraw_leftover` | Leftover base-token withdrawal flag. |
-| `migration_fee_withdraw_status` | Bit flags for partner and creator migration fee withdrawals. |
-| `metrics` | Lifetime protocol and trading fee counters. |
-| `finish_curve_timestamp` | Timestamp when the curve completed. |
-| `creation_fee_bits` | Pool creation fee claim flags. |
-| `has_swap` | Cached flag indicating whether the pool has had a swap. |
-| `protocol_liquidity_migration_fee_bps` | Protocol liquidity migration fee bps. |
-| `protocol_migration_base_fee_amount`, `protocol_migration_quote_fee_amount` | Protocol migration fee amounts. |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `sqrt_start_price` | `u128` | Starting square root price, Q64.64. |
+| `curve` | `[LiquidityDistributionConfig; 20]` | Curve segments, in ascending price. Unused entries are zero. |
+| `migration_quote_threshold` | `u64` | Quote reserve at which the curve completes, in quote atoms. |
+| `migration_sqrt_price` | `u128` | Square root price at the threshold. Computed from the curve. |
+| `swap_base_amount` | `u64` | Base tokens sold along the curve up to the threshold. Computed from the curve. |
+| `migration_base_threshold` | `u64` | Base tokens needed for the migrated pool. Computed from the curve. |
+
+### Supply and Vesting
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `fixed_token_supply_flag` | `u8` | `0` dynamic supply, `1` fixed supply. |
+| `pre_migration_token_supply` | `u64` | Base supply before migration, for fixed supply. |
+| `post_migration_token_supply` | `u64` | Base supply after migration, for fixed supply. |
+| `locked_vesting_config` | `LockedVestingConfig` | Base token vesting for the creator after migration. |
+
+### Migration
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `migration_option` | `u8` | Destination AMM. New configs must use DAMM v2 (`1`). |
+| `migration_fee_option` | `u8` | `MigrationFeeOption` of the graduated pool. |
+| `migration_fee_percentage` | `u8` | Share of the quote threshold taken as a migration fee, up to `99`. |
+| `creator_migration_fee_percentage` | `u8` | Creator share of the migration fee. The partner gets the rest. |
+| `partner_permanent_locked_liquidity_percentage` | `u8` | Share of migrated liquidity locked forever for the partner. |
+| `partner_liquidity_percentage` | `u8` | Share of migrated liquidity the partner can withdraw. |
+| `creator_permanent_locked_liquidity_percentage` | `u8` | Share of migrated liquidity locked forever for the creator. |
+| `creator_liquidity_percentage` | `u8` | Share of migrated liquidity the creator can withdraw. |
+| `partner_liquidity_vesting_info` | `LiquidityVestingInfo` | Vesting of the partner's migrated DAMM v2 liquidity. |
+| `creator_liquidity_vesting_info` | `LiquidityVestingInfo` | Vesting of the creator's migrated DAMM v2 liquidity. |
+| `migrated_collect_fee_mode` | `u8` | Collect fee mode of the DAMM v2 pool, for customizable fees. |
+| `migrated_dynamic_fee` | `u8` | Whether the DAMM v2 pool has a dynamic fee. |
+| `migrated_pool_fee_bps` | `u16` | Fee of the DAMM v2 pool in basis points. |
+| `migrated_compounding_fee_bps` | `u16` | Compounding share of the DAMM v2 pool fee. Non-zero only in compounding mode. |
+| `migrated_pool_base_fee_mode` | `u8` | DAMM v2 base fee mode. |
+| `migrated_pool_base_fee_bytes` | `[u8; 16]` | Serialized `MigratedPoolMarketCapFeeSchedulerParams`, used only by the market cap scheduler modes. |
+
+The six liquidity percentages (the four above plus both `vesting_percentage` values) add up to `100`.
+
+### Base Token Transfer Fee
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `transfer_fee_flag` | `u8` | `1` when `create_config2` got `transfer_fee_parameters`, else `0`. |
+| `transfer_fee_basis_points` | `u16` | Base mint transfer fee. Meaningful when `transfer_fee_flag` is `1`. |
+| `transfer_fee_withheld_authority` | `u8` | `TransferFeeWithheldAuthority`: the fee claimer or the pool creator can withdraw withheld fees. |
+| `migrated_transfer_fee_authority_option` | `u8` | `MigratedTransferFeeAuthorityOption` applied to the base mint at migration. |
+
+`padding_0`, `padding_1` and `padding_2` are reserved. The account is 1,040 bytes after the 8-byte discriminator, and `ConfigWithTransferHook` is 1,120.
+
+## VirtualPool and TransferHookPool
+
+Traders, indexers and migration keepers read these most. Both keep every field under `pool_state` (`poolState` in TypeScript): read `pool.poolState.config`, `pool.poolState.baseMint` and `pool.poolState.quoteReserve`. Both are 416 bytes after the discriminator.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `volatility_tracker` | `VolatilityTracker` | Dynamic fee state. |
+| `config` | `Pubkey` | `PoolConfig` of the pool. |
+| `creator` | `Pubkey` | Pool creator. Claims creator fees, withdraws creator surplus and can transfer creator rights. |
+| `base_mint` | `Pubkey` | Base token mint. |
+| `base_vault` | `Pubkey` | Base token vault. |
+| `quote_vault` | `Pubkey` | Quote token vault. |
+| `base_reserve` | `u64` | Base tokens left in the curve reserve. |
+| `quote_reserve` | `u64` | Quote tokens raised. The main migration progress input. |
+| `protocol_base_fee`, `protocol_quote_fee` | `u64` | Unclaimed protocol trading fees. |
+| `partner_base_fee`, `partner_quote_fee` | `u64` | Unclaimed partner trading fees. |
+| `creator_base_fee`, `creator_quote_fee` | `u64` | Unclaimed creator trading fees. |
+| `sqrt_price` | `u128` | Current square root price, Q64.64. |
+| `activation_point` | `u64` | Slot or timestamp the pool started at. Fee schedules and rate limiter windows count from it. |
+| `pool_type` | `u8` | `0` SPL Token base mint, `1` Token 2022. |
+| `migration_progress` | `u8` | `MigrationProgress`: how far graduation has gone. |
+| `is_migrated` | `u8` | `1` after the DAMM pool was created. |
+| `finish_curve_timestamp` | `u64` | Unix time the curve completed. `0` before. |
+| `is_partner_withdraw_surplus`, `is_creator_withdraw_surplus`, `is_protocol_withdraw_surplus` | `u8` | `1` once that side withdrew its surplus. |
+| `is_withdraw_leftover` | `u8` | `1` once leftover base tokens were withdrawn. |
+| `migration_fee_withdraw_status` | `u8` | Bit mask of withdrawn migration fees: `0b010` creator, `0b100` partner. |
+| `creation_fee_bits` | `u8` | Which shares of the pool creation fee were claimed: `0b01` protocol, `0b10` partner. |
+| `legacy_creation_fee_bits` | `u8` | Claim state of a fee charged by older pools. |
+| `has_swap` | `u8` | `1` once the pool had a swap. |
+| `metrics` | `PoolMetrics` | Lifetime fee counters. |
+| `protocol_liquidity_migration_fee_bps` | `u16` | Protocol fee on migrated liquidity, in basis points. |
+| `protocol_migration_base_fee_amount`, `protocol_migration_quote_fee_amount` | `u64` | Protocol migration fee amounts. |
+
+`_padding_0`, `_padding_1` and `_padding_2` are reserved.
 
 ## Nested Types
 
-| Type | Fields | Use |
-| --- | --- | --- |
-| `PoolFeesConfig` | `base_fee`, `dynamic_fee` | Active pre-graduation fee configuration. |
-| `BaseFeeConfig` | `cliff_fee_numerator`, `first_factor`, `second_factor`, `third_factor`, `base_fee_mode` | Linear or exponential scheduler parameters. Rate limiter parameters remain readable on existing pools. |
-| `DynamicFeeConfig` | `initialized`, `max_volatility_accumulator`, `variable_fee_control`, `bin_step`, `filter_period`, `decay_period`, `reduction_factor`, `bin_step_u128` | Optional volatility-based fee configuration. |
-| `LockedVestingConfig` | `amount_per_period`, `cliff_duration_from_migration_time`, `frequency`, `number_of_period`, `cliff_unlock_amount` | Base token vesting schedule after migration. |
-| `LiquidityVestingInfo` | `vesting_percentage`, `bps_per_period`, `number_of_periods`, `frequency`, `cliff_duration_from_migration_time` | DAMM v2 migrated-liquidity vesting. |
-| `LiquidityDistributionConfig` | `sqrt_price`, `liquidity` | One curve segment endpoint and liquidity value. |
-| `PoolMetrics` | `total_protocol_base_fee`, `total_protocol_quote_fee`, `total_trading_base_fee`, `total_trading_quote_fee` | Lifetime fee counters. |
+### PoolFeesConfig
 
-## Metadata And Operator Accounts
-
-| Account | Fields | Use |
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `PartnerMetadata` | `fee_claimer`, `name`, `website`, `logo` | Optional partner profile keyed by fee claimer. |
-| `VirtualPoolMetadata` | `virtual_pool`, `name`, `website`, `logo` | Optional pool profile keyed by pool. |
-| `Operator` | `whitelisted_address`, `permission` | Admin-created operator permission bitmap for protocol pool creation fee claims and token badge management. |
-| `TokenBadge` | `token_mint`, `128` bytes of padding | Operator-approved Token 2022 quote mint. PDA seeds are `token_badge` and the mint. Account size is `160` bytes plus the 8-byte discriminator. |
-| `ClaimFeeOperator` | `operator` | Legacy protocol fee claim authorization account. |
-| `MeteoraDammMigrationMetadata` | `virtual_pool`, `partner`, `lp_mint`, partner/creator locked and claimable liquidity, claim and lock statuses | DAMM v1 migration and LP claim state. |
-| `LockEscrow` | `pool`, `owner`, `escrow_vault`, `total_locked_amount`, `lp_per_token`, fee fields | Locker escrow state used by locked vesting and DAMM v1 LP locks. |
+| `base_fee` | `BaseFeeConfig` | Scheduler settings before migration. |
+| `dynamic_fee` | `DynamicFeeConfig` | Volatility fee settings. |
+
+### BaseFeeConfig
+
+The three factors mean different things per mode.
+
+| Field | Type | Scheduler modes | Rate limiter (existing pools) |
+| --- | --- | --- | --- |
+| `cliff_fee_numerator` | `u64` | Starting fee numerator. | Base fee numerator. |
+| `first_factor` | `u16` | Number of periods. | Fee increment in basis points. |
+| `second_factor` | `u64` | Period frequency, in slots or seconds. | Longest limiter duration. |
+| `third_factor` | `u64` | Reduction factor. | Reference amount. |
+| `base_fee_mode` | `u8` | `0` linear, `1` exponential. | `2`. |
+
+`padding_0` is reserved.
+
+### DynamicFeeConfig and VolatilityTracker
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `initialized` | `u8` | `0` when the config has no dynamic fee. |
+| `max_volatility_accumulator` | `u32` | Cap of the volatility accumulator. |
+| `variable_fee_control` | `u32` | Multiplier that turns volatility into a fee. |
+| `bin_step` | `u16` | Price step used to measure movement, in basis points. |
+| `bin_step_u128` | `u128` | The same step as a Q64.64 value. |
+| `filter_period` | `u16` | Seconds during which trades do not move the price reference. |
+| `decay_period` | `u16` | Seconds after which the volatility reference resets. |
+| `reduction_factor` | `u16` | Share of the accumulator kept as reference between the two periods, in basis points. |
+| `last_update_timestamp` | `u64` | `VolatilityTracker`: last time the price crossed a bin. |
+| `sqrt_price_reference` | `u128` | `VolatilityTracker`: price volatility is measured from. |
+| `volatility_accumulator` | `u128` | `VolatilityTracker`: current volatility. |
+| `volatility_reference` | `u128` | `VolatilityTracker`: decayed accumulator. |
+
+`padding` and `padding2` are reserved.
+
+### LockedVestingConfig
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `amount_per_period` | `u64` | Base tokens released each period. |
+| `cliff_duration_from_migration_time` | `u64` | Seconds from curve completion to the cliff. |
+| `frequency` | `u64` | Seconds per period. |
+| `number_of_period` | `u64` | Number of periods. |
+| `cliff_unlock_amount` | `u64` | Base tokens released at the cliff. |
+
+`_padding` is reserved.
+
+### LiquidityVestingInfo
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `is_initialized` | `u8` | `1` when this vesting is set. |
+| `vesting_percentage` | `u8` | Share of migrated liquidity that vests. |
+| `bps_per_period` | `u16` | Liquidity released per period, in basis points. |
+| `number_of_periods` | `u16` | Number of periods. |
+| `frequency` | `u32` | Seconds per period. |
+| `cliff_duration_from_migration_time` | `u32` | Seconds from migration to the cliff. |
+
+`_padding` is reserved.
+
+### LiquidityDistributionConfig and PoolMetrics
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `sqrt_price` | `u128` | Upper square root price of a curve segment. |
+| `liquidity` | `u128` | Liquidity of that segment. |
+| `total_protocol_base_fee`, `total_protocol_quote_fee` | `u64` | `PoolMetrics`: protocol fees over the pool's life. |
+| `total_trading_base_fee`, `total_trading_quote_fee` | `u64` | `PoolMetrics`: partner and creator trading fees over the pool's life. |
+
+## Metadata and Operator Accounts
+
+### PartnerMetadata and VirtualPoolMetadata
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `fee_claimer` | `Pubkey` | `PartnerMetadata` only: the partner it describes. |
+| `virtual_pool` | `Pubkey` | `VirtualPoolMetadata` only: the pool it describes. |
+| `name` | `String` | Display name. |
+| `website` | `String` | Website. |
+| `logo` | `String` | Logo link. |
+
+`padding` is reserved.
+
+### TokenBadge
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `token_mint` | `Pubkey` | Allowlisted quote mint. |
+
+`_padding` is 128 reserved bytes. The account is 160 bytes after the discriminator. Read it with `client.state.getTokenBadge(mint)`.
+
+### Operator and ClaimFeeOperator
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `whitelisted_address` | `Pubkey` | `Operator`: address allowed to sign operator instructions. |
+| `permission` | `u128` | `Operator`: bit mask of `OperatorPermission` values. |
+| `operator` | `Pubkey` | `ClaimFeeOperator`: legacy protocol fee claimer. |
+
+`padding` and `_padding` are reserved.
+
+### MeteoraDammMigrationMetadata
+
+State of DAMM v1 migration and LP claims for existing pools. DAMM v1 no longer accepts new pools, so new tokens graduate to DAMM v2.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `virtual_pool` | `Pubkey` | DBC pool. |
+| `partner` | `Pubkey` | Partner address. |
+| `lp_mint` | `Pubkey` | DAMM v1 LP mint. |
+| `partner_locked_liquidity` | `u64` | LP tokens to lock for the partner. |
+| `partner_liquidity` | `u64` | LP tokens the partner can claim. |
+| `creator_locked_liquidity` | `u64` | LP tokens to lock for the creator. |
+| `creator_liquidity` | `u64` | LP tokens the creator can claim. |
+| `creator_locked_status` | `u8` | `1` once the creator's LP was locked. |
+| `partner_locked_status` | `u8` | `1` once the partner's LP was locked. |
+| `creator_claim_status` | `u8` | `1` once the creator claimed LP. |
+| `partner_claim_status` | `u8` | `1` once the partner claimed LP. |
+
+`padding_0`, `_padding_0` and `_padding` are reserved. The account is 272 bytes after the discriminator.
+
+### LockEscrow
+
+Owned by the DAMM v1 program, and included in the DBC IDL for the LP lock instruction.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | DAMM v1 pool. |
+| `owner` | `Pubkey` | Owner of the locked LP. |
+| `escrow_vault` | `Pubkey` | Token account holding the locked LP. |
+| `bump` | `u8` | PDA bump. |
+| `total_locked_amount` | `u64` | LP tokens locked. |
+| `lp_per_token` | `u128` | LP fee accounting checkpoint. |
+| `unclaimed_fee_pending` | `u64` | Fees pending a claim. |
+| `a_fee`, `b_fee` | `u64` | Token A and token B fee amounts. |
+
+## SDK Read Methods
+
+| Method on `client.state` | Returns |
+| --- | --- |
+| `getPool`, `getPoolByBaseMint` | One pool. |
+| `getPools`, `getPoolsByConfig`, `getPoolsByCreator` | Pool lists. |
+| `getPoolConfig`, `getPoolConfigs`, `getPoolConfigsByOwner` | Configs. |
+| `getPoolMetadata`, `getPartnerMetadata`, `getTokenBadge` | Metadata and badges. |
+| `getPoolQuoteTokenCurveProgress`, `getPoolBaseTokenCurveProgress` | Curve progress as a number. |
+| `getPoolFeeMetrics`, `getPoolFeeBreakdown` | Current and lifetime fees. |

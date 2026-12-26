@@ -1,110 +1,105 @@
 ---
 title: "DBC Fee Scheduler"
 sidebarTitle: "Fee Scheduler"
-description: "Learn how DBC fee schedulers support fixed, linear, and exponential fee behavior during the bonding curve phase."
-llmsDescription: "Explains DBC fee scheduler behavior, including fixed-fee behavior, linear scheduler, exponential scheduler, cliff fee, number of periods, period frequency, reduction factor, activation-based fee decay, minimum and maximum fee bounds, and when to choose each scheduler style."
+description: "Hold off snipers with a curve fee that opens high and steps down to a normal rate."
+llmsDescription: "Explains DBC fee scheduler behavior with a worked example from 50 percent to 1 percent over one hour on both curves, including fixed-fee behavior, linear scheduler, exponential scheduler, cliff fee, number of periods, period frequency, reduction factor, both formulas, a getBaseFeeParams example, activation-based fee decay, the first buy at the minimum fee, minimum and maximum fee bounds and when to choose each scheduler style."
 ---
 
-The DBC fee scheduler controls how the base fee changes after a pool opens.
+import { FeeSchedule } from "/snippets/widgets/fee-schedule.jsx";
 
-It can be used in three product ways:
+The fee scheduler makes a launch's first trades the most expensive ones, so sniping costs more. The fee then falls to its long-term level on a fixed schedule that every token on your launchpad follows.
 
-| Scheduler Style | Product Behavior | Best Fit |
+## Fee Schedule
+
+The fee starts at the **cliff fee** when the pool opens. It drops by one step at the end of every **period** and stays at the last step.
+
+<FeeSchedule minFee={0.25} />
+
+This schedule falls from 50% to 1% over one hour, in 60 steps of one minute:
+
+| Time since opening | Linear | Exponential |
 | --- | --- | --- |
-| Fixed | Fee stays constant. | Simple launches with predictable fee messaging. |
-| Linear | Fee decreases by the same amount each period. | Launches that want a clear anti-sniper schedule. |
-| Exponential | Fee decreases by a percentage of the current fee each period. | Launches that want stronger early protection and faster early relief. |
+| 0 minutes | 50% | 50% |
+| 5 minutes | 45.92% | 36.09% |
+| 15 minutes | 37.75% | 18.81% |
+| 30 minutes | 25.50% | 7.08% |
+| 45 minutes | 13.25% | 2.66% |
+| 60 minutes and later | 1% | 1% |
 
-## How Scheduler Settings Work
+After 30 minutes, a 10 SOL buy pays a fee of 2.55 SOL on the linear curve and 0.71 SOL on the exponential one.
 
-A scheduler uses four core settings.
+## Schedule Types
 
-| Setting | Product Meaning |
-| --- | --- |
-| Cliff fee | The starting fee when trading opens. |
-| Number of periods | How many fee reductions can happen. |
-| Period frequency | How long each period lasts. |
-| Reduction factor | How much the fee decreases each period. |
+- **Fixed** keeps the same fee for the whole launch.
+- **Linear** lowers the fee by the same amount every period, which makes a simple countdown to announce.
+- **Exponential** lowers the fee by the same percentage every period. It drops fast in the first minutes, when sniping is most likely, and then levels off.
 
-The schedule is measured from the pool's activation point. Activation can be based on slot or timestamp, depending on the config.
+## Settings
 
-## Fixed-Fee Behavior
+| Setting | Description | Limit |
+| --- | --- | --- |
+| Cliff fee | The fee when the pool opens | Up to 99% |
+| Number of periods | How many times the fee drops | At least 1 for a falling fee |
+| Period frequency | The length of one period, in slots or seconds depending on the config's activation type | At least 1 for a falling fee |
+| Reduction factor | Linear: how much the fee numerator drops each period. Exponential: the percentage it drops, in basis points. | At least 1 for a falling fee |
 
-Fixed-fee behavior is the simplest scheduler setup.
+The fee after the last period must be at least 0.25%.
+
+<Warning>
+  Set number of periods, period frequency and reduction factor together, or leave all three at zero. A mix is rejected.
+</Warning>
+
+The schedule is measured from the pool's activation point, which is the moment the pool is created.
+
+### Fixed Fee
+
+With the three schedule settings at zero, every swap pays the cliff fee. There is no separate fixed fee mode on-chain.
+
+## SDK Example
+
+`getBaseFeeParams` computes the reduction factor from the starting and ending fee. This is the exponential schedule from the table:
+
+```typescript
+import { BaseFeeMode, getBaseFeeParams } from "@meteora-ag/dynamic-bonding-curve-sdk";
+
+const baseFee = getBaseFeeParams({
+  baseFeeMode: BaseFeeMode.FeeSchedulerExponential,
+  feeSchedulerParam: {
+    startingFeeBps: 5000, // 50%
+    endingFeeBps: 100, // 1%
+    numberOfPeriod: 60,
+    totalDuration: 3600, // one hour, on a config that activates by timestamp
+  },
+});
+```
+
+The curve builders take the same `baseFeeMode` and `feeSchedulerParam` in `fee.baseFeeParams`. See the [curve example](/core-products/dbc/universal-curve#sdk-example).
+
+## Formula
+
+With `n` periods passed since opening, up to the number of periods:
+
+**Linear**
 
 ```math
-\text{Fee} = \text{Cliff Fee}
+\text{Fee Numerator} = \text{Cliff Fee Numerator} - n \times \text{Reduction Factor}
 ```
 
-In product terms, every trade pays the same base fee unless dynamic fees are enabled. This is useful for launchpads that want broad, easy-to-explain presets.
-
-<Note>
-  Fixed fee is not a separate on-chain scheduler curve. It is scheduler behavior where `period_frequency`, `number_of_period`, and `reduction_factor` are all zero, so the program returns the cliff fee for every swap.
-</Note>
-
-## Linear Scheduling
-
-Linear scheduling reduces the fee by the same amount each period.
+**Exponential**
 
 ```math
-\text{Fee} = \text{Cliff Fee} - (\text{Passed Periods} \times \text{Reduction Factor})
+\text{Fee Numerator} = \text{Cliff Fee Numerator} \times \left(1 - \frac{\text{Reduction Factor}}{10{,}000}\right)^{n}
 ```
 
-Think of it like a staircase.
+Fee numerators use a denominator of `1,000,000,000`, so 1% is `10,000,000`. The program uses integer math and rounds down.
 
-```text
-High fee
-   |
-   |____
-        |____
-             |____
-                  |____ Final fee
-```
+## Next Steps
 
-Linear scheduling is easy to publish because every step is predictable.
-
-## Exponential Scheduling
-
-Exponential scheduling reduces the fee by a percentage-style factor each period.
-
-```math
-\text{Fee} =
-\text{Cliff Fee} \times (1 - \text{Reduction Factor})^\text{Passed Periods}
-```
-
-This usually drops faster early, then tapers.
-
-```text
-High fee
-   |\
-   | \
-   |  \__
-   |     \____ Final fee
-```
-
-Exponential scheduling is useful when the launch wants the strongest protection near opening, but does not want to keep fees elevated for too long.
-
-## Fee Bounds
-
-Scheduler fees must stay within DBC bonding phase fee bounds.
-
-| Bound | Product Meaning |
-| --- | --- |
-| Minimum base fee | 0.25% minimum base fee for bonding phase configurations. |
-| Maximum total fee | 99% maximum fee cap to avoid invalid launch configurations. |
-
-If any scheduler field is non-zero, all three schedule fields must be non-zero. Mixed zero and non-zero scheduler settings are invalid.
-
-## Choosing a Scheduler
-
-<AccordionGroup>
-  <Accordion title="I want the simplest possible fee">
-    Use fixed-fee behavior. It is easiest for traders to understand and works well when anti-sniper fee decay is not needed.
-  </Accordion>
-  <Accordion title="I want a public fee countdown">
-    Use linear scheduling. It is the easiest decaying-fee model to communicate because each reduction is the same size.
-  </Accordion>
-  <Accordion title="I want high protection only at the beginning">
-    Use exponential scheduling. It front-loads fee protection while making the launch more accessible as early trading settles.
-  </Accordion>
-</AccordionGroup>
+<CardGroup cols={2}>
+  <Card title="First Buy at the Minimum Fee" icon="bolt" iconType="solid" href="/core-products/dbc/fees/overview#first-buy-at-the-minimum-fee">
+    How a buy bundled with pool creation avoids the launch fee.
+  </Card>
+  <Card title="Dynamic Fees" icon="wave-pulse" iconType="solid" href="/core-products/dbc/fees/dynamic-fees">
+    The volatility fee that is added to the schedule.
+  </Card>
+</CardGroup>

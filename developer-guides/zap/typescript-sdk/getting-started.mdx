@@ -1,26 +1,17 @@
 ---
-title: "Zap TS SDK Getting Started"
+title: "Get Started With the Zap TypeScript SDK"
 sidebarTitle: "Getting Started"
-description: "Learn how to install @meteora-ag/zap-sdk, create a Zap client, configure Jupiter access, and build transactions from the instructions Zap returns."
-llmsDescription: "Explains how to get started with the Meteora Zap TypeScript SDK. Covers package installation, runtime dependencies, creating a Zap client with a Solana connection and optional Jupiter configuration including the Jupiter API version, program IDs, the ordered instruction list and address lookup tables every builder returns, splitting instructions across transactions, compute budget, supported DAMM v2, DLMM, and DLMM Pro zap flows, crossed limit orders on DLMM Pro, Token 2022 and native SOL handling, and local SDK commands."
+description: "Install the SDK, connect, read your ledger and send a first zap."
+llmsDescription: "Explains how to get started with the Meteora Zap TypeScript SDK. Covers package installation, the @solana/web3.js 1.x client library, runtime dependencies, reading the user ledger, sending a first zap out, creating a Zap client with a Solana connection and optional Jupiter configuration including the Jupiter API version, program IDs, the ordered instruction list and address lookup tables every builder returns, splitting instructions across transactions, compute budget, supported DAMM v2, DLMM and DLMM Pro zap flows, crossed limit orders on DLMM Pro, Token 2022 and native SOL handling and local SDK commands."
 ---
 
-This guide shows how to install and initialize the official Zap TypeScript SDK, `@meteora-ag/zap-sdk`.
+You install [`@meteora-ag/zap-sdk`](https://www.npmjs.com/package/@meteora-ag/zap-sdk), read from mainnet and send a small swap through Zap. The source is in [zap-sdk](https://github.com/MeteoraAg/zap-sdk).
 
-Before you begin, here are the main resources:
-
-<CardGroup cols={2}>
-  <Card title="TypeScript SDK" icon="node-js" iconType="solid" href="https://github.com/MeteoraAg/zap-sdk">
-    Zap TypeScript SDK repository.
-  </Card>
-  <Card title="Zap NPM Package" icon="npm" iconType="solid" href="https://www.npmjs.com/package/@meteora-ag/zap-sdk">
-    Published package for transaction builders, state reads, PDA helpers, and examples.
-  </Card>
-</CardGroup>
+<Info>
+  Zap SDK `2.2.0` uses `@solana/web3.js` 1.x: `Connection`, `PublicKey` and `TransactionInstruction`. It does not use `@solana/kit`. Keep your project on `@solana/web3.js@1`.
+</Info>
 
 ## Install
-
-To use the SDK in your project, install it with your preferred package manager:
 
 <Tabs>
   <Tab title="npm">
@@ -42,6 +33,8 @@ To use the SDK in your project, install it with your preferred package manager:
 
 ## Dependencies
 
+These are the dependencies of SDK `2.2.0`.
+
 | Package | Version |
 | --- | --- |
 | `@anchor-lang/core` | `^1.2.1` |
@@ -52,16 +45,19 @@ To use the SDK in your project, install it with your preferred package manager:
 | `@meteora-ag/dlmm-pro-sdk` | `^0.2.0-rc.0` |
 | `bn.js` | `^5.2.5` |
 | `decimal.js` | `^10.6.0` |
+| `invariant` | `^2.2.4` |
 
-These are the dependencies of SDK `2.2.0`. The SDK uses `@solana/web3.js` 1.x types, so keep your project on `@solana/web3.js@1`.
-
-## Create A Client
+## Create a Client
 
 ```typescript
-import { Connection } from "@solana/web3.js";
-import { Zap } from "@meteora-ag/zap-sdk";
+import { readFileSync } from "node:fs";
+import { Connection, Keypair } from "@solana/web3.js";
+import { Zap, deriveLedgerAccount } from "@meteora-ag/zap-sdk";
 
 const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const wallet = Keypair.fromSecretKey(
+  Uint8Array.from(JSON.parse(readFileSync(process.env.KEYPAIR_PATH!, "utf8"))),
+);
 
 const zap = new Zap(connection, {
   jupiterApiUrl: "https://api.jup.ag",
@@ -69,9 +65,81 @@ const zap = new Zap(connection, {
 });
 ```
 
-`jupiterApiUrl` and `jupiterApiKey` are optional in the SDK constructor. Pass them whenever your Jupiter endpoint requires authenticated quote or swap-instruction requests. You can get the API key from [Jupiter Developer Portal](https://developers.jup.ag/sign-in).
+The Jupiter settings are optional. You need them only for flows that quote or swap through Jupiter, and you can get a key from the [Jupiter Developer Portal](https://developers.jup.ag/sign-in). The SDK uses Jupiter Swap API v2 (`GET /swap/v2/build`) by default, which returns the quote and the swap instructions in one response. Pass `jupiterApiVersion: JupiterApiVersion.V1` to keep the deprecated v1 endpoints.
 
-The SDK uses Jupiter Swap API v2 (`GET /swap/v2/build`) by default, which returns the quote and the swap instructions in one response. Pass `jupiterApiVersion: JupiterApiVersion.V1` to keep the deprecated v1 endpoints.
+## Read Something
+
+Your ledger exists only while a zap in is in progress, or when one left it open.
+
+```typescript
+const ledger = await zap.zapProgram.account.userLedger.fetchNullable(
+  deriveLedgerAccount(wallet.publicKey),
+);
+console.log(ledger ? ledger.amountA.toString() : "No open ledger");
+```
+
+## Send Your First Zap
+
+This swaps 0.01 SOL for a pool token through Zap. It wraps the SOL, then zaps out what arrived in the wrapped SOL account. Zap Out reads the account balance when you build the instructions, so anything you already hold there is not swapped. The cleanup step closes the wrapped SOL account and returns what is left as SOL.
+
+```typescript
+import {
+  Transaction,
+  sendAndConfirmTransaction,
+  PublicKey,
+} from "@solana/web3.js";
+import {
+  NATIVE_MINT,
+  TOKEN_PROGRAM_ID,
+  createAssociatedTokenAccountIdempotentInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
+import BN from "bn.js";
+import {
+  getTokenProgramFromMint,
+  wrapSOLInstruction,
+} from "@meteora-ag/zap-sdk";
+
+const user = wallet.publicKey;
+const pool = new PublicKey("DAMM_V2_SOL_POOL_ADDRESS");
+const outputMint = new PublicKey("OTHER_POOL_TOKEN_MINT");
+const amount = new BN(10_000_000); // 0.01 SOL
+
+const wrappedSol = getAssociatedTokenAddressSync(NATIVE_MINT, user);
+
+const { instructions } = await zap.zapOutThroughDammV2({
+  user,
+  poolAddress: pool,
+  inputMint: NATIVE_MINT,
+  outputMint,
+  inputTokenProgram: TOKEN_PROGRAM_ID,
+  outputTokenProgram: await getTokenProgramFromMint(connection, outputMint),
+  amountIn: amount,
+  minimumSwapAmountOut: new BN(1), // set this from a quote
+  maxSwapAmount: amount,
+  percentageToZapOut: 100,
+});
+
+const transaction = new Transaction().add(
+  createAssociatedTokenAccountIdempotentInstruction(
+    user,
+    wrappedSol,
+    user,
+    NATIVE_MINT,
+  ),
+  ...wrapSOLInstruction(user, wrappedSol, BigInt(amount.toString())),
+  ...instructions,
+);
+
+const signature = await sendAndConfirmTransaction(connection, transaction, [
+  wallet,
+]);
+console.log(signature);
+```
+
+<Warning>
+  `minimumSwapAmountOut: new BN(1)` accepts almost any price. It is there to keep the example short. Set it from a quote before you use this with real amounts.
+</Warning>
 
 ## Program ID
 
@@ -80,27 +148,32 @@ The SDK uses Jupiter Swap API v2 (`GET /swap/v2/build`) by default, which return
 | Mainnet Beta | `zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz` |
 | Devnet | `zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz` |
 
-The SDK also exports `ZAP_PROGRAM_ID`, `DAMM_V2_PROGRAM_ID`, `DLMM_PROGRAM_ID`, `DLMM_PRO_PROGRAM_ID`, `JUP_V6_PROGRAM_ID`, and `MEMO_PROGRAM_ID`.
+The SDK also exports `ZAP_PROGRAM_ID`, `DAMM_V2_PROGRAM_ID`, `DLMM_PROGRAM_ID`, `DLMM_PRO_PROGRAM_ID`, `JUP_V6_PROGRAM_ID` and `MEMO_PROGRAM_ID`.
 
 ## Transaction Model
 
-From SDK `2.0.0`, Zap builders return instructions, not transactions. Every builder returns a `ZapInstructionsResponse`:
+Zap builders return instructions, not transactions. Every builder returns a `ZapInstructionsResponse`:
 
 ```typescript
+import {
+  AddressLookupTableAccount,
+  TransactionInstruction,
+} from "@solana/web3.js";
+
 type ZapInstructionsResponse = {
   instructions: TransactionInstruction[];
   addressLookupTableAccounts: AddressLookupTableAccount[];
 };
 ```
 
-The caller builds the transactions, legacy or v0, and is responsible for fee payer, blockhash, compute budget, signing, simulation, and submission. `instructions` is in execution order:
+The caller builds the transactions, legacy or v0, and is responsible for fee payer, blockhash, compute budget, signing, simulation and submission. `instructions` is in execution order:
 
 | Flow stage | Purpose |
 | --- | --- |
 | Setup instructions | Create token accounts and wrap native SOL when required. |
 | Swap instructions | Move the input token into pool token A/B or X/Y before zap-in, or perform a standalone swap used in rebalancing. |
 | Ledger instructions | Initialize or reset `UserLedger`, then record token amounts from direct balances or post-swap deltas. |
-| Zap instruction | Call the Zap program to add liquidity, rebalance DLMM liquidity, invoke a whitelisted zap-out swap payload, or place a crossed limit order. |
+| Zap instruction | Call the Zap program to add liquidity, rebalance DLMM liquidity, invoke a whitelisted zap-out swap payload or place a crossed limit order. |
 | Cleanup instructions | Close the ledger and unwrap native SOL when required. |
 
 For zap-in flows, preserve this order. The ledger stores intermediate token amounts that the following Zap instruction consumes.
@@ -111,17 +184,17 @@ For zap-in flows, preserve this order. The ledger stores intermediate token amou
 | Atomicity | When the instructions are split, a later transaction can fail after earlier ones landed, for example the swap lands but the zap in fails. Send split transactions as a Jito bundle. |
 | Lookup tables | `addressLookupTableAccounts` holds the lookup tables of the Jupiter swap instructions, each table once, and is empty when no Jupiter swap is involved. Pass it to `compileToV0Message`. With Jupiter API v2 the tables come from the Jupiter response, and their `state` fields other than `addresses` are placeholders, so do not rely on `isActive()`. |
 | Compute budget | The returned instructions contain no compute budget instructions. Set the compute unit limit and price for each transaction yourself, for example by simulating it. |
-| Extra signers | A new DLMM position keypair, a DLMM Pro position NFT mint, or a limit order NFT mint must sign the transaction that holds the Zap instruction. |
+| Extra signers | A new DLMM position keypair, a DLMM Pro position NFT mint or a limit order NFT mint must sign the transaction that holds the Zap instruction. |
 
 <Warning>
-Zap In is **not a single instruction**. It is a multi-step sequence (setup → **swap** → ledger → zap-in → cleanup). The swap leg is a Jupiter (or pool) quote that your integration must validate **before** signing.
+Zap In is not a single instruction. It is a multi-step sequence in this order: setup, swap, ledger, zap in and cleanup. The swap leg is a Jupiter (or pool) quote that your integration must validate **before** signing.
 
 - `simulateTransaction` passing only means the swap will not revert. It does **not** mean the quoted `outAmount` is a reasonable market price for the input size.
 - Jupiter slippage bounds execution against **that quote / that route**, not input-vs-output fair value. See [Jupiter customer support](https://developers.jup.ag/docs/resources/support#customer-support).
 - Zap-in helpers send Jupiter their slippage argument plus the Jupiter query parameters you pass in the optional `jupiterQuoteOptions`, and Jupiter uses its own defaults for the rest. A low `maxAccounts` (the examples use `40` or `50`) can return a much thinner route than the Jupiter UI.
 - The Meteora UI applies extra output-amount / USD / extreme-impact checks. The SDK does **not**. Copying an example is not a production guardrail for every pool or size.
 
-Before submitting, compare quoted output to a reference price, reject extreme price impact, and simulate **token balance deltas** (not only `err`). If the quote is far worse than the Jupiter UI quote, raise `maxAccounts` or skip the zap.
+Before submitting, compare quoted output to a reference price, reject extreme price impact and simulate **token balance deltas** (not only `err`). If the quote is far worse than the Jupiter UI quote, raise `maxAccounts` or skip the zap.
 </Warning>
 
 ## Supported SDK Workflows
@@ -151,3 +224,14 @@ pnpm install
 pnpm run build
 pnpm test
 ```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/zap/typescript-sdk/examples">
+    Zap in, zap out, rebalance and crossed limit order flows.
+  </Card>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/zap/typescript-sdk/reference">
+    Every method of the SDK with its parameters and return value.
+  </Card>
+</CardGroup>

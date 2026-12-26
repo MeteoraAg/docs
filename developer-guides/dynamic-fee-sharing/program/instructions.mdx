@@ -1,122 +1,205 @@
 ---
 title: "Dynamic Fee Sharing Program Instructions"
 sidebarTitle: "Instructions"
-description: "Explore Dynamic Fee Sharing instructions for vault initialization, direct funding, source-program funding, and user fee claims."
-llmsDescription: "Explains the Dynamic Fee Sharing instruction surface from the Anchor source and IDL. Covers initialize_fee_vault, initialize_fee_vault_pda, fund_fee, fund_by_claiming_fee, claim_fee, parameters, account requirements, signers, whitelisted DAMM v2 and DBC source actions, the single-token-mint design that requires source pools to use the default quote-token-only CollectFeeMode, Token 2022 transfer-fee handling, event-CPI accounts, and validation notes."
+description: "Accounts, arguments and failure rules for the five instructions of the fee sharing program."
+llmsDescription: "Instruction reference for the dynamic_fee_sharing program (release 0.1.2): initialize_fee_vault, initialize_fee_vault_pda, fund_fee, fund_by_claiming_fee and claim_fee. A summary table with signers and SDK methods, then per instruction the arguments, accounts in IDL order, remaining accounts, checks, effects, events and errors, the nine whitelisted DAMM v2 and DBC source actions with token vault index, and the source pool fee mode requirement."
 ---
 
-The `dynamic_fee_sharing` program exposes the instructions below. Integrators should use the TypeScript SDK for normal transaction construction, or build through CPI.
+The program has five instructions. All of them emit events through event CPI, so each takes the `event_authority` and `program` accounts.
 
-## Instruction Summary
-
-| Instruction | Parameters | Main signers | Behavior |
+| Instruction | Signer(s) | What it does | SDK method |
 | --- | --- | --- | --- |
-| `initialize_fee_vault` | `params: InitializeFeeVaultParameters` | `fee_vault`, `payer` | Creates a non-PDA fee vault account and its token vault PDA. |
-| `initialize_fee_vault_pda` | `params: InitializeFeeVaultParameters` | `base`, `payer` | Creates a deterministic PDA fee vault from `base` and `token_mint`, plus its token vault PDA. |
-| `fund_fee` | `max_amount: u64` | `funder` | Transfers up to `max_amount` from the funder's token account into the vault and updates fee-per-share accounting. |
-| `fund_by_claiming_fee` | `payload: Vec<u8>` | `signer` | Invokes a whitelisted DAMM v2 or DBC instruction with the PDA fee vault as signer, then credits the token vault balance increase. |
-| `claim_fee` | `index: u8` | `user` | Claims the user's currently available fee amount for the configured user index. |
+| [`initialize_fee_vault`](#initialize_fee_vault) | `fee_vault`, `payer` | Creates a keypair fee vault and its token vault. | `createFeeVault` |
+| [`initialize_fee_vault_pda`](#initialize_fee_vault_pda) | `base`, `payer` | Creates a PDA fee vault and its token vault. | `createFeeVaultPda` |
+| [`fund_fee`](#fund_fee) | `funder` | Sends tokens into a vault. | `fundFeeVault` |
+| [`fund_by_claiming_fee`](#fund_by_claiming_fee) | `signer`, a recipient | Claims from DAMM v2 or DBC into a PDA vault. | `fundByClaim*` and `fundByWithdraw*` |
+| [`claim_fee`](#claim_fee) | `user` | Pays one recipient what is due. | `claimUserFee`, `claimUserFee2` |
 
-## Initialize Non-PDA Fee Vault
+## Instruction Reference
 
-| Account | Writable | Signer | Notes |
+Accounts are listed in IDL order. A wrong account that breaks an account constraint fails with an Anchor error rather than a [program error](/developer-guides/dynamic-fee-sharing/program/errors).
+
+### initialize_fee_vault
+
+Creates a fee vault at a new keypair address, together with its token vault.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializeFeeVaultParameters` | The vault setup. |
+| `params.padding` | `[u64; 8]` | Reserved. Pass zeros. |
+| `params.users` | `Vec<UserShare>` | 2 to 5 recipient entries. Their order sets the claim index. |
+| `params.users.address` | `Pubkey` | Recipient wallet. |
+| `params.users.share` | `u32` | Recipient weight. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
-| `fee_vault` | Yes | Yes | New external account initialized with `8 + FeeVault::INIT_SPACE` bytes. |
-| `fee_vault_authority` | No | No | PDA from `["fee_vault_authority"]`. |
-| `token_vault` | Yes | No | PDA token account from `["token_vault", fee_vault]`. |
-| `token_mint` | No | No | Mint for the fee vault. Must be supported by the token utility. |
-| `owner` | No | No | Stored in the `FeeVault` account. |
-| `payer` | Yes | Yes | Pays rent for the new accounts. |
-| `token_program` | No | No | SPL Token or Token 2022 program for `token_mint`. |
+| `fee_vault` | Yes | Yes | New keypair account for the `FeeVault`. |
+| `fee_vault_authority` | No | No | PDA `["fee_vault_authority"]`. Becomes the token vault authority. |
+| `token_vault` | Yes | No | New token account. PDA `["token_vault", fee_vault]`. |
+| `token_mint` | No | No | Mint the vault will share. |
+| `owner` | No | No | Stored in `owner`. Does not sign. |
+| `payer` | Yes | Yes | Pays rent for the fee vault and token vault. |
+| `token_program` | No | No | SPL Token or Token 2022, matching the mint. |
 | `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
 
-`params.users` must contain 2 to 5 entries. Each `UserShare.address` must be non-default, and each `UserShare.share` must be greater than zero.
+#### Checks and Effects
 
-## Initialize PDA Fee Vault
+- The mint must be [supported](/developer-guides/dynamic-fee-sharing/program/accounts#supported-mints), otherwise `InvalidMint`.
+- There must be 2 to 5 entries (`ExceededUser`), each with a share above 0 (`InvalidFeeVaultParameters`) and a non-default address (`InvalidUserAddress`). Duplicate addresses are accepted.
+- A share total above the `u32` maximum fails with `MathOverflow`.
+- Writes the vault with `fee_vault_type` 0 and a default `base`, then emits `EvtInitializeFeeVault`.
 
-| Account | Writable | Signer | Notes |
+### initialize_fee_vault_pda
+
+Creates a fee vault at the address derived from `base` and the mint. Use it when the vault must claim from DAMM v2 or DBC, or when the address should be derivable.
+
+#### Arguments
+
+Same `params` as [`initialize_fee_vault`](#initialize_fee_vault).
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializeFeeVaultParameters` | The vault setup. |
+| `params.padding` | `[u64; 8]` | Reserved. Pass zeros. |
+| `params.users` | `Vec<UserShare>` | 2 to 5 recipient entries. |
+| `params.users.address` | `Pubkey` | Recipient wallet. |
+| `params.users.share` | `u32` | Recipient weight. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
-| `fee_vault` | Yes | No | PDA from `["fee_vault", base, token_mint]`. |
-| `fee_vault_authority` | No | No | PDA from `["fee_vault_authority"]`. |
-| `token_vault` | Yes | No | PDA token account from `["token_vault", fee_vault]`. |
-| `token_mint` | No | No | Mint for the fee vault. |
-| `owner` | No | No | Stored in the `FeeVault` account. |
-| `base` | No | Yes | Seed signer used to derive the fee vault PDA. |
-| `payer` | Yes | Yes | Pays rent for the new accounts. |
-| `token_program` | No | No | SPL Token or Token 2022 program for `token_mint`. |
+| `fee_vault` | Yes | No | New `FeeVault`. PDA `["fee_vault", base, token_mint]`. |
+| `fee_vault_authority` | No | No | PDA `["fee_vault_authority"]`. |
+| `token_vault` | Yes | No | New token account. PDA `["token_vault", fee_vault]`. |
+| `token_mint` | No | No | Mint the vault will share. |
+| `owner` | No | No | Stored in `owner`. Does not sign. |
+| `base` | No | Yes | Seed of the vault address. One base and one mint give one vault. |
+| `payer` | Yes | Yes | Pays rent. |
+| `token_program` | No | No | SPL Token or Token 2022, matching the mint. |
 | `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
 
-Use PDA fee vaults when the fee vault must sign downstream source-program instructions, such as DAMM v2 fee claims or DBC fee withdrawals.
+#### Checks and Effects
 
-## Direct Funding
+Same rules as `initialize_fee_vault`. It writes `fee_vault_type` 1, the `base` and the PDA bump, then emits `EvtInitializeFeeVault`.
 
-| Account | Writable | Signer | Notes |
+### fund_fee
+
+Moves tokens from the funder into the token vault and shares them among the recipients. Anyone holding the token can fund either vault type.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | Most base units to take. A lower source balance is taken in full. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
-| `fee_vault` | Yes | No | Must have `token_vault` and `token_mint` relations. |
-| `token_vault` | Yes | No | Fee vault token account. |
-| `token_mint` | No | No | Fee vault mint. |
-| `fund_token_vault` | Yes | No | Funder's token account. The transferred amount is capped by its balance. |
-| `funder` | No | Yes | Token authority for `fund_token_vault`. |
-| `token_program` | No | No | Token program for checked transfer. |
+| `fee_vault` | Yes | No | Vault to fund. |
+| `token_vault` | Yes | No | Must be the vault's `token_vault`. |
+| `token_mint` | No | No | Must be the vault's `token_mint`. |
+| `fund_token_vault` | Yes | No | Funder's source token account. |
+| `funder` | No | Yes | Authority of `fund_token_vault`. |
+| `token_program` | No | No | Token program of the mint. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
 
-`fund_fee` transfers `min(max_amount, fund_token_vault.amount)`. If the resulting amount is zero, the instruction returns `AmountIsZero`.
+#### Checks and Effects
 
-For Token 2022 transfer-fee mints, the vault credits the transfer-fee excluded amount to `total_funded_fee` and `fee_per_share`.
+- Takes `min(max_amount, source balance)`. A result of 0 fails with `AmountIsZero`.
+- Credits the amount after the current epoch's Token 2022 transfer fee to `total_funded_fee` and `fee_per_share`.
+- Emits `EvtFundFee` with a default `source_program` and an empty `payload`.
 
-## Source-Program Funding
+### fund_by_claiming_fee
 
-`fund_by_claiming_fee` is a wrapper for whitelisted source-program actions. The caller passes the downstream instruction data as `payload` and the downstream account metas as remaining accounts.
+Runs a claim on DAMM v2 or DBC with the PDA fee vault as signer and shares what arrives in the token vault.
 
-| Account | Writable | Signer | Notes |
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `payload` | `Vec<u8>` | Full instruction data of the source claim: its 8-byte discriminator and its arguments. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
-| `fee_vault` | Yes | No | Must be a PDA fee vault. Used as a signer for the downstream invocation. |
-| `token_vault` | Yes | No | Fee vault token account. The handler measures this balance before and after the downstream CPI. |
-| `signer` | No | Yes | Must be one of the configured shareholders in the fee vault. |
-| `source_program` | No | No | Whitelisted DAMM v2 or DBC program. |
-| Remaining accounts | Varies | Varies | Passed directly to the downstream instruction. One expected account must equal `token_vault`. |
+| `fee_vault` | Yes | No | A PDA fee vault. |
+| `token_vault` | Yes | No | Must be the vault's `token_vault`. |
+| `signer` | No | Yes | One of the vault's recipients. |
+| `source_program` | No | No | DAMM v2 or DBC program. |
+| `event_authority` | No | No | PDA `["__event_authority"]` of this program. |
+| `program` | No | No | This program. |
 
-The first 8 bytes of `payload` must be the downstream Anchor instruction discriminator.
+#### Remaining Accounts
 
-## Whitelisted Source Actions
+The full account list of the source instruction, in its order. Writable flags are passed through. The only account the program signs for is `fee_vault`, so mark it as a non-signer in your transaction.
 
-| Source program | Downstream instruction | Expected `token_vault` remaining-account index | SDK wrapper |
+#### Allowed Source Actions
+
+| Source program | Instruction | Token vault index | SDK method |
 | --- | --- | --- | --- |
-| DAMM v2 `cp_amm` | `claim_position_fee` | `4` | `fundByClaimDammV2Fee` |
-| DAMM v2 `cp_amm` | `claim_reward` | `5` | `fundByClaimDammV2Reward` |
-| DBC `dynamic_bonding_curve` | `creator_withdraw_surplus` | `3` | `fundByWithdrawDbcCreatorSurplus` |
-| DBC `dynamic_bonding_curve` | `claim_creator_trading_fee` | `3` | `fundByClaimDbcCreatorTradingFee` |
-| DBC `dynamic_bonding_curve` | `partner_withdraw_surplus` | `3` | `fundByWithdrawDbcPartnerSurplus` |
-| DBC `dynamic_bonding_curve` | `claim_trading_fee` | `4` | `fundByClaimDbcPartnerTradingFee` |
-| DBC `dynamic_bonding_curve` | `withdraw_migration_fee` | `3` | `fundByWithdrawDbcMigrationFee` |
+| DAMM v2 `cp_amm` | `claim_position_fee` | 4 | `fundByClaimDammV2Fee` |
+| DAMM v2 `cp_amm` | `claim_reward` | 5 | `fundByClaimDammV2Reward` |
+| DBC `dynamic_bonding_curve` | `creator_withdraw_surplus` | 3 | `fundByWithdrawDbcCreatorSurplus` |
+| DBC `dynamic_bonding_curve` | `claim_creator_trading_fee` | 3 | `fundByClaimDbcCreatorTradingFee` |
+| DBC `dynamic_bonding_curve` | `claim_creator_trading_fee2` | 3 | `fundByClaimDbcCreatorTradingFee2` |
+| DBC `dynamic_bonding_curve` | `partner_withdraw_surplus` | 3 | `fundByWithdrawDbcPartnerSurplus` |
+| DBC `dynamic_bonding_curve` | `claim_trading_fee` | 4 | `fundByClaimDbcPartnerTradingFee` |
+| DBC `dynamic_bonding_curve` | `claim_trading_fee2` | 4 | `fundByClaimDbcPartnerTradingFee2` |
+| DBC `dynamic_bonding_curve` | `withdraw_migration_fee` | 3 | `fundByWithdrawDbcMigrationFee` |
 
-The index is zero-based within the remaining accounts passed to `fund_by_claiming_fee`.
+The index is zero-based within the remaining accounts.
+
+#### Checks and Effects
+
+- `payload` is at least 8 bytes, the program and discriminator are on the list and the account at the listed index is the token vault. Otherwise `InvalidAction`.
+- For DAMM v2 `claim_reward`, `skip_reward` in the payload must be 0, otherwise `InvalidParameters`.
+- `signer` must be a recipient (`InvalidSigner`) and the vault must be a PDA vault (`InvalidFeeVault`).
+- Errors from DAMM v2 or DBC fail the whole instruction.
+- The token vault balance increase is credited and `EvtFundFee` is emitted with the source program and payload. With no increase, the instruction succeeds without crediting or emitting anything.
 
 <Warning>
-  A fee vault is designed to support a single token mint and a single token vault. `fund_by_claiming_fee` credits only the balance increase of the fee vault's `token_vault`, and the whitelist check pins exactly one token account of the downstream instruction to it. The source pool's `CollectFeeMode` must therefore collect fees only in the fee vault's token mint: `OnlyB` or `Compounding` for DAMM v2 and `QuoteToken` for DBC.
+  Only the token vault is credited. Set the source pool's `CollectFeeMode` so that all fees arrive in the vault's mint: `OnlyB` or `Compounding` for DAMM v2 and `QuoteToken` for DBC.
 </Warning>
 
-## User Claim
+### claim_fee
 
-| Account | Writable | Signer | Notes |
+Pays the recipient at `index` what has accrued since their last claim.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `index` | `u8` | Position of the entry in `users`, starting at 0. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
-| `fee_vault` | Yes | No | Must have `token_vault` and `token_mint` relations. |
-| `fee_vault_authority` | No | No | Must equal `EYqHRdtepv1KKUkPAYMBYpSfiGfNd8sa55ZtswodTfBS`. |
-| `token_vault` | Yes | No | Source token account controlled by fee vault authority. |
-| `token_mint` | No | No | Fee vault mint. |
-| `user_token_vault` | Yes | No | Destination token account. |
-| `user` | No | Yes | Must match `fee_vault.users[index].address`. |
-| `token_program` | No | No | Token program for checked transfer. |
+| `fee_vault` | Yes | No | Vault to claim from. |
+| `fee_vault_authority` | No | No | Fixed address `EYqHRdtepv1KKUkPAYMBYpSfiGfNd8sa55ZtswodTfBS`. |
+| `token_vault` | Yes | No | Must be the vault's `token_vault`. |
+| `token_mint` | No | No | Must be the vault's `token_mint`. |
+| `user_token_vault` | Yes | No | Destination token account of the same mint. The signer chooses it. |
+| `user` | No | Yes | Must equal `users[index].address`. |
+| `token_program` | No | No | Token program of the mint. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
 
-If the calculated claim amount is zero, the instruction updates no tokens and emits no claim event.
+#### Checks and Effects
 
-## Validation
-
-| Area | Rule |
-| --- | --- |
-| User count | Vault initialization requires at least 2 and at most 5 users. |
-| User share | Each share must be greater than zero. |
-| User address | Each address must be non-default. |
-| Mint support | SPL Token mints are supported. Token 2022 mints are supported only with transfer-fee, metadata-pointer, and token-metadata extensions. |
-| Direct funding | `max_amount` is capped by the funder's token account balance. |
-| Source funding | Only PDA fee vaults can be used, the signer must be a configured shareholder, and the downstream action must be whitelisted. |
-| Claims | The `index` must exist in the fixed user array and the signer must match that user entry. |
+- `index` must be below 5 (`InvalidUserIndex`) and the signer must match that entry (`InvalidUserAddress`).
+- Transfers `share * (fee_per_share - checkpoint) >> 64`, rounded down, then moves the checkpoint and adds to `fee_claimed`.
+- When the amount is 0, the instruction succeeds, moves the checkpoint and emits nothing.
+- Otherwise emits `EvtClaimFee`.

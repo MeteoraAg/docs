@@ -1,108 +1,452 @@
 ---
 title: "DBC Program Events"
 sidebarTitle: "Events"
-description: "Understand DBC dynamic_bonding_curve events emitted by config, transfer-hook, pool, swap, fee claim, migration, metadata, and operator flows."
-llmsDescription: "DBC program event reference for dynamic-bonding-curve 0.2.2. Covers Anchor event-CPI delivery, EvtCreateConfig3 from create_config and create_config2, removal of EvtCreateConfig, deprecated EvtCreateConfigV2, EvtCreateConfigV2WithTransferHook, EvtSwap2, EvtSwap3 included_transfer_fee_amount_in and excluded_transfer_fee_amount_out, EvtSwap3WithTransferHook, pool, fee, migration, surplus, leftover, and operator events."
+description: "Every event the DBC program emits, what each field means and how to decode them from a transaction."
+llmsDescription: "DBC program event reference for dynamic-bonding-curve 0.2.2. Covers Anchor event CPI delivery, the event authority and deriveDbcEventAuthority, the EvtClaimProtocolFee2 program log exception, the instruction and 8-byte discriminator of every event, a TypeScript decoding example with identifyDynamicBondingCurveEvent, field tables with units, direction and fee treatment for config, pool, swap, claim, migration, withdrawal and operator events, EvtCreateConfig3, deprecated EvtCreateConfigV2, EvtSwap2, EvtSwap3 and their transfer hook variants, the historical EvtClaimProtocolFee and EvtCreateConfig, and indexing notes."
 ---
 
-The `dynamic-bonding-curve` program emits most Anchor events through event CPI. Use this page when building indexers, analytics pipelines, charting systems, or low-level clients that need to map transactions back to DBC pool activity.
+Use these events to index DBC pools, swaps, curve progress, fee claims and graduation from transaction data. Amounts are in atoms (the token's smallest unit) unless a field says otherwise.
 
-## Event CPI
+For a swap, read `EvtSwap2` for curve progress and `EvtSwap3` for what the user paid and received. Transfer hook pools emit `EvtSwap2WithTransferHook` and `EvtSwap3WithTransferHook`.
 
-| Item | Value |
-| --- | --- |
-| Event authority seed | `__event_authority` |
-| SDK helper | `deriveDbcEventAuthority()` |
-| Primary standard swap event | `EvtSwap2` for curve progress. `EvtSwap3` for transfer-fee amounts. |
-| Primary transfer-hook swap event | `EvtSwap2WithTransferHook` for curve progress. `EvtSwap3WithTransferHook` for transfer-fee amounts. |
-| Config creation | `create_config` and `create_config2` emit `EvtCreateConfig3` and `EvtCreateConfigV2`. Prefer `EvtCreateConfig3`. `EvtCreateConfig` is no longer emitted. |
-| Log-event exception | `EvtClaimProtocolFee2` is emitted with `emit!`, not event CPI. |
+## Delivery
 
-## Config And Metadata Events
+Events use Anchor event CPI, except `EvtClaimProtocolFee2`. The program calls itself with an inner instruction whose data is an 8-byte event tag (`e445a52e51cb9a1d` in hex), the 8-byte event discriminator and the Borsh-encoded fields. Instructions that emit this way include the `event_authority` account (PDA with seed `__event_authority`, `deriveDbcEventAuthority()` in the SDK) and the `program` account. Inner instructions are not cut off by the log size limit.
 
-| Event | Emitted by | Important fields | Use |
+`EvtClaimProtocolFee2` is emitted with `emit!`, so it appears in the transaction log as a `Program data:` line. The runtime can truncate logs, so the line can be missing from the transaction that produced it.
+
+Anchor's `EventParser` reads only log lines, so it does not see event CPI events.
+
+| Event | Emitted by | Delivery | Discriminator (hex) |
 | --- | --- | --- | --- |
-| `EvtCreateConfig3` | `create_config`, `create_config2` | `config`, `quote_mint`, `fee_claimer`, `leftover_receiver`, `config_parameters`, `transfer_fee_parameters` | Config payload for both config instructions. `transfer_fee_parameters` is set only by `create_config2`. Prefer this event. |
-| `EvtCreateConfigV2` | `create_config`, `create_config2` | `config`, `quote_mint`, `fee_claimer`, `leftover_receiver`, `config_parameters` | Still emitted with `EvtCreateConfig3`. Deprecated in favour of `EvtCreateConfig3`. |
-| `EvtCreateConfigV2WithTransferHook` | `create_config_with_transfer_hook` | `config`, `quote_mint`, `fee_claimer`, `leftover_receiver`, `config_parameters`, `transfer_hook_program` | The only config event from the transfer-hook config instruction. |
-| `EvtPartnerMetadata` | `create_partner_metadata` | `partner_metadata`, `fee_claimer` | Link partner metadata to a fee claimer. |
-| `EvtVirtualPoolMetadata` | `create_virtual_pool_metadata` | `virtual_pool_metadata`, `virtual_pool` | Link pool metadata to a virtual pool. |
-| `EvtInitializePool` | `initialize_virtual_pool_with_spl_token`, `initialize_virtual_pool_with_token2022` | `pool`, `config`, `creator`, `base_mint`, `pool_type`, `activation_point` | Index new DBC pools. |
-| `EvtInitializePoolWithTransferHook` | `initialize_virtual_pool_with_token2022_transfer_hook` | `pool`, `config`, `creator`, `base_mint`, `pool_type`, `activation_point` | Index new transfer-hook DBC pools. |
-| `EvtUpdatePoolCreator` | `transfer_pool_creator` | `pool`, `creator`, `new_creator` | Track creator authority transfer. |
-| `EvtCreateTokenBadge` | `create_token_badge` | `token_mint` | Index a newly allowlisted quote mint. |
-| `EvtCloseTokenBadge` | `close_token_badge` | `token_mint` | Index token badge closure. |
+| `EvtClaimCreatorTradingFee` | `claim_creator_trading_fee`, `claim_creator_trading_fee2` | Inner instruction | `9ae4d7ca859bd68a` |
+| `EvtClaimPoolCreationFee` | `claim_protocol_pool_creation_fee` | Inner instruction | `956f952c8840af3e` |
+| `EvtClaimProtocolFee2` | `claim_protocol_fee2` (only when the amount is non-zero) | Program log | `bb854209cda1540d` |
+| `EvtClaimTradingFee` | `claim_trading_fee`, `claim_trading_fee2` | Inner instruction | `1a5375f05cca70fe` |
+| `EvtCloseClaimFeeOperator` | `close_claim_protocol_fee_operator` | Inner instruction | `6f2725376ed8c217` |
+| `EvtCloseTokenBadge` | `close_token_badge` | Inner instruction | `3cd92252b70a59bc` |
+| `EvtCreateClaimFeeOperator` | No instruction in this release | Inner instruction | `1506997844741cb1` |
+| `EvtCreateConfig3` | `create_config`, `create_config2` | Inner instruction | `d804a7a1258a7c80` |
+| `EvtCreateConfigV2` | `create_config`, `create_config2` | Inner instruction | `a34a42bb77c31a90` |
+| `EvtCreateConfigV2WithTransferHook` | `create_config_with_transfer_hook` | Inner instruction | `b6518704272e84fd` |
+| `EvtCreateMeteoraMigrationMetadata` | `migration_meteora_damm_create_metadata` | Inner instruction | `63a7853fd68faf8b` |
+| `EvtCreateTokenBadge` | `create_token_badge` | Inner instruction | `8d788674221c72a0` |
+| `EvtCreatorWithdrawSurplus` | `creator_withdraw_surplus` | Inner instruction | `9849150f4257359d` |
+| `EvtCurveComplete` | `swap`, `swap2` (the swap that completes the curve) | Inner instruction | `e5e756549c864b18` |
+| `EvtCurveCompleteWithTransferHook` | `swap2_with_transfer_hook` (the swap that completes the curve) | Inner instruction | `3b2f6dcd0d1f2c9f` |
+| `EvtInitializePool` | `initialize_virtual_pool_with_spl_token`, `initialize_virtual_pool_with_token2022` | Inner instruction | `e432f655cb428625` |
+| `EvtInitializePoolWithTransferHook` | `initialize_virtual_pool_with_token2022_transfer_hook` | Inner instruction | `d589a435c14a0f6e` |
+| `EvtPartnerClaimPoolCreationFee` | `claim_partner_pool_creation_fee` | Inner instruction | `aedf2c96916259c3` |
+| `EvtPartnerMetadata` | `create_partner_metadata` | Inner instruction | `c87f06370d200896` |
+| `EvtPartnerWithdrawSurplus` | `partner_withdraw_surplus` | Inner instruction | `c3389809e8482316` |
+| `EvtSwap` | `swap`, `swap2` | Inner instruction | `1b3c15d58aaabb93` |
+| `EvtSwap2` | `swap`, `swap2` | Inner instruction | `bd4233a826507599` |
+| `EvtSwap2WithTransferHook` | `swap2_with_transfer_hook` | Inner instruction | `863ba8785e3372e7` |
+| `EvtSwap3` | `swap`, `swap2` | Inner instruction | `bb77f80dafff403f` |
+| `EvtSwap3WithTransferHook` | `swap2_with_transfer_hook` | Inner instruction | `9c58bc31e392a55d` |
+| `EvtUpdatePoolCreator` | `transfer_pool_creator` | Inner instruction | `6be1a5ed5b9ed5dc` |
+| `EvtVirtualPoolMetadata` | `create_virtual_pool_metadata` | Inner instruction | `bc12484cc35b264a` |
+| `EvtWithdrawLeftover` | `withdraw_leftover` | Inner instruction | `bfbd688f6f9c5ee5` |
+| `EvtWithdrawMigrationFee` | `withdraw_migration_fee` | Inner instruction | `1acb5455a11764d6` |
+
+## Reading Events
+
+The example decodes both delivery types from one transaction with the event decoders the SDK exports.
+
+```typescript
+import {
+  createSolanaRpc,
+  getBase58Encoder,
+  getBase64Encoder,
+  signature as toSignature,
+  type ReadonlyUint8Array,
+  type Signature,
+} from "@solana/kit";
+import * as sdk from "@meteora-ag/dynamic-bonding-curve-sdk";
+
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+const PROGRAM = sdk.DYNAMIC_BONDING_CURVE_PROGRAM_ADDRESS;
+
+// First 8 bytes of every Anchor event CPI instruction
+const EVENT_IX_TAG = "e445a52e51cb9a1d";
+
+// `bytes` is the event discriminator followed by the fields
+function decodeEvent(bytes: ReadonlyUint8Array) {
+  const name =
+    sdk.DynamicBondingCurveEvent[sdk.identifyDynamicBondingCurveEvent(bytes)]!;
+  const decoders = sdk as unknown as Record<
+    string,
+    () => { decode(bytes: ReadonlyUint8Array): unknown }
+  >;
+  return { name, data: decoders[`get${name}EventDecoder`]!().decode(bytes) };
+}
+
+async function readEvents(signature: Signature) {
+  const tx = await rpc
+    .getTransaction(signature, {
+      commitment: "confirmed",
+      encoding: "json",
+      maxSupportedTransactionVersion: 1,
+    })
+    .send();
+  if (!tx?.meta) throw new Error(`Transaction ${signature} not found`);
+
+  const keys = [
+    ...tx.transaction.message.accountKeys,
+    ...(tx.meta.loadedAddresses?.writable ?? []),
+    ...(tx.meta.loadedAddresses?.readonly ?? []),
+  ];
+  const events: ReturnType<typeof decodeEvent>[] = [];
+
+  // Event CPI: inner instructions that call the program itself
+  for (const inner of tx.meta.innerInstructions ?? []) {
+    for (const ix of inner.instructions) {
+      if (keys[ix.programIdIndex] !== PROGRAM) continue;
+      const data = getBase58Encoder().encode(ix.data);
+      const tag = Buffer.from(data.slice(0, 8)).toString("hex");
+      if (tag === EVENT_IX_TAG) events.push(decodeEvent(data.slice(8)));
+    }
+  }
+
+  // Log events: "Program data:" lines written while DBC is executing
+  const stack: string[] = [];
+  for (const line of tx.meta.logMessages ?? []) {
+    const invoke = /^Program (\w+) invoke \[\d+\]$/.exec(line);
+    if (invoke) stack.push(invoke[1]!);
+    else if (/^Program \w+ (success|failed)/.test(line)) stack.pop();
+    else if (line.startsWith("Program data: ") && stack.at(-1) === PROGRAM) {
+      const data = line.slice("Program data: ".length);
+      events.push(decodeEvent(getBase64Encoder().encode(data)));
+    }
+  }
+
+  return events;
+}
+
+console.log(await readEvents(toSignature(process.env.SIGNATURE!)));
+```
+
+Each decoded event has `name` and `data`. Field names are camel case in TypeScript (`quoteReserveAmount`) and as in the IDL in the tables below.
 
 ## Swap Events
 
-| Event | Emitted by | Important fields | Use |
-| --- | --- | --- | --- |
-| `EvtSwap` | `swap`, `swap2` | `pool`, `config`, `trade_direction`, `has_referral`, `params`, `swap_result`, `amount_in`, `current_timestamp` | Legacy/simple swap payload. |
-| `EvtSwap2` | `swap`, `swap2` | `pool`, `config`, `trade_direction`, `has_referral`, `swap_parameters`, `swap_result`, `quote_reserve_amount`, `migration_threshold`, `current_timestamp` | Preferred swap payload for charting, progress, fees, and exact-out or partial-fill support. |
-| `EvtCurveComplete` | `swap`, `swap2` when the threshold is reached | `pool`, `config`, `base_reserve`, `quote_reserve` | Mark bonding curve completion and migration readiness. |
-| `EvtSwap2WithTransferHook` | `swap2_with_transfer_hook` | `pool`, `config`, `trade_direction`, `has_referral`, `swap_parameters`, `swap_result`, `quote_reserve_amount`, `migration_threshold`, `current_timestamp` | Preferred transfer-hook swap payload. |
-| `EvtSwap3` | `swap`, `swap2` | `swap_mode`, `included_transfer_fee_amount_in`, `excluded_transfer_fee_amount_in`, `included_transfer_fee_amount_out`, `excluded_transfer_fee_amount_out`, `next_sqrt_price`, `quote_reserve` | Transfer-fee amounts for a standard swap. It does not embed `EvtSwap2`. |
-| `EvtSwap3WithTransferHook` | `swap2_with_transfer_hook` | Same transfer-fee fields as `EvtSwap3` | Transfer-fee amounts for a transfer-hook swap. |
-| `EvtCurveCompleteWithTransferHook` | `swap2_with_transfer_hook` when the threshold is reached | `pool`, `config`, `base_reserve`, `quote_reserve` | Mark transfer-hook bonding curve completion and hook revocation. |
+`swap` and `swap2` emit `EvtSwap`, `EvtSwap2` and `EvtSwap3` for every swap. `swap2_with_transfer_hook` emits `EvtSwap2WithTransferHook` and `EvtSwap3WithTransferHook`, and no `EvtSwap`.
 
-### EvtSwap2 Payload
+### EvtSwap2
 
-| Field | Meaning |
-| --- | --- |
-| `trade_direction` | `0` base to quote, `1` quote to base. |
-| `has_referral` | Whether referral fee was included in the fee split. |
-| `swap_parameters.amount_0` | Input for exact-in and partial-fill, or requested output for exact-out. |
-| `swap_parameters.amount_1` | Minimum output for exact-in and partial-fill, or maximum input for exact-out. |
-| `swap_parameters.swap_mode` | `0` exact in, `1` partial fill, `2` exact out. |
-| `swap_result.included_fee_input_amount` | Input amount before excluded-fee adjustment. |
-| `swap_result.excluded_fee_input_amount` | Amount that moved the curve after fee handling. |
-| `swap_result.amount_left` | Unused amount in partial-fill mode. |
-| `swap_result.output_amount` | Output token amount. |
-| `swap_result.next_sqrt_price` | Post-swap sqrt price. |
-| `swap_result.trading_fee`, `protocol_fee`, `referral_fee` | Fee split for the swap. |
-| `quote_reserve_amount` | Quote reserve after the swap. Use this for progress charts. |
-| `migration_threshold` | Configured quote threshold for migration readiness. |
+The preferred payload for charting, curve progress and fees. `EvtSwap2WithTransferHook` has the same fields.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool that was traded. |
+| `config` | `Pubkey` | Config of the pool. |
+| `trade_direction` | `u8` | `0` base to quote (sell), `1` quote to base (buy). |
+| `has_referral` | `bool` | Whether a referral token account took part of the protocol fee. |
+| `swap_parameters` | `SwapParameters2` | The instruction arguments. See below. |
+| `swap_result` | `SwapResult2` | What the curve computed. See below. |
+| `quote_reserve_amount` | `u64` | Quote reserve after the swap. Use it for progress charts. |
+| `migration_threshold` | `u64` | The config's `migration_quote_threshold`. The curve is complete when the quote reserve reaches it. |
+| `current_timestamp` | `u64` | Unix time of the swap, in seconds. |
+
+`swap_parameters` (`SwapParameters2`):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `swap_parameters.amount_0` | `u64` | Input for exact in and partial fill, requested output for exact out. |
+| `swap_parameters.amount_1` | `u64` | Minimum output for exact in and partial fill, maximum input for exact out. |
+| `swap_parameters.swap_mode` | `u8` | `0` exact in, `1` partial fill, `2` exact out. |
+
+`swap_result` (`SwapResult2`):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `swap_result.included_fee_input_amount` | `u64` | Input charged, including the trading fee when the fee is taken on input. Does not include a Token 2022 transfer fee. |
+| `swap_result.excluded_fee_input_amount` | `u64` | Input that moved the curve, after an input-side trading fee. |
+| `swap_result.amount_left` | `u64` | Unused input in partial fill mode. `0` when the whole input was used. |
+| `swap_result.output_amount` | `u64` | Output after an output-side trading fee, before any output transfer fee. |
+| `swap_result.next_sqrt_price` | `u128` | Square root price after the swap, Q64.64. |
+| `swap_result.trading_fee` | `u64` | Trading fee shared by the partner and the creator. Does not include the protocol or referral shares. |
+| `swap_result.protocol_fee` | `u64` | Protocol share, after the referral share is taken out. |
+| `swap_result.referral_fee` | `u64` | Referral share. `0` without a referral. |
+
+The total fee is `trading_fee + protocol_fee + referral_fee`. It is in the quote token or the base token as set by the config's collect fee mode. `EvtSwap3.fee_on_base_token` says which.
 
 <Warning>
-  Do not reconstruct DBC price from token transfer logs. Use `EvtSwap2` or `EvtSwap3`, quote helpers, and account state so trading fees, transfer fees, partial fills, and `next_sqrt_price` are handled correctly.
+  Do not reconstruct DBC price from token transfer logs. Use `EvtSwap2` or `EvtSwap3`, quote helpers and account state so trading fees, transfer fees, partial fills and `next_sqrt_price` are handled correctly.
 </Warning>
 
-`included_transfer_fee_amount_in` is the amount the user pays. `excluded_transfer_fee_amount_in` is what the pool receives after the input mint's transfer fee, and it matches `swap_result.included_fee_input_amount`. `included_transfer_fee_amount_out` matches `swap_result.output_amount`. `excluded_transfer_fee_amount_out` is what the user receives after the output mint's transfer fee.
+### EvtSwap3
 
-`EvtSwap.params.amount_in` equals `included_transfer_fee_amount_in` in every swap mode. `EvtSwap.params.minimum_amount_out` equals `excluded_transfer_fee_amount_out` for exact-out and partial-fill. For exact-in it is the user's `minimum_amount_out`, not the amount received.
+Carries the amounts on both sides of each token's transfer fee. `EvtSwap3WithTransferHook` has the same fields. It does not embed `EvtSwap2`.
 
-## Fee And Claim Events
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool that was traded. |
+| `config` | `Pubkey` | Config of the pool. |
+| `trade_direction` | `u8` | `0` base to quote, `1` quote to base. |
+| `swap_mode` | `u8` | `0` exact in, `1` partial fill, `2` exact out. |
+| `has_referral` | `bool` | Whether a referral was included in the fee split. |
+| `fee_on_base_token` | `bool` | `true` when the trading fee was collected in the base token. |
+| `included_transfer_fee_amount_in` | `u64` | What the user paid. |
+| `excluded_transfer_fee_amount_in` | `u64` | What the pool received after the input mint's transfer fee. Matches `swap_result.included_fee_input_amount`. |
+| `included_transfer_fee_amount_out` | `u64` | What left the pool. Matches `swap_result.output_amount`. |
+| `excluded_transfer_fee_amount_out` | `u64` | What the user received after the output mint's transfer fee. |
+| `trading_fee` | `u64` | Partner and creator share of the trading fee. |
+| `protocol_fee` | `u64` | Protocol share. |
+| `referral_fee` | `u64` | Referral share. |
+| `next_sqrt_price` | `u128` | Square root price after the swap, Q64.64. |
+| `quote_reserve` | `u64` | Quote reserve after the swap. |
+| `current_timestamp` | `u64` | Unix time of the swap, in seconds. |
 
-| Event | Emitted by | Important fields | Use |
-| --- | --- | --- | --- |
-| `EvtClaimTradingFee` | `claim_trading_fee`, `claim_trading_fee2` | `pool`, `token_base_amount`, `token_quote_amount` | Partner trading fee claim. |
-| `EvtClaimCreatorTradingFee` | `claim_creator_trading_fee`, `claim_creator_trading_fee2` | `pool`, `token_base_amount`, `token_quote_amount` | Creator trading fee claim. |
-| `EvtClaimProtocolFee` | Removed `claim_protocol_fee` | `pool`, `token_base_amount`, `token_quote_amount` | Historical protocol trading fee claim. New claims use `EvtClaimProtocolFee2`. |
-| `EvtClaimProtocolFee2` | `claim_protocol_fee2` | `pool`, `receiver_token_account`, `token_mint`, `amount` | Protocol fee claim through the newer single-mint claim path. |
-| `EvtClaimPoolCreationFee` | `claim_protocol_pool_creation_fee` | `pool`, `receiver`, `creation_fee` | Protocol share of pool creation fee. |
-| `EvtPartnerClaimPoolCreationFee` | `claim_partner_pool_creation_fee` | `pool`, `partner`, `creation_fee`, `fee_receiver` | Partner share of pool creation fee. |
+### EvtSwap
 
-## Migration And Withdrawal Events
+A simpler payload, emitted by `swap` and `swap2` only.
 
-| Event | Emitted by | Important fields | Use |
-| --- | --- | --- | --- |
-| `EvtCreateMeteoraMigrationMetadata` | `migration_meteora_damm_create_metadata` | `virtual_pool` | DAMM v1 migration metadata creation. |
-| `EvtPartnerWithdrawSurplus` | `partner_withdraw_surplus` | `pool`, `surplus_amount` | Partner surplus withdrawal. |
-| `EvtCreatorWithdrawSurplus` | `creator_withdraw_surplus` | `pool`, `surplus_amount` | Creator surplus withdrawal. |
-| `EvtWithdrawLeftover` | `withdraw_leftover` | `pool`, `leftover_receiver`, `leftover_amount` | Leftover base-token withdrawal. |
-| `EvtWithdrawMigrationFee` | `withdraw_migration_fee` | `pool`, `fee`, `flag` | Migration fee withdrawal with role flag. |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool that was traded. |
+| `config` | `Pubkey` | Config of the pool. |
+| `trade_direction` | `u8` | `0` base to quote, `1` quote to base. |
+| `has_referral` | `bool` | Whether a referral was included in the fee split. |
+| `params` | `SwapParameters` | `amount_in` and `minimum_amount_out`, below. |
+| `params.amount_in` | `u64` | What the user paid, including any input transfer fee, in every swap mode. Equals `EvtSwap3.included_transfer_fee_amount_in`. |
+| `params.minimum_amount_out` | `u64` | For exact in, the user's `minimum_amount_out`, not the amount received. For partial fill and exact out, the amount received after any output transfer fee (`excluded_transfer_fee_amount_out`). |
+| `swap_result` | `SwapResult` | What the curve computed, below. |
+| `swap_result.actual_input_amount` | `u64` | Input that moved the curve. Same value as `SwapResult2.excluded_fee_input_amount`. |
+| `swap_result.output_amount` | `u64` | Output before any output transfer fee. |
+| `swap_result.next_sqrt_price` | `u128` | Square root price after the swap. |
+| `swap_result.trading_fee` | `u64` | Partner and creator share of the trading fee. |
+| `swap_result.protocol_fee` | `u64` | Protocol share. |
+| `swap_result.referral_fee` | `u64` | Referral share. |
+| `amount_in` | `u64` | Input including an input-side trading fee, without any transfer fee. |
+| `current_timestamp` | `u64` | Unix time of the swap, in seconds. |
+
+### EvtCurveComplete
+
+Emitted by the swap that brings the quote reserve to the migration threshold. Use it to mark migration readiness. `EvtCurveCompleteWithTransferHook` has the same fields, and on that swap the program also revokes the base mint's transfer hook program and authority.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool whose curve completed. |
+| `config` | `Pubkey` | Config of the pool. |
+| `base_reserve` | `u64` | Base reserve after the completing swap. |
+| `quote_reserve` | `u64` | Quote reserve after the completing swap. |
+
+## Pool Events
+
+### EvtInitializePool
+
+Emitted when a pool is created with an SPL Token or Token 2022 base mint. `EvtInitializePoolWithTransferHook` has the same fields.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | New pool account. |
+| `config` | `Pubkey` | Config the pool uses. |
+| `creator` | `Pubkey` | Pool creator. |
+| `base_mint` | `Pubkey` | Base token mint created with the pool. |
+| `pool_type` | `u8` | `0` SPL Token base mint, `1` Token 2022. |
+| `activation_point` | `u64` | Slot or Unix timestamp when trading started, as set by the config's `activation_type`. |
+
+### EvtUpdatePoolCreator
+
+Emitted by `transfer_pool_creator`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool whose creator changed. |
+| `creator` | `Pubkey` | Previous creator. |
+| `new_creator` | `Pubkey` | New creator. |
+
+### EvtVirtualPoolMetadata
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `virtual_pool_metadata` | `Pubkey` | New metadata account. |
+| `virtual_pool` | `Pubkey` | Pool it describes. |
+
+## Config and Metadata Events
+
+`create_config` and `create_config2` emit both `EvtCreateConfig3` and `EvtCreateConfigV2`. Index `EvtCreateConfig3`. `EvtCreateConfigV2` is deprecated. `create_config_with_transfer_hook` emits only `EvtCreateConfigV2WithTransferHook`. `EvtCreateConfig` is no longer emitted.
+
+The fields of `config_parameters` are listed in the [`create_config2` arguments](/developer-guides/dbc/program/instructions#create_config2).
+
+### EvtCreateConfig3
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `config` | `Pubkey` | New config account. |
+| `quote_mint` | `Pubkey` | Quote token mint. |
+| `fee_claimer` | `Pubkey` | Partner address that claims fees. |
+| `leftover_receiver` | `Pubkey` | Address that receives leftover base tokens after migration. |
+| `config_parameters` | `ConfigParameters` | Arguments the config was created with. |
+| `transfer_fee_parameters` | `Option<TransferFeeParameters>` | Base mint transfer fee settings. `None` for `create_config`. |
+
+### EvtCreateConfigV2
+
+Same fields as `EvtCreateConfig3` without `transfer_fee_parameters`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `config` | `Pubkey` | New config account. |
+| `quote_mint` | `Pubkey` | Quote token mint. |
+| `fee_claimer` | `Pubkey` | Partner address that claims fees. |
+| `leftover_receiver` | `Pubkey` | Address that receives leftover base tokens. |
+| `config_parameters` | `ConfigParameters` | Arguments the config was created with. |
+
+### EvtCreateConfigV2WithTransferHook
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `config` | `Pubkey` | New transfer hook config account. |
+| `quote_mint` | `Pubkey` | Quote token mint. |
+| `fee_claimer` | `Pubkey` | Partner address that claims fees. |
+| `leftover_receiver` | `Pubkey` | Address that receives leftover base tokens. |
+| `config_parameters` | `ConfigParameters` | Arguments the config was created with. |
+| `transfer_hook_program` | `Pubkey` | Transfer hook program of base mints created from this config. |
+
+### EvtPartnerMetadata
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `partner_metadata` | `Pubkey` | New metadata account. |
+| `fee_claimer` | `Pubkey` | Fee claimer it describes. |
+
+## Claim and Withdrawal Events
+
+Token amounts here are the amounts transferred out of the pool vaults, before any transfer fee the mint charges on the way to the receiver.
+
+### EvtClaimTradingFee
+
+A partner trading fee claim.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool claimed from. |
+| `token_base_amount` | `u64` | Base tokens claimed. |
+| `token_quote_amount` | `u64` | Quote tokens claimed. |
+
+### EvtClaimCreatorTradingFee
+
+A creator trading fee claim.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool claimed from. |
+| `token_base_amount` | `u64` | Base tokens claimed. |
+| `token_quote_amount` | `u64` | Quote tokens claimed. |
+
+### EvtClaimProtocolFee2
+
+A protocol fee claim of one mint. It is a program log event.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool claimed from. |
+| `receiver_token_account` | `Pubkey` | Token account that received the fee. |
+| `token_mint` | `Pubkey` | Mint claimed, base or quote. |
+| `amount` | `u64` | Amount claimed. |
+
+<Note>
+  Older transactions can carry `EvtClaimProtocolFee` (`pool`, `token_base_amount`, `token_quote_amount`), emitted by the removed `claim_protocol_fee` instruction. It is not in the current IDL.
+</Note>
+
+### EvtClaimPoolCreationFee
+
+The protocol's claim of its share of a pool creation fee.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool claimed from. |
+| `receiver` | `Pubkey` | Protocol account that received the lamports. |
+| `creation_fee` | `u64` | Lamports transferred. Can be `0`. For some older pools it includes a fee from before pool creation fees were configurable. |
+
+### EvtPartnerClaimPoolCreationFee
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool claimed from. |
+| `partner` | `Pubkey` | The config's fee claimer. |
+| `creation_fee` | `u64` | Lamports transferred. |
+| `fee_receiver` | `Pubkey` | Account that received the lamports. |
+
+### EvtPartnerWithdrawSurplus
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool withdrawn from. |
+| `surplus_amount` | `u64` | Partner share of the quote surplus. |
+
+### EvtCreatorWithdrawSurplus
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool withdrawn from. |
+| `surplus_amount` | `u64` | Creator share of the quote surplus. |
+
+### EvtWithdrawLeftover
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool withdrawn from. |
+| `leftover_receiver` | `Pubkey` | The config's leftover receiver. |
+| `leftover_amount` | `u64` | Base tokens withdrawn. |
+
+### EvtWithdrawMigrationFee
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `pool` | `Pubkey` | Pool withdrawn from. |
+| `fee` | `u64` | Quote tokens withdrawn. |
+| `flag` | `u8` | `0` partner, `1` creator. |
+
+## Migration Events
+
+`migration_damm_v2` emits no DBC event. Detect a DAMM v2 graduation from the instruction itself or from the pool account's `is_migrated` field.
+
+### EvtCreateMeteoraMigrationMetadata
+
+Emitted when DAMM v1 migration metadata is created.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `virtual_pool` | `Pubkey` | Pool the metadata belongs to. |
 
 ## Operator Events
 
-| Event | Emitted by | Important fields | Use |
-| --- | --- | --- | --- |
-| `EvtCloseClaimFeeOperator` | `close_claim_protocol_fee_operator` | `claim_fee_operator`, `operator` | Track protocol fee operator closure. |
+### EvtCreateTokenBadge
+
+A quote mint was allowlisted.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `token_mint` | `Pubkey` | Mint that received a token badge. |
+
+### EvtCloseTokenBadge
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `token_mint` | `Pubkey` | Mint whose token badge was closed. |
+
+### EvtCloseClaimFeeOperator
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `claim_fee_operator` | `Pubkey` | Closed `ClaimFeeOperator` account. |
+| `operator` | `Pubkey` | Operator address the account held. |
+
+### EvtCreateClaimFeeOperator
+
+Listed in the IDL. No instruction in this release emits it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `operator` | `Pubkey` | Operator address. |
 
 ## Indexing Notes
 
 1. Treat `EvtSwap2.quote_reserve_amount / EvtSwap2.migration_threshold` as the event-side progress signal. Read user-facing amounts from `EvtSwap3.included_transfer_fee_amount_in` and `EvtSwap3.excluded_transfer_fee_amount_out`. `EvtSwap.params.amount_in` includes the transfer fee.
-2. Consume `EvtCreateConfig3` for configs from `create_config` and `create_config2`. `EvtCreateConfig` is no longer emitted. `create_config_with_transfer_hook` still emits only `EvtCreateConfigV2WithTransferHook`.
-3. Reconcile event-derived progress with `VirtualPool.quote_reserve` from account state.
+2. Consume `EvtCreateConfig3` for configs from `create_config` and `create_config2`, and `EvtCreateConfigV2WithTransferHook` for transfer hook configs.
+3. Reconcile event-derived progress with the pool account's `quote_reserve`.
 4. Index both `EvtInitializePool` and `EvtInitializePoolWithTransferHook`, plus pool accounts, so pools created before your indexer starts are still discoverable.
-5. Store raw `swap_result` values for analytics; rounded UI values can lose fee and partial-fill detail.
-6. For migrated pools, use DBC events to identify completion and destination AMM state to track post-migration trading.
+5. Store raw `swap_result` values for analytics. Rounded UI values can lose fee and partial fill detail.
+6. For migrated pools, use DBC events to identify completion and the destination AMM state to track trading after migration.

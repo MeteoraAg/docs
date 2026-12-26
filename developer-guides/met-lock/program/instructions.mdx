@@ -1,0 +1,378 @@
+---
+title: "Met Lock Program Instructions"
+sidebarTitle: "Instructions"
+description: "Accounts, arguments and failure rules for every instruction of the locker program."
+llmsDescription: "Instruction reference for the Met Lock locker program (release 0.5.0): create_vesting_escrow_v2, claim_v2, cancel_vesting_escrow, close_vesting_escrow, update_vesting_escrow_recipient, create_vesting_escrow_metadata, create_root_escrow, fund_root_escrow, create_vesting_escrow_from_root and the SPL Token only create_vesting_escrow and claim. A summary table with signers and SDK calls, then per instruction the arguments, accounts in IDL order, checks, effects, events and errors, plus the remaining accounts layout for transfer hook mints."
+---
+
+The program has eleven instructions. All of them except `create_vesting_escrow_metadata` emit an event through event CPI, so each takes the `event_authority` and `program` accounts.
+
+| Instruction | Signer(s) | What it does | SDK call |
+| --- | --- | --- | --- |
+| [`create_vesting_escrow_v2`](#create_vesting_escrow_v2) | `base`, `sender` | Creates and funds a lock. | `createVestingEscrowV2` |
+| [`claim_v2`](#claim_v2) | `recipient` | Pays out unlocked tokens. | `claimV2` |
+| [`cancel_vesting_escrow`](#cancel_vesting_escrow) | Set by `cancel_mode` | Pays both sides and ends the schedule. | `program.methods` |
+| [`close_vesting_escrow`](#close_vesting_escrow) | `creator` | Closes a finished lock. | `program.methods` |
+| [`update_vesting_escrow_recipient`](#update_vesting_escrow_recipient) | Set by `update_recipient_mode` | Moves a lock to another recipient. | `program.methods` |
+| [`create_vesting_escrow_metadata`](#create_vesting_escrow_metadata) | `creator`, `payer` | Attaches a public label. | `createVestingEscrowMetadata` |
+| [`create_root_escrow`](#create_root_escrow) | `base`, `payer` | Publishes the Merkle root of a batch. | `program.methods` |
+| [`fund_root_escrow`](#fund_root_escrow) | `payer` | Deposits the tokens of a batch. | `program.methods` |
+| [`create_vesting_escrow_from_root`](#create_vesting_escrow_from_root) | `payer` | Opens one lock of a batch. | `program.methods` |
+| [`create_vesting_escrow`](#create_vesting_escrow) | `base`, `sender` | Creates a lock. SPL Token only. | None |
+| [`claim`](#claim) | `recipient` | Pays out unlocked tokens. SPL Token only. | None |
+
+## Instruction Reference
+
+Accounts are listed in IDL order. A wrong account that breaks an account constraint fails with an Anchor error rather than a [program error](/developer-guides/met-lock/program/errors).
+
+### create_vesting_escrow_v2
+
+Creates a lock and moves the full deposit into it. Works for SPL Token and Token 2022.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params.vesting_start_time` | `u64` | Unix seconds, stored for display. |
+| `params.cliff_time` | `u64` | Unix seconds of the first unlock. |
+| `params.frequency` | `u64` | Seconds between unlocks after the cliff. |
+| `params.cliff_unlock_amount` | `u64` | Base units that unlock at the cliff. |
+| `params.amount_per_period` | `u64` | Base units that unlock each period. |
+| `params.number_of_period` | `u64` | Number of periods after the cliff. |
+| `params.update_recipient_mode` | `u8` | A [permission mode](/developer-guides/met-lock/program/accounts#permission-modes). |
+| `params.cancel_mode` | `u8` | A permission mode. |
+| `remaining_accounts_info` | `Option<RemainingAccountsInfo>` | [Slices](#remaining-accounts) of transfer hook accounts, or `None`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `base` | Yes | Yes | New keypair that seeds the address. |
+| `escrow` | Yes | No | New `VestingEscrow`. PDA `["escrow", base]`. |
+| `token_mint` | No | No | Mint to lock. |
+| `escrow_token` | Yes | No | Associated token account of `escrow`. Create it beforehand, for example in the same transaction. |
+| `sender` | Yes | Yes | Authority of `sender_token`. Pays the rent of `escrow` and becomes the creator. |
+| `sender_token` | Yes | No | Source of the tokens. |
+| `recipient` | No | No | Who can claim. A wallet or a PDA. |
+| `token_program` | No | No | SPL Token or Token 2022, matching the mint. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+#### Checks and Effects
+
+- `cliff_time` is at or after `vesting_start_time`, otherwise `InvalidVestingStartTime`.
+- `frequency` is above 0 when there are periodic unlocks, otherwise `FrequencyIsZero`.
+- Both modes are 0 to 3, otherwise `InvalidUpdateRecipientMode` or `InvalidCancelMode`.
+- The mint is [supported](/developer-guides/met-lock/program/accounts#supported-mints), otherwise `UnsupportedMint`.
+- Transfers `cliff_unlock_amount + amount_per_period × number_of_period`. For a mint with a transfer fee, the sender sends enough for the lock to receive that amount.
+- Emits `EventCreateVestingEscrow`.
+
+### claim_v2
+
+Pays unlocked tokens to the token account the recipient chooses. Works for SPL Token and Token 2022.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | The most to claim. |
+| `remaining_accounts_info` | `Option<RemainingAccountsInfo>` | [Slices](#remaining-accounts) of transfer hook accounts, or `None`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `escrow` | Yes | No | The lock. |
+| `token_mint` | No | No | The lock's mint. |
+| `escrow_token` | Yes | No | Associated token account of `escrow`. |
+| `recipient` | Yes | Yes | The lock's recipient. |
+| `recipient_token` | Yes | No | Token account of the mint that receives the tokens. It can belong to any wallet, except the lock itself. |
+| `memo_program` | No | No | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `token_program` | No | No | Token program of the mint. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+#### Checks and Effects
+
+- `recipient` is the lock's recipient, otherwise Anchor error 2001, `ConstraintHasOne`.
+- Pays the smaller of `max_amount` and the [claimable amount](/helper-products/met-lock/formulas#claimable-amount), and adds it to `total_claimed_amount`.
+- Succeeds with 0 when nothing is claimable, and still emits an event.
+- Adds a memo when `recipient_token` requires one.
+- After a cancellation, `escrow_token` no longer exists and the instruction fails with Anchor error 3012, `AccountNotInitialized`.
+- Emits `EventClaim`.
+
+### cancel_vesting_escrow
+
+Ends the schedule. The recipient receives what is claimable and the creator receives the rest.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `remaining_accounts_info` | `Option<RemainingAccountsInfo>` | [Slices](#remaining-accounts) of transfer hook accounts, or `None`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `escrow` | Yes | No | The lock. |
+| `token_mint` | Yes | No | The lock's mint. Withheld transfer fees are harvested to it. |
+| `escrow_token` | Yes | No | Associated token account of `escrow`. Closed by this instruction. |
+| `creator_token` | Yes | No | Any token account of the mint that the creator owns. |
+| `recipient_token` | Yes | No | Any token account of the mint that the recipient owns. |
+| `rent_receiver` | Yes | No | Receives the rent of `escrow_token`. Any account. |
+| `signer` | Yes | Yes | Allowed by `cancel_mode`. |
+| `memo_program` | No | No | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `token_program` | No | No | Token program of the mint. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+#### Checks and Effects
+
+- `signer` fits the lock's `cancel_mode`, otherwise `NotPermitToDoThisAction`.
+- Both token accounts must exist, even when one side receives 0.
+- Sets `cancelled_at`. The `escrow` account stays until it is closed.
+- Emits `EventCancelVestingEscrow`.
+
+### close_vesting_escrow
+
+Closes a finished lock with its metadata, and the token account if it still exists.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `remaining_accounts_info` | `Option<RemainingAccountsInfo>` | Transfer hook accounts for leftover tokens, or `None`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `escrow` | Yes | No | The lock. |
+| `escrow_metadata` | Yes | No | PDA `["escrow_metadata", escrow]`. Pass it even when the lock has no metadata. |
+| `token_mint` | Yes | No | The lock's mint. |
+| `escrow_token` | Yes | No | Associated token account of `escrow`. |
+| `creator_token` | Yes | No | Token account of the mint that receives leftover tokens. |
+| `creator` | Yes | Yes | The lock's creator. Receives all rent. |
+| `token_program` | No | No | Token program of the mint. |
+| `memo_program` | No | No | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+#### Checks and Effects
+
+- The lock is cancelled or fully claimed, otherwise `ClaimingIsNotFinished`.
+- Tokens that were sent straight to `escrow_token` go to `creator_token`.
+- Emits `EventCloseVestingEscrow`.
+
+### update_vesting_escrow_recipient
+
+Moves a lock to a new recipient, with everything that is not claimed yet.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `new_recipient` | `Pubkey` | The new recipient. It does not sign. |
+| `new_recipient_email` | `Option<String>` | New `recipient_email` in the metadata, or `None` to leave it. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `escrow` | Yes | No | The lock. |
+| `escrow_metadata` | Yes | No | Optional. Needed when `new_recipient_email` is set. |
+| `signer` | Yes | Yes | Allowed by `update_recipient_mode`. Pays extra rent for a longer email. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+#### Checks and Effects
+
+- The lock is not cancelled, otherwise `AlreadyCancelled`.
+- `signer` fits the lock's `update_recipient_mode`, otherwise `NotPermitToDoThisAction`.
+- An email without a metadata account of this lock fails with `InvalidEscrowMetadata`.
+- Emits `EventUpdateVestingEscrowRecipient`.
+
+### create_vesting_escrow_metadata
+
+Attaches a public name, description and contact emails to a lock, once. Emits no event.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params.name` | `String` | Name of the lock. |
+| `params.description` | `String` | Description of the lock. |
+| `params.creator_email` | `String` | Public. Can be empty. |
+| `params.recipient_email` | `String` | Public. Can be empty. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `escrow` | Yes | No | The lock. |
+| `creator` | No | Yes | The lock's creator. |
+| `escrow_metadata` | Yes | No | New account. PDA `["escrow_metadata", escrow]`. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. |
+
+### create_root_escrow
+
+Publishes the Merkle root of a [batch](/helper-products/met-lock/batch-locks).
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params.max_claim_amount` | `u64` | The most the root escrow accepts in funding. Use the sum of all planned locks. |
+| `params.max_escrow` | `u64` | Planned number of locks. |
+| `params.version` | `u64` | Part of the address. |
+| `params.root` | `[u8; 32]` | Merkle root. See the [leaf format](/helper-products/met-lock/formulas#merkle-leaf). |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `base` | No | Yes | Seeds the address. |
+| `root_escrow` | Yes | No | New `RootEscrow`. PDA `["root_escrow", base, token_mint, version]`. |
+| `token_mint` | No | No | Mint of every lock in the batch. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `creator` | No | No | Becomes the creator of every lock in the batch. Does not sign. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+#### Checks and Effects
+
+- `max_claim_amount` and `max_escrow` are above 0, otherwise `InvalidParams`.
+- The mint is supported and has no transfer fee extension, otherwise `UnsupportedMint`.
+- Emits `EventCreateRootEscrow`.
+
+### fund_root_escrow
+
+Deposits tokens into a root escrow. Anyone can fund, more than once.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | The most to deposit. |
+| `remaining_accounts_info` | `Option<RemainingAccountsInfo>` | [Slices](#remaining-accounts) of transfer hook accounts, or `None`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `root_escrow` | Yes | No | The root escrow. |
+| `token_mint` | No | No | Its mint. |
+| `root_escrow_token` | Yes | No | Associated token account of `root_escrow`. Created if needed. |
+| `payer` | Yes | Yes | Authority of `payer_token`. Pays the rent. |
+| `payer_token` | Yes | No | Source of the tokens. |
+| `token_program` | No | No | Token program of the mint. |
+| `system_program` | No | No | System program. |
+| `associated_token_program` | No | No | Associated Token program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+#### Checks and Effects
+
+- Deposits the smaller of `max_amount` and what is missing to `max_claim_amount`. A result of 0 fails with `AmountIsZero`.
+- Emits `EventFundRootEscrow`.
+
+<Warning>
+  No instruction withdraws from a root escrow. Tokens leave it only when a lock is opened.
+</Warning>
+
+### create_vesting_escrow_from_root
+
+Opens one lock of a batch and funds it from the root escrow. Anyone with a valid proof can send it.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `CreateVestingEscrowFromRootParams` | The same eight fields as [`create_vesting_escrow_v2`](#create_vesting_escrow_v2), exactly as in the leaf. |
+| `proof` | `Vec<[u8; 32]>` | Sibling hashes from the leaf to the root. |
+| `remaining_accounts_info` | `Option<RemainingAccountsInfo>` | [Slices](#remaining-accounts) of transfer hook accounts, or `None`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `root_escrow` | Yes | No | The root escrow. |
+| `base` | Yes | No | New 8-byte account. PDA `["base", root_escrow, recipient]`. |
+| `escrow` | Yes | No | New `VestingEscrow`. PDA `["escrow", base]`. |
+| `escrow_token` | Yes | No | Associated token account of `escrow`. Created by the program. |
+| `root_escrow_token` | Yes | No | Associated token account of `root_escrow`. |
+| `token_mint` | No | No | The mint. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `recipient` | No | No | The wallet in the leaf. Does not sign. |
+| `system_program` | No | No | System program. |
+| `token_program` | No | No | Token program of the mint. |
+| `associated_token_program` | No | No | Associated Token program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+<Note>
+  Mark `base` as writable. The IDL in SDK `1.0.1` lists it as read-only, and a transaction built from it fails with "writable privilege escalated".
+</Note>
+
+#### Checks and Effects
+
+- The proof leads from the leaf to the root, otherwise `InvalidMerkleProof`.
+- The schedule follows the rules of `create_vesting_escrow_v2`.
+- A second lock for the same recipient and root escrow fails, because `base` already exists.
+- The root escrow must hold enough tokens for this lock.
+- The root escrow's `creator` becomes the lock's creator.
+- Emits `EventCreateVestingEscrow`.
+
+### create_vesting_escrow
+
+The first version of [`create_vesting_escrow_v2`](#create_vesting_escrow_v2), for SPL Token mints only. It takes the same `params`, without `remaining_accounts_info` and `token_mint`. Use the `v2` instruction in new code.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `base` | Yes | Yes | New keypair that seeds the address. |
+| `escrow` | Yes | No | New `VestingEscrow`. PDA `["escrow", base]`. |
+| `escrow_token` | Yes | No | Associated token account of `escrow`. |
+| `sender` | Yes | Yes | Funds the lock and becomes the creator. |
+| `sender_token` | Yes | No | Source of the tokens. |
+| `recipient` | No | No | Who can claim. |
+| `token_program` | No | No | SPL Token program. |
+| `system_program` | No | No | System program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+### claim
+
+The first version of [`claim_v2`](#claim_v2), for SPL Token mints only. It takes `max_amount`.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `escrow` | Yes | No | The lock. |
+| `escrow_token` | Yes | No | Associated token account of `escrow`. |
+| `recipient` | Yes | Yes | The lock's recipient. |
+| `recipient_token` | Yes | No | Token account of the mint that receives the tokens. |
+| `token_program` | No | No | SPL Token program. |
+| `event_authority` | No | No | PDA `["__event_authority"]`. |
+| `program` | No | No | This program. |
+
+## Remaining Accounts
+
+Mints with a transfer hook need extra accounts on every transfer. Append them to the instruction and describe them in `remaining_accounts_info`.
+
+| Type | Field | Meaning |
+| --- | --- | --- |
+| `RemainingAccountsInfo` | `slices: Vec<RemainingAccountsSlice>` | One entry per group. |
+| `RemainingAccountsSlice` | `accounts_type: AccountsType` | `TransferHookEscrow`, the only type. |
+| `RemainingAccountsSlice` | `length: u8` | Number of accounts in the group. |
+
+- Use one slice. A second one of the same type fails with `DuplicatedRemainingAccountTypes`.
+- `cancel_vesting_escrow` makes two transfers, so put the accounts of both in the slice. See the [example](/developer-guides/met-lock/typescript-sdk/examples#transfer-hook-mints).
+- A mint without a hook takes no accounts. Passing some, or leaving them out for a mint with a hook, fails with `NoTransferHookProgram`.

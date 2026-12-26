@@ -1,27 +1,47 @@
 ---
 title: "Dynamic Fee Sharing Program Errors"
 sidebarTitle: "Errors"
-description: "Understand Dynamic Fee Sharing custom errors, codes, messages, and common causes for integration debugging."
-llmsDescription: "Explains Dynamic Fee Sharing Anchor custom errors from the local program source and SDK IDL. Covers FeeVaultError codes 6000 through 6009, messages, arithmetic failures, mint support failures, vault parameter validation, zero amount guards, user index and signer validation, PDA vault requirements, and whitelisted source-action validation."
+description: "Find why a fee sharing transaction failed and what to change, for codes 6000 to 6010."
+llmsDescription: "Error reference for the dynamic_fee_sharing program (release 0.1.2): all FeeVaultError codes 6000 to 6010 with name, message, cause and fix, how to convert a hex custom program error, errors the TypeScript SDK throws before sending, and common non-program failures."
 ---
 
-Dynamic Fee Sharing custom errors are emitted by the Anchor `FeeVaultError` enum.
+The program returns Anchor custom errors, numbered from 6000.
 
 <Tip>
-  Anchor custom error codes start at `6000`. When a transaction log contains a custom program error such as `0x1776`, convert the hex value to decimal to find the matching code. `0x1776` is `6006`, which maps to `ExceededUser`.
+  A log that shows `custom program error: 0x1776` means `6006`, `ExceededUser`. Convert the hex value to decimal to find the code.
 </Tip>
 
 ## Error Codes
 
-| Code | Name | Message | Common cause |
-| --- | --- | --- | --- |
-| `6000` | `MathOverflow` | Math operation overflow | Checked arithmetic failed during funding, fee-per-share calculation, claim calculation, or Token 2022 transfer-fee calculation. |
-| `6001` | `InvalidMint` | Mint is not supported | Token 2022 mint has an unsupported extension, or mint account validation failed. |
-| `6002` | `InvalidFeeVaultParameters` | Fee vault parameters are invalid | A configured user share is zero. |
-| `6003` | `AmountIsZero` | Amount is zero | Direct funding resolved to zero after capping by the funder's token account balance. |
-| `6004` | `InvalidUserIndex` | Invalid user index | `claim_fee` was called with an index outside the fixed user array. |
-| `6005` | `InvalidUserAddress` | Invalid user address | Initialization used a default public key, or `claim_fee` signer did not match `users[index].address`. |
-| `6006` | `ExceededUser` | Exceeded number of users allowed | Initialization used fewer than 2 users or more than 5 users. |
-| `6007` | `InvalidFeeVault` | Invalid fee vault | `fund_by_claiming_fee` was called with a non-PDA fee vault. |
-| `6008` | `InvalidSigner` | Invalid signer | Source-program funding signer is not one of the fee vault shareholders. |
-| `6009` | `InvalidAction` | Invalid action | Source program, instruction discriminator, or expected token vault remaining account does not match the whitelist. |
+| Code | Name | Message | Cause | What to do |
+| --- | --- | --- | --- | --- |
+| `6000` | `MathOverflow` | Math operation overflow | Checked arithmetic failed, for example a share total above the `u32` maximum. | Lower the shares or amounts. |
+| `6001` | `InvalidMint` | Mint is not supported | The Token 2022 mint has an extension other than `TransferFeeConfig`, `MetadataPointer` or `TokenMetadata`. | Use a [supported mint](/developer-guides/dynamic-fee-sharing/program/accounts#supported-mints). |
+| `6002` | `InvalidFeeVaultParameters` | Fee vault parameters are invalid | A recipient share is 0. | Give every entry a share above 0. |
+| `6003` | `AmountIsZero` | Amount is zero | `max_amount` is 0 or the funder's token account is empty. | Pass an amount and check the source balance. |
+| `6004` | `InvalidUserIndex` | Invalid user index | `claim_fee` got an index of 5 or more. | Pass the recipient's position in `users`. |
+| `6005` | `InvalidUserAddress` | Invalid user address | A recipient is the default public key, or the claim signer is not `users[index].address`. | Fix the address, or sign with the wallet at that index. |
+| `6006` | `ExceededUser` | Exceeded number of users allowed | Fewer than 2 or more than 5 recipient entries. | Pass 2 to 5 entries. |
+| `6007` | `InvalidFeeVault` | Invalid fee vault | `fund_by_claiming_fee` on a keypair vault. | Use a PDA vault. |
+| `6008` | `InvalidSigner` | Invalid signer | The `fund_by_claiming_fee` signer is not a recipient. | Sign with a recipient wallet. |
+| `6009` | `InvalidAction` | Invalid action | The source program or discriminator is not allowed, or the token vault is not at the expected account index. | Match the [allowed actions](/developer-guides/dynamic-fee-sharing/program/instructions#allowed-source-actions) and their account order. |
+| `6010` | `InvalidParameters` | Invalid parameters | A DAMM v2 `claim_reward` payload sets `skip_reward` to a value other than 0. | Set `skip_reward` to 0. |
+
+## Other Failures
+
+| What you see | Cause |
+| --- | --- |
+| An Anchor constraint error | An account does not match the vault, such as the wrong token vault or mint. |
+| Account creation fails with "already in use" | A PDA vault already exists for that base and mint. |
+| A DAMM v2 or DBC error during `fund_by_claiming_fee` | The source claim itself failed, such as a surplus that was already withdrawn. |
+
+## SDK Errors
+
+The TypeScript SDK throws these before building a transaction.
+
+| Message starts with | Thrown by | What to do |
+| --- | --- | --- |
+| `InvalidUserAddress` | `claimUserFee`, `claimUserFee2` | The `user` is not a recipient of the vault. |
+| `InvalidPositionOwnership` | DAMM v2 funding methods | [Give the vault the position NFT](/developer-guides/dynamic-fee-sharing/typescript-sdk/examples#fund-from-a-damm-v2-position) first. |
+| `InvalidCreator` | DBC creator funding methods | Make the vault the pool creator. |
+| `InvalidFeeClaimer` | DBC partner funding methods | The vault must be the config's `feeClaimer`. |
