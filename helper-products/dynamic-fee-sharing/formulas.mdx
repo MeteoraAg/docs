@@ -1,255 +1,153 @@
 ---
 title: "Dynamic Fee Sharing Formulas"
 sidebarTitle: "Formulas"
-description: "Understand Dynamic Fee Sharing share math, fixed-point fee-per-share accounting, claimable amounts, rounding, and transfer-fee behavior."
-llmsDescription: "Explains formulas used by the Dynamic Fee Sharing program: u32 total shares, u64 funded amounts, Token 2022 transfer-fee excluded funding, Q64.64 fee_per_share using amount << 64 divided by total_share, claimable fee using share times fee-per-share delta shifted right by 64, floor rounding, total funded fee, fee claimed, and vault dust."
+description: "Work out what each recipient can claim after any number of payments, down to the last base unit."
+llmsDescription: "Formulas of the Dynamic Fee Sharing program: a worked 50, 30 and 20 split funded twice with one claim in between, u32 total shares, u64 funded amounts, manual funding cap, Token 2022 transfer-fee excluded funding, funding by claiming as a token vault balance difference, Q64 fee_per_share as amount shifted left 64 divided by total_share, claimable fee as share times the checkpoint delta shifted right 64, floor rounding, zero claims that advance the checkpoint, dust, total funded fee, remaining vault balance and transfer fees on claims."
 ---
 
-Dynamic Fee Sharing uses cumulative share accounting. Funding increases the value of each share, and each recipient stores a checkpoint for the share value they have already claimed.
+Each payment into a vault raises what one share is worth. A recipient claims the increase since their last claim, times their share. That is why recipients can claim in any order, at any time.
 
-<Note>The program performs integer arithmetic. This page shows the same formulas in product terms, with the important units and rounding behavior called out.</Note>
+## Worked Example
+
+A USDC vault has three recipients: Creator with 50 shares, Partner with 30 and Treasury with 20. It is funded with 1,000 USDC, the Creator claims, it is funded with 500 USDC and then everyone claims.
+
+"Per share" is the vault's cumulative `fee_per_share`, shown in USDC. A checkpoint is the value of it at a recipient's last claim.
+
+| Step | Per share | Creator checkpoint | Partner checkpoint | Treasury checkpoint | Paid out |
+| --- | --- | --- | --- | --- | --- |
+| Fund 1,000 USDC | 10 | 0 | 0 | 0 | |
+| Creator claims | 10 | 10 | 0 | 0 | Creator: 50 x (10 - 0) = 500 |
+| Fund 500 USDC | 15 | 10 | 0 | 0 | |
+| Creator claims | 15 | 15 | 0 | 0 | Creator: 50 x (15 - 10) = 250 |
+| Partner claims | 15 | 15 | 15 | 0 | Partner: 30 x (15 - 0) = 450 |
+| Treasury claims | 15 | 15 | 15 | 15 | Treasury: 20 x (15 - 0) = 300 |
+
+The four claims add up to the 1,500 USDC funded. The Creator got the same 750 USDC in two claims that one claim at the end would have paid.
 
 ## Units
 
-| Value | Program Unit |
+| Value | Program unit |
 | --- | --- |
-| `share` | `u32` relative weight for one user entry. Must be greater than `0`. |
-| `total_share` | `u32` sum of all configured shares. |
-| `funded_amount` | `u64` amount added to vault accounting. |
-| `fee_per_share` | `u128` cumulative Q64.64-style value. |
-| `PRECISION_SCALE` | `64`, meaning calculations scale by `2^64`. |
-| `fee_claimed` | `u64` gross amount claimed by one user entry. |
+| `share` | `u32` weight of one user entry, greater than 0. |
+| `total_share` | `u32` sum of all shares. |
+| `funded_amount` | `u64` base units added to vault accounting. |
+| `fee_per_share` | `u128` cumulative fixed-point value with 64 fraction bits (Q64). |
+| `PRECISION_SCALE` | 64, so calculations scale by `2^64`. |
+| `fee_claimed` | `u64` base units claimed by one user entry, before any transfer fee. |
+
+The program does integer arithmetic on base units. 1 USDC is 1,000,000 base units.
 
 ## Total Shares
-
-The vault adds all recipient shares together.
 
 ```math
 \text{Total Share} = \sum_i \text{Recipient Share}_i
 ```
 
-Each recipient's expected proportion is:
-
 ```math
 \text{Recipient Proportion} = \frac{\text{Recipient Share}}{\text{Total Share}}
 ```
 
-Example:
+Shares of 50, 30 and 20 give the same split as 5, 3 and 2.
 
-| Recipient | Share | Percentage |
-| --- | --- | --- |
-| Creator | 50 | 50% |
-| Partner | 30 | 30% |
-| Treasury | 20 | 20% |
+## Funded Amount
 
-The total share is 100, so the shares map directly to percentages. The same split could also be represented as 5, 3, and 2 shares.
+### Manual Funding
 
-## Manual Funding Amount
-
-Manual funding takes `max_amount`, but the program never transfers more than the source token account currently holds:
+`fund_fee` takes `max_amount` and never transfers more than the source account holds:
 
 ```math
-\text{Transfer Amount} =
-\min(\text{max\_amount}, \text{source token account balance})
+\text{Transfer Amount} = \min(\text{max\_amount}, \text{source account balance})
 ```
 
-If `Transfer Amount = 0`, the instruction fails.
-
-For standard SPL Token mints, the funded amount is the transfer amount:
+A transfer amount of 0 fails with `AmountIsZero`. For a mint with a Token 2022 transfer fee, the vault credits what it receives at the current epoch's fee:
 
 ```math
-\text{Funded Amount} = \text{Transfer Amount}
+\text{Funded Amount} = \text{Transfer Amount} - \text{Transfer Fee}
 ```
 
-For supported Token 2022 transfer-fee mints, the program calculates the transfer fee for the current epoch and accounts for the amount excluding that fee:
+Without a transfer fee, the funded amount is the transfer amount.
+
+### Funding by Claiming
+
+`fund_by_claiming_fee` reads the token vault balance before and after the source program's claim:
 
 ```math
-\text{Funded Amount} =
-\text{Transfer Amount} - \text{Transfer Fee}
+\text{Funded Amount} = \text{Balance After} - \text{Balance Before}
 ```
 
-This prevents funding accounting from crediting more tokens than the token vault receives.
-
-## Claim-By-Integration Funding
-
-When a PDA vault funds itself through `fund_by_claiming_fee`, the program measures the token vault balance before and after the whitelisted CPI.
-
-```math
-\text{Claimed Amount} =
-\text{Token Vault Balance After} - \text{Token Vault Balance Before}
-```
-
-If `Claimed Amount > 0`, the vault adds that amount to fee accounting:
-
-```math
-\text{Funded Amount} = \text{Claimed Amount}
-```
-
-If the balance does not increase, the program does not update fee accounting or emit a fund event.
+If the balance does not increase, nothing changes and no event is emitted.
 
 ## Fee Per Share
 
-Each time new fees enter the vault, the vault increases the cumulative fee-per-share value.
-
-Conceptually:
+Each payment adds to the cumulative value, rounding down:
 
 ```math
-\text{Fee Per Share Increase} = \frac{\text{Funded Amount}}{\text{Total Share}}
+\text{Fee Per Share}_{new} = \text{Fee Per Share}_{old} + \left\lfloor \frac{\text{Funded Amount} \times 2^{64}}{\text{Total Share}} \right\rfloor
 ```
-
-In the program:
 
 ```math
-\text{Fee Per Share Increase} =
-\left\lfloor
-\frac{\text{Funded Amount} \times 2^{64}}{\text{Total Share}}
-\right\rfloor
+\text{Total Funded Fee}_{new} = \text{Total Funded Fee}_{old} + \text{Funded Amount}
 ```
 
-Then it updates the cumulative value:
-
-```math
-\text{New Fee Per Share} =
-\text{Previous Fee Per Share} + \text{Fee Per Share Increase}
-```
-
-The vault also increases `total_funded_fee`:
-
-```math
-\text{Total Funded Fee}_{new} =
-\text{Total Funded Fee}_{old} + \text{Funded Amount}
-```
+In the example, 1,000 USDC is 1,000,000,000 base units. Divided by 100 shares, `fee_per_share` rises by 10,000,000 x `2^64`.
 
 ## Claimable Fee
 
-Each recipient stores a checkpoint: the fee-per-share value they had already claimed up to.
-
-When the recipient claims, the vault calculates the difference between the current fee-per-share and that recipient's checkpoint.
-
 ```math
-\text{Unclaimed Fee Per Share} =
-\text{Current Fee Per Share} - \text{Recipient Checkpoint}
+\text{Claimable Fee} = \left\lfloor \frac{\text{Recipient Share} \times (\text{Fee Per Share} - \text{Checkpoint})}{2^{64}} \right\rfloor
 ```
 
-Then the vault multiplies that delta by the recipient's share:
+The claim then records what happened:
 
 ```math
-\text{Claimable Fee} =
-\left\lfloor
-\frac{\text{Recipient Share} \times \text{Unclaimed Fee Per Share}}{2^{64}}
-\right\rfloor
-```
-
-After the claim, the recipient's checkpoint and total claimed amount are updated:
-
-```math
-\text{Recipient Checkpoint} = \text{Current Fee Per Share}
+\text{Checkpoint} = \text{Fee Per Share}
 ```
 
 ```math
-\text{Fee Claimed}_{new} =
-\text{Fee Claimed}_{old} + \text{Claimable Fee}
+\text{Fee Claimed}_{new} = \text{Fee Claimed}_{old} + \text{Claimable Fee}
 ```
 
-This is how the vault prevents double-claiming while still allowing recipients to claim independently.
+The checkpoint is what stops a recipient from claiming the same payment twice.
+
+## Rounding
+
+Both divisions round down, so small remainders stay in the token vault.
+
+Take three recipients with 1 share each and a payment of 100 base units (0.0001 USDC). Each claims 33 base units and 1 stays in the vault. When a payment does not divide evenly by the total share, a claim can also come out one base unit under the exact share.
+
+The 64 fraction bits keep small payments from vanishing: even 1 base unit raises `fee_per_share` when `total_share` is the largest `u32`.
 
 <Warning>
-  The checkpoint updates even when `Claimable Fee` rounds down to `0`. For very small funding amounts or very large total-share values, claiming too early can round the user's current entitlement to zero and advance their checkpoint.
+  The checkpoint moves even when the claimable fee rounds down to 0. With very small payments or a very large total share, claiming too early gives up that fraction.
 </Warning>
-
-## Worked Example
-
-Assume a vault has three recipients:
-
-| Recipient | Share |
-| --- | --- |
-| Creator | 50 |
-| Partner | 30 |
-| Treasury | 20 |
-
-Total share:
-
-```math
-50 + 30 + 20 = 100
-```
-
-A funder adds 1,000 USDC into the vault.
-
-The expected distribution is:
-
-```math
-\text{Creator} =
-1{,}000 \times \frac{50}{100} = 500
-```
-
-```math
-\text{Partner} =
-1{,}000 \times \frac{30}{100} = 300
-```
-
-```math
-\text{Treasury} =
-1{,}000 \times \frac{20}{100} = 200
-```
-
-If the creator claims first, the creator receives 500 USDC and the creator's checkpoint updates. The partner and treasury can claim later; their balances remain claimable because their checkpoints have not moved.
-
-## Multiple Funding Events
-
-Dynamic Fee Sharing supports repeated funding.
-
-Example:
-
-| Event | Net Funded Amount |
-| --- | --- |
-| Funding 1 | 1,000 USDC |
-| Funding 2 | 500 USDC |
-| Funding 3 | 250 USDC |
-
-Total funded fee:
-
-```math
-\text{Total Funded Fee} = 1,000 + 500 + 250 = 1,750
-```
-
-A 30% recipient would be entitled to:
-
-```math
-1{,}750 \times 30\% = 525 \text{ USDC}
-```
-
-If that recipient already claimed 300 USDC after the first funding event, the next claim would be around 225 USDC, subject to integer rounding.
 
 ## Remaining Vault Balance
 
-For standard SPL Token mints, the token vault balance usually represents funded fees that have not yet been claimed, plus small rounding dust.
-
-Simplified formula:
+For a mint without a transfer fee, funded through the program:
 
 ```math
-\text{Remaining Vault Balance} =
-\text{Total Funded Fee} - \sum_i \text{Total Claimed By Recipient}_i
+\text{Vault Balance} = \text{Total Funded Fee} - \sum_i \text{Fee Claimed}_i
 ```
 
-Because token amounts are integers and `fee_per_share` increments are floored, small dust can remain when funded amounts do not divide evenly across shares.
+That balance is the unclaimed fees plus rounding dust. A plain token transfer to the token vault raises the balance but not `total_funded_fee`, and no one can claim it.
 
-## Transfer-Fee Token Claims
+## Transfer Fees on Claims
 
-For supported Token 2022 transfer-fee mints, manual funding credits the net amount received by the token vault. Claims are different: the program calculates a gross `Claimable Fee` and transfers that amount from the token vault to the recipient token account. If the mint charges a transfer fee on that outgoing transfer, the recipient token account may receive less than the gross claimed amount.
+A claim moves the full claimable fee out of the token vault. If the mint charges a transfer fee, the recipient receives less:
 
 ```math
-\text{Net Received By Recipient} =
-\text{Claimable Fee} - \text{Outgoing Transfer Fee}
+\text{Net Received} = \text{Claimable Fee} - \text{Outgoing Transfer Fee}
 ```
 
-The program's `fee_claimed` field tracks the gross claimed amount.
+`fee_claimed` tracks the amount before the fee. With a 1% transfer fee, funding 100 tokens credits 99, and a recipient with half the shares claims 49.5 and receives 49.005, as long as no maximum fee applies.
 
-## Rounding and Precision
+## Next Steps
 
-The program uses high-precision fee-per-share accounting by scaling calculations with `2^64`. This helps preserve precision for small funding amounts and large total-share values. The program includes a property test that checks small funded amounts still produce a non-zero `fee_per_share` even when `total_share` is `u32::MAX`.
-
-Even with high precision, final claim amounts are integer token amounts. If a funded amount cannot be split perfectly between recipients, dust can remain in the vault.
-
-<Note>
-  For product planning, choose share weights that are easy to communicate. Percent-style totals such as 100, 1,000, or 10,000 are usually easier for teams and recipients to reason about.
-</Note>
+<CardGroup cols={2}>
+  <Card title="Design a Vault" href="/helper-products/dynamic-fee-sharing/design-guide" icon="sliders" iconType="solid">
+    Pick a share scale that matches your agreement.
+  </Card>
+  <Card title="Read Claimable Amounts" href="/developer-guides/dynamic-fee-sharing/typescript-sdk/examples#read-what-each-recipient-can-claim" icon="code" iconType="solid">
+    Get funded, claimed and unclaimed amounts with the SDK.
+  </Card>
+</CardGroup>

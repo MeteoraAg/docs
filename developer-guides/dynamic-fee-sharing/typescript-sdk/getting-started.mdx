@@ -1,26 +1,15 @@
 ---
 title: "Dynamic Fee Sharing TS SDK Getting Started"
 sidebarTitle: "Getting Started"
-description: "Learn how to install @meteora-ag/dynamic-fee-sharing-sdk, create a client, derive fee vault PDAs, and build your first transactions."
-llmsDescription: "Explains how to start building with the Dynamic Fee Sharing TypeScript SDK. Covers package installation, dependencies, program ID, client creation, PDA derivation, transaction-building behavior, non-PDA and PDA fee vault creation, direct funding, user claims, local scripts, and contributor test commands."
+description: "Create a fee vault, fund it and claim from it in one script."
+llmsDescription: "Getting started with @meteora-ag/dynamic-fee-sharing-sdk 1.1.0 on @solana/web3.js 1: installation and dependency versions, creating DynamicFeeSharingClient, a complete script that creates a keypair fee vault with a 60 and 40 split, funds it, claims for one recipient and reads the balances, who signs each transaction, and where to go next."
 ---
 
-This guide shows how to install and initialize the official Dynamic Fee Sharing TypeScript SDK, `@meteora-ag/dynamic-fee-sharing-sdk`.
-
-Before you begin, here are the main resources:
-
-<CardGroup cols={2}>
-  <Card title="TypeScript SDK" icon="node-js" iconType="solid" href="https://github.com/MeteoraAg/dynamic-fee-sharing-sdk">
-    Dynamic Fee Sharing TypeScript SDK repository.
-  </Card>
-  <Card title="Dynamic Fee Sharing NPM Package" icon="npm" iconType="solid" href="https://www.npmjs.com/package/@meteora-ag/dynamic-fee-sharing-sdk">
-    Published package for transaction builders, state reads, PDA helpers, and examples.
-  </Card>
-</CardGroup>
+Build a working split: create a fee vault, fund it, claim from it and read what is left. The SDK builds unsigned transactions, and your code signs and sends them.
 
 ## Install
 
-To use the SDK in your project, install it with your preferred package manager:
+Install [`@meteora-ag/dynamic-fee-sharing-sdk`](https://www.npmjs.com/package/@meteora-ag/dynamic-fee-sharing-sdk) ([source](https://github.com/MeteoraAg/dynamic-fee-sharing-sdk)) with the libraries your code uses.
 
 <Tabs>
   <Tab title="npm">
@@ -30,7 +19,7 @@ To use the SDK in your project, install it with your preferred package manager:
   </Tab>
   <Tab title="pnpm">
     ```bash
-    pnpm install @meteora-ag/dynamic-fee-sharing-sdk @solana/web3.js@1 @solana/spl-token bn.js
+    pnpm add @meteora-ag/dynamic-fee-sharing-sdk @solana/web3.js@1 @solana/spl-token bn.js
     ```
   </Tab>
   <Tab title="yarn">
@@ -40,7 +29,7 @@ To use the SDK in your project, install it with your preferred package manager:
   </Tab>
 </Tabs>
 
-## Dependencies
+The SDK uses `@solana/web3.js` 1.x types. SDK `1.1.0` depends on:
 
 | Package | Version |
 | --- | --- |
@@ -52,98 +41,73 @@ To use the SDK in your project, install it with your preferred package manager:
 | `bn.js` | `^5.2.1` |
 | `decimal.js` | `^10.5.0` |
 
-These are the dependencies of SDK `1.1.0`. The SDK uses `@solana/web3.js` 1.x types, so keep your project on `@solana/web3.js@1`.
+## Connect
 
-## Create A Client
+The client takes a connection and a commitment level.
 
 ```typescript
-import { Connection } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { DynamicFeeSharingClient } from "@meteora-ag/dynamic-fee-sharing-sdk";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const connection = new Connection("https://api.devnet.solana.com", "confirmed");
 const client = new DynamicFeeSharingClient(connection, "confirmed");
 ```
 
-The client builds unsigned transactions. Your application is responsible for signing, simulating, sending, and confirming them.
+The program ID is the same on mainnet and devnet and is exported as `DYNAMIC_FEE_SHARING_PROGRAM_ID`.
 
-## Program IDs
+## Create a Vault
 
-| Constant | Value |
-| --- | --- |
-| `DYNAMIC_FEE_SHARING_PROGRAM_ID` | `dfsdo2UqvwfN8DuUVrMRNfQe11VaiNoKcMqLHVvDPzh` |
-
-## Derive Addresses
+You need a `payer` with SOL, the mint to share and each recipient's wallet. This creates a keypair vault with a 60 and 40 split. The `payer` and the new `feeVault` keypair both sign.
 
 ```typescript
-import {
-  deriveFeeVaultAuthorityAddress,
-  deriveFeeVaultPdaAddress,
-  deriveTokenVaultAddress,
-} from "@meteora-ag/dynamic-fee-sharing-sdk";
-
-const feeVault = deriveFeeVaultPdaAddress(base.publicKey, tokenMint);
-const tokenVault = deriveTokenVaultAddress(feeVault);
-const feeVaultAuthority = deriveFeeVaultAuthorityAddress();
-```
-
-## Create A Fee Vault
-
-Use `createFeeVault` for a keypair-based fee vault:
-
-```typescript
-import { Keypair } from "@solana/web3.js";
+import { sendAndConfirmTransaction } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
-const feeVault = Keypair.generate();
+const loadKeypair = (name: string) =>
+  Keypair.fromSecretKey(Uint8Array.from(JSON.parse(process.env[name]!)));
 
-const tx = await client.createFeeVault({
-  feeVault: feeVault.publicKey,
+const payer = loadKeypair("PAYER_KEY"); // funded keypair, as a JSON byte array
+const userA = loadKeypair("USER_A_KEY");
+const userB = new PublicKey("USER_B_WALLET");
+const tokenMint = new PublicKey("TOKEN_MINT"); // SPL Token mint the payer holds
+
+const feeVaultKeypair = Keypair.generate();
+const feeVault = feeVaultKeypair.publicKey;
+
+const createTx = await client.createFeeVault({
+  feeVault,
   tokenMint,
-  tokenProgram: TOKEN_PROGRAM_ID,
-  owner: owner.publicKey,
+  tokenProgram: TOKEN_PROGRAM_ID, // TOKEN_2022_PROGRAM_ID for a Token 2022 mint
+  owner: payer.publicKey,
   payer: payer.publicKey,
   userShare: [
     { address: userA.publicKey, share: 600 },
-    { address: userB.publicKey, share: 400 },
+    { address: userB, share: 400 },
   ],
 });
 
-// Sign with payer and feeVault.
+await sendAndConfirmTransaction(connection, createTx, [payer, feeVaultKeypair]);
 ```
 
-Use `createFeeVaultPda` when the vault must be deterministic or must sign whitelisted source-program fee claims:
+## Fund It
 
-```typescript
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-
-const tx = await client.createFeeVaultPda({
-  base: base.publicKey,
-  tokenMint,
-  tokenProgram: TOKEN_PROGRAM_ID,
-  owner: owner.publicKey,
-  payer: payer.publicKey,
-  userShare: [
-    { address: userA.publicKey, share: 600 },
-    { address: userB.publicKey, share: 400 },
-  ],
-});
-
-// Sign with payer and base.
-```
-
-## Fund And Claim
+`fundAmount` is in base units. The funder signs.
 
 ```typescript
 import BN from "bn.js";
 
 const fundTx = await client.fundFeeVault({
   feeVault,
-  funder: funder.publicKey,
-  fundAmount: new BN("1000000"),
+  funder: payer.publicKey,
+  fundAmount: new BN(1_000_000), // 1 token with 6 decimals
 });
 
-// Sign with funder.
+await sendAndConfirmTransaction(connection, fundTx, [payer]);
 ```
+
+## Claim
+
+The recipient signs. The `payer` covers the fee and the rent of the recipient's token account when it does not exist yet.
 
 ```typescript
 const claimTx = await client.claimUserFee({
@@ -152,36 +116,29 @@ const claimTx = await client.claimUserFee({
   payer: payer.publicKey,
 });
 
-// Sign with payer and userA.
+await sendAndConfirmTransaction(connection, claimTx, [payer, userA]);
 ```
 
-Use `claimUserFee2` when the user signs but the claimed fee should be delivered to a separate receiver token account owner.
-
-## Read a Fee Vault
+## Read the Balances
 
 ```typescript
-const feeVaultState = await client.getFeeVault(feeVault);
+const state = await client.getFeeVault(feeVault);
+console.log(state.tokenMint.toBase58(), state.totalShare); // total share: 1000
 
-console.log(feeVaultState.tokenMint.toBase58(), feeVaultState.totalShare);
+const breakdown = await client.getFeeBreakdown(feeVault);
+for (const user of breakdown.userFees) {
+  console.log(user.address.toBase58(), user.feeUnclaimed.toString());
+}
+// userA: 0, userB: 400000
 ```
 
-## SDK Examples
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="SDK Reference" icon="book-open" iconType="solid" href="/developer-guides/dynamic-fee-sharing/typescript-sdk/reference">
-    Every method of the SDK with its parameters and return value.
+  <Card title="Examples" icon="code" iconType="solid" href="/developer-guides/dynamic-fee-sharing/typescript-sdk/examples">
+    PDA vaults, DAMM v2 and DBC claims, custom receivers and lookups.
   </Card>
-  <Card title="Dynamic Fee Sharing Examples" icon="code" iconType="solid" href="https://github.com/MeteoraAg/dynamic-fee-sharing-sdk/tree/main/scripts">
-    Example scripts for creating fee vaults, funding vaults, claiming user fees, reading state, and source-program funding.
+  <Card title="SDK Reference" icon="book-open" iconType="solid" href="/developer-guides/dynamic-fee-sharing/typescript-sdk/reference">
+    Every method with its parameters and return value.
   </Card>
 </CardGroup>
-
-## Testing The SDK
-
-If you have cloned the SDK repository, start with package-level checks and tests:
-
-```bash
-pnpm install
-pnpm run build
-bun test
-```

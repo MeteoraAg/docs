@@ -1,137 +1,149 @@
 ---
 title: "Dynamic Fee Sharing Compatibilities"
 sidebarTitle: "Compatibilities"
-description: "Review Dynamic Fee Sharing limits, supported token mints, vault types, funding paths, and whitelisted source-program actions."
-llmsDescription: "Reference page for Dynamic Fee Sharing compatibility from source code: recipient count 2 to 5, non-zero shares, non-default addresses, duplicate addresses not rejected, SPL Token and Token 2022 mints with only TransferFeeConfig, MetadataPointer, and TokenMetadata extensions, Non-PDA and PDA fee vaults, manual fund_fee, PDA-only fund_by_claiming_fee, share-holder signer requirement, whitelisted DAMM v2 and Dynamic Bonding Curve actions, and the single-token-mint design that requires source pools to use the default quote-token-only CollectFeeMode."
+description: "Check your token, your pool's fee mode and your claim action before you create a fee vault."
+llmsDescription: "Compatibility reference for Dynamic Fee Sharing release 0.1.2: recipient count 2 to 5, non-zero shares, non-default addresses, duplicate addresses not rejected, SPL Token and Token 2022 mints with only TransferFeeConfig, MetadataPointer and TokenMetadata extensions, keypair and PDA fee vaults, manual fund_fee, PDA-only fund_by_claiming_fee with a share-holder signer, the nine whitelisted DAMM v2 and Dynamic Bonding Curve actions with their token vault account index, the pool settings and roles each needs (token B or quote mint, OnlyB or Compounding for DAMM v2, QuoteToken for DBC, position NFT, pool creator, fee claimer), and what a fee vault cannot do with a position or a pool role."
 ---
 
-Dynamic Fee Sharing is intentionally narrow. This page is the compatibility reference for what the current program accepts.
+Use this page to confirm that a fee vault works with your token and your fee source. The limits here come from the program, so a transaction outside them fails or leaves funds unshared.
 
 ## Compatibility Overview
 
 | Area | Supported |
 | --- | --- |
-| Recipient count | 2 to 5 recipients per fee vault |
-| Share values | Non-zero `u32` shares for each user entry |
-| Recipient address | Non-default public key |
-| Token standard | SPL Token and Token 2022 mints with supported extensions only |
-| Vault types | Non-PDA fee vault and PDA fee vault |
-| Funding methods | Manual funding and supported claim-by-integration funding |
-| Claim-by-integration source programs | Whitelisted DAMM v2 and Dynamic Bonding Curve actions |
+| Recipient count | 2 to 5 entries per fee vault |
+| Share values | Non-zero `u32` share for each entry. The sum must also fit in a `u32`. |
+| Recipient address | Any non-default public key |
+| Token standard | SPL Token, and Token 2022 with supported extensions only |
+| Vault types | Keypair (non-PDA) fee vault and PDA fee vault |
+| Funding methods | Manual funding and funding by claiming fees |
+| Source programs | Listed DAMM v2 and Dynamic Bonding Curve actions |
 
 ## Recipient Limits
 
-A fee vault supports **2 to 5 recipients**.
+A fee vault supports **2 to 5 recipients**. Each needs a wallet address and a non-zero share. Its position in the list is the recipient index used when claiming.
 
-Each recipient needs:
-
-- A wallet address.
-- A non-zero share value.
-- A recipient index used when claiming.
-
-The program rejects the default public key as a recipient address. It does not reject duplicate recipient addresses, so clients and teams should treat uniqueness as an operational requirement unless duplicate entries are intentional.
+The program rejects the default public key. It does not reject duplicate addresses, so check for them yourself unless the duplicate is intentional.
 
 <Warning>
-  The program stores the configured recipient list in the fee vault and does not expose a general edit-recipient or edit-share instruction.
+  The recipient list is stored in the fee vault at creation. No instruction edits recipients or shares.
 </Warning>
 
 ## Token Compatibility
 
-Dynamic Fee Sharing can distribute fees in one token mint per vault.
+A fee vault distributes one token mint.
 
-Supported token types include:
-
-- Standard SPL Token mints.
-- Token 2022 mints with supported extensions.
-
-For Token 2022, the program accepts mints whose extension list contains only:
-
-- `TransferFeeConfig`
-- `MetadataPointer`
-- `TokenMetadata`
-
-If a Token 2022 mint uses any other extension, initialization fails with `InvalidMint`.
+| Token | Accepted |
+| --- | --- |
+| SPL Token mint, including wrapped SOL | Yes |
+| Token 2022 mint with no extensions | Yes |
+| Token 2022 mint with any of `TransferFeeConfig`, `MetadataPointer` and `TokenMetadata` | Yes |
+| Token 2022 mint with any other extension | No. Creating the vault fails with `InvalidMint`. |
 
 <Info>
-  If a project wants to split fees for multiple token mints, it should create one fee vault per token mint.
+  To split fees in several tokens, create one fee vault per token mint.
 </Info>
 
 ## Vault Types
 
-Dynamic Fee Sharing supports two fee vault types.
-
-| Vault Type | Compatible With | Best For |
-| --- | --- | --- |
-| Non-PDA fee vault | Manual fee funding | Standalone fee-sharing agreements. |
-| PDA fee vault | Manual fee funding and supported claim-by-integration funding | Protocol-integrated fee sharing tied to a base account. |
+| Vault type | Manual funding | Funding by claiming | Best for |
+| --- | --- | --- | --- |
+| Keypair (non-PDA) fee vault | Yes | No | Standalone fee-sharing agreements |
+| PDA fee vault | Yes | Yes | Fee sharing wired into a DAMM v2 or DBC pool, tied to a base account |
 
 ## Funding Paths
 
-Dynamic Fee Sharing supports two funding paths.
-
 ### Manual Funding
 
-Manual funding works for both Non-PDA and PDA fee vaults.
-
-A funder signs for the source token account. The program transfers `min(max_amount, source_balance)` into the token vault, records the net amount for supported transfer-fee mints, and updates fee-per-share accounting.
+A funder signs for a source token account. The program transfers `min(max_amount, source balance)` into the token vault and credits what the vault receives, which is the amount after any Token 2022 transfer fee.
 
 ### Funding by Claiming Fees
 
-Funding by claiming fees works for PDA fee vaults and only for whitelisted source-program actions.
+The vault calls a supported claim action, receives the tokens in its token vault and credits the balance increase. All of these must hold:
 
-The vault calls a supported fee-claim action, receives claimed tokens into its token vault, and then adds the token-vault balance increase to fee-sharing accounting.
-
-Additional requirements:
-
-- The `source_program` and instruction discriminator must match a whitelisted action.
-- The whitelisted token-vault account index must point to the fee vault's token vault.
-- The signer must be one of the configured share-holder addresses.
-- The fee vault must be a PDA vault.
-
-<Warning>
-  A fee vault is designed to support a single token mint and a single token vault, and `fund_by_claiming_fee` credits only the balance increase of that one token vault. The source pool's `CollectFeeMode` must therefore be configured to collect fees only in the fee vault's token mint: `OnlyB` or `Compounding` for DAMM v2 and `QuoteToken` for DBC.
-</Warning>
+| Requirement | Detail |
+| --- | --- |
+| Vault type | PDA fee vault. |
+| Signer | One of the recipients. |
+| Action | The source program and instruction are on the list below. |
+| Destination | The listed account position of that instruction holds the fee vault's token vault. |
 
 ## Compatible Source Programs and Actions
 
-Dynamic Fee Sharing currently whitelists supported actions from DAMM v2 and DBC.
+The token vault index is the zero-based position of the token vault in the source instruction's account list.
 
 ### DAMM v2
 
-Supported DAMM v2 claim actions include:
+The fee vault must hold the position NFT. Claims pay into the vault only when the vault's token is the one named here.
 
-| Whitelisted Action | Token Vault Account Index | Product Meaning |
-| --- | --- | --- |
-| `ClaimPositionFee` | `4` | Claim trading fees from a DAMM v2 position into the fee vault. |
-| `ClaimReward` | `5` | Claim DAMM v2 reward emissions into the fee vault. |
+| Action | Token vault index | What it brings in | Vault token must be |
+| --- | --- | --- | --- |
+| `claim_position_fee` | `4` | Trading fees of a position | The pool's token B |
+| `claim_reward` | `5` | One liquidity mining reward. `skip_reward` must be `0`. | That reward's mint |
 
 ### Dynamic Bonding Curve (DBC)
 
-Supported DBC claim and withdrawal actions include:
+The vault token must be the pool's quote token. The vault must hold the role in the second column.
 
-| Whitelisted Action | Token Vault Account Index | Product Meaning |
+| Action | Vault must be | Token vault index | What it brings in |
+| --- | --- | --- | --- |
+| `claim_creator_trading_fee` | Pool creator | `3` | Creator trading fees. Pools without a transfer hook. |
+| `claim_creator_trading_fee2` | Pool creator | `3` | Creator trading fees. Pools with or without a transfer hook. |
+| `creator_withdraw_surplus` | Pool creator | `3` | The creator's surplus, once, after the curve is complete |
+| `claim_trading_fee` | Config fee claimer | `4` | Partner trading fees. Pools without a transfer hook. |
+| `claim_trading_fee2` | Config fee claimer | `4` | Partner trading fees. Pools with or without a transfer hook. |
+| `partner_withdraw_surplus` | Config fee claimer | `3` | The partner's surplus, once, after the curve is complete |
+| `withdraw_migration_fee` | Pool creator or config fee claimer | `3` | That role's migration fee, once, after the curve is complete |
+
+Other actions cannot run from a fee vault. For example, DBC's `claim_partner_pool_creation_fee` is not listed, so a vault set as fee claimer cannot collect the partner's share of a pool creation fee.
+
+## Set the Pool Up for the Vault
+
+A vault shares exactly one token. Configure the source pool so that all of its fees arrive in that token.
+
+| Pool | `CollectFeeMode` to use |
+| --- | --- |
+| DAMM v2 | `OnlyB` or `Compounding` |
+| DBC | `QuoteToken` |
+| DAMM v2 pool that a DBC pool graduates into | `OnlyB` or `Compounding` |
+
+<Warning>
+  Fees that a pool collects in a second token are not sent to the token vault and are not shared.
+</Warning>
+
+## What a Vault Cannot Do
+
+A fee vault can only run the claim actions above. Plan for this before you hand it a position or a role.
+
+| You hand the vault | It can | It cannot |
 | --- | --- | --- |
-| `CreatorWithdrawSurplus` | `3` | Route creator surplus into the fee vault. |
-| `ClaimCreatorTradingFee` | `3` | Route creator trading fees into the fee vault. |
-| `ClaimCreatorTradingFee2` | `3` | Route creator trading fees into the fee vault through the DBC `claim_creator_trading_fee2` instruction. |
-| `PartnerWithdrawSurplus` | `3` | Route partner surplus into the fee vault. |
-| `ClaimTradingFee` | `4` | Route eligible DBC trading fees into the fee vault. |
-| `ClaimTradingFee2` | `4` | Route DBC partner trading fees into the fee vault through the DBC `claim_trading_fee2` instruction. |
-| `WithdrawMigrationFee` | `3` | Route eligible migration fees into the fee vault. |
+| A DAMM v2 position NFT | Claim the position's fees and rewards | Add, remove or lock liquidity, or transfer the NFT |
+| The DBC pool creator role | Claim creator fees, surplus and migration fee | Transfer the role to anyone else |
 
-<Note>
-  The token-vault index is part of the program's whitelist check. If an integration changes account ordering, Dynamic Fee Sharing must whitelist the matching action and account index before that claim path works.
-</Note>
+<Warning>
+  These handovers are permanent. Liquidity in a position that a vault owns stays in the pool.
+</Warning>
 
-## What Is Not a Fit
+Tokens are shared only from the vault's token vault. Tokens sent to any other token account owned by the fee vault address stay there.
 
-Dynamic Fee Sharing may not be the right product when:
+## When a Fee Vault Is Not a Fit
 
-- The recipient set changes frequently.
+Use a manual process or your own distribution program when:
+
+- The recipient set changes often.
 - There are more than 5 recipients.
-- The token mint uses unsupported Token 2022 extensions.
-- The fee source requires an unsupported cross-program claim action.
-- The payout requires complex conditional logic instead of fixed shares.
-- The setup needs owner-managed edits, admin withdrawals, or vault closure through the current program.
+- The token uses other Token 2022 extensions.
+- The fees come from a claim action that is not listed, and you cannot send them in yourself.
+- The payout needs conditions instead of fixed shares.
+- You need an owner who can edit the split, withdraw funds or close the vault.
 
-For those cases, teams should either use manual operational flows or build a custom distribution layer around their requirements.
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Design a Vault" href="/helper-products/dynamic-fee-sharing/design-guide" icon="sliders" iconType="solid">
+    Turn a fee-sharing agreement into a vault configuration.
+  </Card>
+  <Card title="Fund From DBC or DAMM v2" href="/developer-guides/dynamic-fee-sharing/typescript-sdk/examples#fund-from-a-dbc-pool" icon="code" iconType="solid">
+    The SDK method for each claim action.
+  </Card>
+</CardGroup>
