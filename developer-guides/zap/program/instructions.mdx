@@ -1,167 +1,409 @@
 ---
 title: "Zap Program Instructions"
 sidebarTitle: "Instructions"
-description: "Explore Zap instructions for ledger management, zap out, DAMM v2 zap in, DLMM zap in and rebalancing, DLMM Pro zap in, and DLMM Pro crossed limit orders."
-llmsDescription: "Explains the Zap program instruction surface for the public Meteora Zap program. Covers initialize_ledger_account, close_ledger_account, set_ledger_balance, update_ledger_balance_after_swap, zap_out, zap_in_damm2, the deprecated zap_in_damm_v2, zap_in_dlmm_for_initialized_position, zap_in_dlmm_for_uninitialized_position, zap_in_dlmm_pro, dlmm_pro_crossed_limit_order, TypeScript SDK method mappings, account planning, the payload amount offset Zap derives, whitelisted downstream swaps, ledger sequencing, DAMM v2 price bounds and minimum liquidity, DLMM Pro position ranges, multiplier, leftover ranges, parameter rules and transaction limits, crossed limit order outcomes, slippage checks, and remaining-account requirements."
+description: "Find each Zap instruction with its arguments, accounts, the checks that make it fail and the errors it returns."
+llmsDescription: "Reference for the 11 instructions of the Meteora Zap program, release 0.3.1: initialize_ledger_account, set_ledger_balance, update_ledger_balance_after_swap, close_ledger_account, zap_out, zap_in_damm2, the deprecated zap_in_damm_v2, zap_in_dlmm_for_initialized_position, zap_in_dlmm_for_uninitialized_position, zap_in_dlmm_pro and dlmm_pro_crossed_limit_order. Groups them by task with the TypeScript SDK method of each, then lists every argument and account in IDL order with writable and signer flags, remaining accounts, checks and effects, errors, DLMM Pro position range rules, multiplier, leftover ranges and transaction limits, crossed limit order outcomes and remaining account order and transaction sequencing."
 ---
 
-The `zap` IDL exposes ledger helpers plus route-specific zap instructions. Most integrations should use the TypeScript SDK builders because they assemble token accounts, ledger instructions, downstream payloads, bin arrays, tick arrays, and cleanup instructions.
+The Zap program has 11 instructions. Most integrations should use the TypeScript SDK builders, which create the token accounts, ledger instructions, swap payloads, bin arrays, tick arrays and cleanup for you. Use this page when you build the instructions yourself or read a failed transaction.
 
-## Instruction Index
+## Ledger
 
-| Instruction | TypeScript SDK path | Use |
+Zap in flows use a short-lived ledger to record how many of each token the zap may deposit, across one or more transactions. The SDK builders handle it for you.
+
+| Instruction | Signer(s) | Use |
 | --- | --- | --- |
-| `initialize_ledger_account` | Internal to zap-in builders | Create the user's temporary `UserLedger` PDA. |
-| `close_ledger_account` | Internal to zap-in builders | Close the ledger and send rent to `rent_receiver`. |
-| `set_ledger_balance` | Internal to zap-in builders | Set one ledger side directly when the user already holds the pool token. |
-| `update_ledger_balance_after_swap` | Internal to zap-in builders | Store the post-swap token-account balance delta, capped by `max_transfer_amount`. |
-| `zap_out` | `zapOut`, `zapOutThroughDammV2`, `zapOutThroughDlmm`, `zapOutThroughDlmmPro`, `zapOutThroughJupiter` | Swap a newly received token-account balance increase through a whitelisted downstream payload. |
-| `zap_in_damm2` | `buildZapInDammV2Transaction` | Add ledger balances to a DAMM v2 position, swap surplus, then add remaining liquidity, with a price bound for each step and a minimum liquidity. |
-| `zap_in_damm_v2` | Not built by the SDK from `2.2.0` | Deprecated. Same flow as `zap_in_damm2` with one price bound and no minimum liquidity. |
-| `zap_in_dlmm_for_initialized_position` | `rebalanceDlmmPosition` | Rebalance an existing DLMM position using ledger balances and a selected strategy. |
-| `zap_in_dlmm_for_uninitialized_position` | `buildZapInDlmmTransaction` | Initialize a new DLMM position and add liquidity using ledger balances. |
-| `zap_in_dlmm_pro` | `buildZapInDlmmProTransaction` | Open a new DLMM Pro position for weighted tick ranges and deposit the ledger balances into it. |
-| `dlmm_pro_crossed_limit_order` | `openDlmmProCrossedLimitOrder` | Swap through a DLMM Pro pool up to the price of a tick, then place what is left as a limit order at that tick. |
-
-## Ledger Instructions
-
-Zap-in flows use a short-lived ledger to keep token balances consistent across multiple transactions.
-
-| Instruction | Accounts | Arguments | Behavior |
-| --- | --- | --- | --- |
-| `initialize_ledger_account` | `ledger`, `owner`, `payer`, `system_program` | None | Initializes `UserLedger` at `["user_ledger", owner]` and stores `owner`. |
-| `close_ledger_account` | `ledger`, `owner`, `rent_receiver` | None | Requires `ledger.owner == owner`, closes the ledger, and sends rent to `rent_receiver`. |
-| `set_ledger_balance` | `ledger`, `owner` | `amount`, `is_token_a` | Sets `amount_a` when `is_token_a` is true, otherwise sets `amount_b`. |
-| `update_ledger_balance_after_swap` | `ledger`, `token_account`, `owner` | `pre_source_token_balance`, `max_transfer_amount`, `is_token_a` | Reads the current token account amount, stores `min(current - pre_source_token_balance, max_transfer_amount)` into the selected ledger side. |
-
-Use `set_ledger_balance` for a pool token the user already contributes directly. Use `update_ledger_balance_after_swap` when a previous swap transaction produced the token.
+| [`initialize_ledger_account`](#initialize_ledger_account) | Owner, payer | Create your `UserLedger`. |
+| [`set_ledger_balance`](#set_ledger_balance) | Owner | Record a token you already hold. |
+| [`update_ledger_balance_after_swap`](#update_ledger_balance_after_swap) | Owner | Record what a swap added. |
+| [`close_ledger_account`](#close_ledger_account) | Owner, rent receiver | Close the ledger and get the rent back. |
 
 ## Zap Out
 
-`zap_out` is a generic wrapper around a whitelisted downstream swap instruction.
+| Instruction | Signer(s) | Use | SDK |
+| --- | --- | --- | --- |
+| [`zap_out`](#zap_out) | Those of the swap route | Swap the increase of a token balance. | `zapOut`, `zapOutThroughDammV2`, `zapOutThroughDlmm`, `zapOutThroughDlmmPro`, `zapOutThroughJupiter` |
 
-| Input | Requirement |
-| --- | --- |
-| `percentage` | Must be from `1` to `100`. |
-| `payload_data` | First 8 bytes must match a whitelisted DAMM v2, DLMM, DLMM Pro, or Jupiter V6 discriminator. |
-| `offset_amount_in` | Ignored. Zap derives the offset of the 8-byte `u64` amount inside `payload_data` from `amm_program` and the discriminator. |
-| `pre_user_token_balance` | Must be read before the upstream action that adds input tokens. |
-| `max_swap_amount` | Caps the computed swap amount. |
-| `remaining_accounts` | Must exactly match the downstream swap instruction account order. |
+## Zap In
 
-Execution:
+| Instruction | Signer(s) | Use | SDK |
+| --- | --- | --- | --- |
+| [`zap_in_damm2`](#zap_in_damm2) | Owner | Deposit into a DAMM v2 position. | `buildZapInDammV2Transaction` |
+| [`zap_in_damm_v2`](#zap_in_damm_v2) | Owner | Deprecated. Use `zap_in_damm2`. | Not built from SDK `2.2.0` |
+| [`zap_in_dlmm_for_uninitialized_position`](#zap_in_dlmm_for_uninitialized_position) | Owner, rent payer, position | Open a DLMM position and deposit. | `buildZapInDlmmTransaction` |
+| [`zap_in_dlmm_for_initialized_position`](#zap_in_dlmm_for_initialized_position) | Owner, rent payer | Deposit into an existing DLMM position. | `rebalanceDlmmPosition` |
+| [`zap_in_dlmm_pro`](#zap_in_dlmm_pro) | Owner, rent payer, NFT mint | Open a DLMM Pro position and deposit. | `buildZapInDlmmProTransaction` |
 
-1. Validate zap-out parameters and downstream discriminator.
-2. Read the post-action balance from `user_token_in_account`.
-3. Return without swapping if the balance did not increase.
-4. Compute `swap_amount = min(balance_delta * percentage / 100, max_swap_amount)`.
-5. Overwrite the downstream payload amount at the derived offset.
-6. Invoke the downstream swap instruction with the provided remaining accounts.
+## Crossed Limit Order
 
-The whitelisted programs, discriminators, and amount offsets are listed in [Whitelisted Zap-Out Payloads](/developer-guides/zap/program/accounts#whitelisted-zap-out-payloads).
+| Instruction | Signer(s) | Use | SDK |
+| --- | --- | --- | --- |
+| [`dlmm_pro_crossed_limit_order`](#dlmm_pro_crossed_limit_order) | Owner, rent payer, NFT mint | Fill up to a price, then rest the remainder there. | `openDlmmProCrossedLimitOrder` |
 
-## DAMM v2 Zap In
+## Instruction Reference
 
-`zap_in_damm2` uses ledger balances to add liquidity to an existing DAMM v2 position. It replaces `zap_in_damm_v2` and takes the same accounts.
+The [error reference](/developer-guides/zap/program/errors) has every code. A ledger instruction or zap in signed by anyone other than the ledger owner fails with the Anchor `ConstraintHasOne` error.
 
-| Account | Notes |
-| --- | --- |
-| `ledger` | Mutable `UserLedger`; owner must sign. |
-| `pool` | Mutable DAMM v2 pool account. |
-| `pool_authority` | DAMM v2 pool authority. |
-| `position` | Mutable existing DAMM v2 position. |
-| `token_a_account`, `token_b_account` | User token accounts. |
-| `token_a_vault`, `token_b_vault` | Pool token vaults. |
-| `token_a_mint`, `token_b_mint` | Pool token mints. |
-| `position_nft_account` | Position NFT token account proving position ownership to DAMM v2. |
-| `owner` | Signer. Owner of the ledger and of the position. |
-| `token_a_program`, `token_b_program` | Token programs of the pool mints. |
-| `damm_program`, `damm_event_authority` | DAMM v2 program and event authority. |
+### initialize_ledger_account
 
-| Argument | Type | Use |
+Creates the `UserLedger` of `owner` with both amounts at zero. There is one ledger per owner.
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | New `UserLedger` account. PDA from `["user_ledger", owner]` |
+| `owner` | No | Yes | Owner of the ledger |
+| `payer` | Yes | Yes | Pays the rent of the ledger |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111` |
+
+#### Checks and Effects
+
+- Fails when the ledger already exists. Close it first, or keep using it.
+- Stores `owner` in the ledger.
+
+### set_ledger_balance
+
+Writes one side of the ledger. Use it for a pool token you contribute straight from your wallet.
+
+#### Arguments
+
+| Name | Type | Meaning |
 | --- | --- | --- |
-| `pre_sqrt_price` | `u128` | Pool square-root price observed before building the transaction. |
-| `max_sqrt_price_change_bps` | `u32` | Maximum allowed change of the square-root price from `pre_sqrt_price` at the first add liquidity. |
-| `max_sqrt_price_post_swap_change_bps` | `u32` | Maximum allowed change of the square-root price from `pre_sqrt_price` after the internal surplus swap. Applies only when a swap runs. |
-| `min_liquidity` | `Option<u128>` | Minimum liquidity the deposit adds to the position. `None` sets no bound. |
+| `amount` | `u64` | Value written to the ledger side, replacing the old one |
+| `is_token_a` | `bool` | `true` writes `amount_a` (token A or X), `false` writes `amount_b` (token B or Y) |
 
-Execution:
+#### Accounts
 
-1. Check the pool square-root price against `pre_sqrt_price` and `max_sqrt_price_change_bps`.
-2. Calculate liquidity from ledger token A/B amounts after transfer-fee exclusion.
-3. Add liquidity once so any following internal swap can still accrue pool fees to the position.
-4. Update the ledger with the amounts consumed by the first add-liquidity call.
-5. If one side remains, calculate a DAMM v2 `swap2` amount for the surplus side and perform the swap through CPI.
-6. Check `post_sqrt_price` against `pre_sqrt_price` and `max_sqrt_price_post_swap_change_bps`.
-7. Add liquidity again with the newly balanced token amounts.
-8. Update and log remaining ledger balances.
-9. Fail with `InsufficientLiquidity` when the liquidity added to the position is below `min_liquidity`.
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+
+#### Checks and Effects
+
+- Replaces the side you name. It does not add to it and does not read your token balance.
+
+### update_ledger_balance_after_swap
+
+Records what an earlier swap added to a token account.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `pre_source_token_balance` | `u64` | Balance of `token_account` before the swap |
+| `max_transfer_amount` | `u64` | Cap on the recorded amount |
+| `is_token_a` | `bool` | `true` writes `amount_a` (token A or X), `false` writes `amount_b` (token B or Y) |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `token_account` | No | No | Token account whose increase is recorded. Pass your own account of that side's mint |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+
+#### Checks and Effects
+
+- Stores `min(current balance - pre_source_token_balance, max_transfer_amount)` in the chosen side, replacing its value. A balance below `pre_source_token_balance` records `0`.
+
+### close_ledger_account
+
+Closes the ledger and sends its rent to `rent_receiver`. The amounts it recorded are bookkeeping only: the tokens stay in your own accounts.
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+| `rent_receiver` | Yes | Yes | Receives the rent of the closed ledger |
+
+### zap_out
+
+Swaps a percentage of what arrived in a token account, by invoking a listed swap instruction with your remaining accounts.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `params` | `ZapOutParameters` | [`ZapOutParameters`](/developer-guides/zap/program/accounts#zapoutparameters) |
+| `params.percentage` | `u8` | Share of the balance increase to swap, `1` to `100` |
+| `params.offset_amount_in` | `u16` | Ignored. Zap finds the amount field itself |
+| `params.pre_user_token_balance` | `u64` | Balance of `user_token_in_account` before the action that added the tokens |
+| `params.max_swap_amount` | `u64` | Cap on the swap amount |
+| `params.payload_data` | `Vec<u8>` | Full instruction data of the swap, discriminator included |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `user_token_in_account` | Yes | No | Token account whose balance increase is swapped |
+| `amm_program` | No | No | Program of the swap. Listed in the [whitelist](/developer-guides/zap/program/accounts#whitelisted-zap-out-payloads) |
+
+#### Remaining Accounts
+
+The accounts of the swap instruction, in its order and with its writable and signer flags. Zap forwards them as they are.
+
+#### Checks and Effects
+
+1. `percentage` is `1` to `100` and `payload_data` has at least 8 bytes, or it fails with `InvalidZapOutParameters`.
+2. `amm_program` and the discriminator are a [listed pair](/developer-guides/zap/program/accounts#whitelisted-zap-out-payloads), or it fails with `AmmIsNotSupported`.
+3. It succeeds without swapping when the balance is not above `pre_user_token_balance`, or when the swap amount is `0`.
+4. The swap amount is `min(floor(balance increase * percentage / 100), max_swap_amount)`.
+5. It writes that amount over the amount field of `payload_data`. The amount field must fit inside the data, or it fails with `InvalidOffset`. A Jupiter `route` or `shared_accounts_route` payload shorter than 19 bytes fails with `MathOverflow`.
+6. It invokes the swap. An error of the swap program fails the transaction.
+
+The minimum output is the one inside your swap data. Zap changes only the input amount, so set the minimum for the amount you expect to swap.
+
+### zap_in_damm2
+
+Adds the ledger balances to a DAMM v2 position. When one token is left over, it swaps part of it through the same pool and adds again.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `pre_sqrt_price` | `u128` | Pool square root price you read before building the transaction |
+| `max_sqrt_price_change_bps` | `u32` | Largest change from `pre_sqrt_price` at the first add liquidity, in bps |
+| `max_sqrt_price_post_swap_change_bps` | `u32` | Largest change from `pre_sqrt_price` after the swap, in bps. Applies only when a swap runs |
+| `min_liquidity` | `Option<u128>` | Least liquidity the deposit adds to the position. `None` sets no bound |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `pool` | Yes | No | DAMM v2 pool |
+| `pool_authority` | No | No | Pool authority of the pool program |
+| `position` | Yes | No | Existing position that receives the liquidity |
+| `token_a_account` | Yes | No | Your token A account |
+| `token_b_account` | Yes | No | Your token B account |
+| `token_a_vault` | Yes | No | Token A vault of the pool |
+| `token_b_vault` | Yes | No | Token B vault of the pool |
+| `token_a_mint` | No | No | Token A mint |
+| `token_b_mint` | No | No | Token B mint |
+| `position_nft_account` | No | No | Token account that holds the position NFT |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+| `token_a_program` | No | No | Token program of token A |
+| `token_b_program` | No | No | Token program of token B |
+| `damm_program` | No | No | DAMM v2 program. Fixed address `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` |
+| `damm_event_authority` | No | No | DAMM v2 event authority |
+
+#### Remaining Accounts
+
+Passed on to the DAMM v2 `swap2` call. A DAMM v2 `0.2.6` swap needs none.
+
+#### Checks and Effects
+
+1. The pool square root price is within `max_sqrt_price_change_bps` of `pre_sqrt_price`, or it fails with `ExceededSlippage`.
+2. It computes the liquidity both ledger amounts can provide after transfer fees, and adds it. This first add lets the position earn from the swap that follows.
+3. When one side is left, it sizes a `swap2` for that side and runs it. Then the price is checked against `max_sqrt_price_post_swap_change_bps`, or it fails with `ExceededSlippage`.
+4. It adds liquidity again with the new balances, and writes what remains back to the ledger.
+5. The liquidity added by both calls is at least `min_liquidity`, or it fails with `InsufficientLiquidity`.
 
 The two price bounds are separate, so a deposit that needs a large swap can allow more price impact for the swap without loosening the first add. A deposit that needs no swap is bounded by `max_sqrt_price_change_bps` alone. `min_liquidity` bounds the result of the whole deposit, including the swaps that ran before the zap in.
 
-If the surplus swap amount cannot be calculated, or has a zero input or output, Zap skips the swap and the second add liquidity. The remaining amounts stay in the ledger, and `min_liquidity` still applies to what the first add deposited.
-
-<Note>
-  DAMM v2 rate-limited pools can require extra remaining accounts for the internal `swap2` CPI. Preserve the remaining-account list generated by the SDK.
-</Note>
+If the swap size cannot be calculated, or has a zero input or output, Zap skips the swap and the second add. The remaining amounts stay in the ledger, and `min_liquidity` still applies to what the first add deposited. A pool fee mode Zap cannot handle fails with `UnsupportedFeeMode`. DAMM v2 errors, such as a disabled pool or a wrong position, surface unchanged.
 
 ### zap_in_damm_v2
 
-`zap_in_damm_v2` is deprecated. It takes `pre_sqrt_price` and `max_sqrt_price_change_bps` only. `max_sqrt_price_change_bps` bounds the pool price both at the first add liquidity and after the swap, and there is no minimum liquidity. It stays available for backward compatibility. To move to `zap_in_damm2`, keep the accounts and add `max_sqrt_price_post_swap_change_bps` and `min_liquidity` after `max_sqrt_price_change_bps`.
+Deprecated from release 0.3.1. Use [`zap_in_damm2`](#zap_in_damm2), which takes the same accounts.
 
-## DLMM Zap In
+It takes only `pre_sqrt_price` and `max_sqrt_price_change_bps`. That one bound applies both at the first add and after the swap, and there is no minimum liquidity. To move, add `max_sqrt_price_post_swap_change_bps` and `min_liquidity` after `max_sqrt_price_change_bps`.
 
-DLMM zap-in uses DLMM `rebalance_liquidity` after constructing an add-liquidity distribution from the selected strategy.
+#### Arguments
 
-| Instruction | Position behavior | Use |
+| Name | Type | Meaning |
 | --- | --- | --- |
-| `zap_in_dlmm_for_initialized_position` | `position` is an existing DLMM position | Rebalance or add liquidity to an existing position. |
-| `zap_in_dlmm_for_uninitialized_position` | `position` is an uninitialized signer | Create a DLMM position with `initialize_position2`, then rebalance liquidity into it. |
+| `pre_sqrt_price` | `u128` | Pool square root price you read before building the transaction |
+| `max_sqrt_price_change_bps` | `u32` | Largest change from `pre_sqrt_price` at the first add liquidity, in bps |
 
-| Argument | Type | Use |
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `pool` | Yes | No | DAMM v2 pool |
+| `pool_authority` | No | No | Pool authority of the pool program |
+| `position` | Yes | No | Existing position that receives the liquidity |
+| `token_a_account` | Yes | No | Your token A account |
+| `token_b_account` | Yes | No | Your token B account |
+| `token_a_vault` | Yes | No | Token A vault of the pool |
+| `token_b_vault` | Yes | No | Token B vault of the pool |
+| `token_a_mint` | No | No | Token A mint |
+| `token_b_mint` | No | No | Token B mint |
+| `position_nft_account` | No | No | Token account that holds the position NFT |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+| `token_a_program` | No | No | Token program of token A |
+| `token_b_program` | No | No | Token program of token B |
+| `damm_program` | No | No | DAMM v2 program. Fixed address `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` |
+| `damm_event_authority` | No | No | DAMM v2 event authority |
+
+### zap_in_dlmm_for_uninitialized_position
+
+Creates a DLMM position around the active bin, then deposits the ledger balances into it with your strategy.
+
+#### Arguments
+
+| Name | Type | Meaning |
 | --- | --- | --- |
-| `active_id` | `i32` | Active bin expected by the client. |
-| `min_delta_id` | `i32` | Lower bin offset from the pair active bin. Must be less than or equal to `max_delta_id`. |
-| `max_delta_id` | `i32` | Upper bin offset from the pair active bin. |
-| `max_active_bin_slippage` | `u16` | Maximum active-bin movement accepted by DLMM rebalance. |
-| `favor_x_in_active_id` | `bool` | Whether the active bin allocation favors token X. |
-| `strategy` | `StrategyType` | `Spot`, `Curve`, or `BidAsk`. |
-| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes transfer-hook and other DLMM remaining-account slices. |
+| `min_delta_id` | `i32` | Lower bin of the deposit, as an offset from the active bin |
+| `max_delta_id` | `i32` | Upper bin of the deposit, as an offset from the active bin |
+| `active_id` | `i32` | Active bin your client expects. Passed to DLMM with the slippage |
+| `max_active_bin_slippage` | `u16` | How many bins the active bin may move from `active_id`, checked by DLMM |
+| `favor_x_in_active_id` | `bool` | Which side takes the active bin: `true` for token X, `false` for token Y |
+| `strategy` | `StrategyType` | Shape of the deposit |
+|   | values: 0 Spot, 1 Curve, 2 BidAsk | |
+| `remaining_accounts_info` | `dlmm::dlmm::types::RemainingAccountsInfo` | Describes the transfer hook accounts among the remaining accounts |
+| `remaining_accounts_info.slices` | `Vec<dlmm::dlmm::types::RemainingAccountsSlice>` | One entry per group of transfer hook accounts, in order |
+| `remaining_accounts_info.slices.accounts_type` | `dlmm::dlmm::types::AccountsType` | Which token or account the group belongs to |
+|   | values: 0 TransferHookX, 1 TransferHookY, 2 TransferHookReward, 3 TransferHookMultiReward, 4 TransferHookReferral | |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group |
 
-For uninitialized positions, Zap derives:
+#### Accounts
 
-| Derived value | Formula |
-| --- | --- |
-| `lower_bin_id` | `lb_pair.active_id + min_delta_id` |
-| `width` | `max_delta_id - min_delta_id + 1` |
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `lb_pair` | Yes | No | DLMM pair |
+| `position` | Yes | Yes | New position keypair. Empty, and different from `owner` and `rent_payer` |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bin array bitmap extension of the pair, when it has one |
+| `user_token_x` | Yes | No | Your token X account |
+| `user_token_y` | Yes | No | Your token Y account |
+| `reserve_x` | Yes | No | Token X reserve of the pool |
+| `reserve_y` | Yes | No | Token Y reserve of the pool |
+| `token_x_mint` | No | No | Token X mint |
+| `token_y_mint` | No | No | Token Y mint |
+| `dlmm_program` | No | No | DLMM program. Fixed address `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+| `rent_payer` | Yes | Yes | Pays the rent of the position |
+| `token_x_program` | No | No | Token program of token X |
+| `token_y_program` | No | No | Token program of token Y |
+| `memo_program` | No | No | SPL Memo program |
+| `system_program` | No | No | System program |
+| `dlmm_event_authority` | No | No | DLMM event authority |
 
-The uninitialized `position` account must have the default owner and empty data, and must not equal `owner` or `rent_payer`.
+#### Remaining Accounts
 
-## DLMM Pro Zap In
+Transfer hook accounts described by `remaining_accounts_info`, then the bin arrays of the position, as DLMM `rebalance_liquidity` takes them.
 
-`zap_in_dlmm_pro` opens a new DLMM Pro position for the given tick ranges and deposits the ledger balances into it in one instruction. Range `i` gets `multiplier * weight_i` liquidity, sized by the largest multiplier both ledger balances can fund.
+#### Checks and Effects
 
-| Account | Notes |
-| --- | --- |
-| `ledger` | Mutable `UserLedger`; owner must sign. |
-| `pool`, `pool_authority` | Mutable DLMM Pro pool account and the DLMM Pro pool authority. |
-| `nft_mint` | New position NFT mint. It signs, and must differ from `owner` and `rent_payer`. |
-| `nft_account`, `position` | Position NFT token account and position account, created by DLMM Pro. |
-| `tick_array_bitmap_extension` | Optional tick array bitmap extension of the pool. |
-| `user_token_x`, `user_token_y` | User token accounts. |
-| `reserve_x`, `reserve_y` | Pool reserves. |
-| `token_x_mint`, `token_y_mint` | Pool token mints. |
-| `owner`, `rent_payer` | Signers. `rent_payer` pays the rent of the position, the NFT, and every tick array that does not exist yet. |
-| `token_x_program`, `token_y_program`, `nft_token_program` | Token programs of the pool mints, and the Token 2022 program of the position NFT. |
-| `system_program`, `associated_token_program` | Used by DLMM Pro to create the position accounts. |
-| `dlmm_pro_program`, `dlmm_pro_event_authority` | DLMM Pro program and event authority. |
+1. The position account is empty, or it fails with `InvalidPosition`.
+2. It creates the position with DLMM `initialize_position2`. The lower bin is `active bin + min_delta_id` and the width is `max_delta_id - min_delta_id + 1`. DLMM accepts a width of `1` to `70`.
+3. It builds the strategy from the ledger amounts after transfer fees and the active bin of the pair, then calls DLMM `rebalance_liquidity`. No fees or rewards are claimed and no liquidity is removed.
+4. It writes what was not taken back to the ledger.
 
-| Argument | Type | Use |
+`min_delta_id` above `max_delta_id` leaves a width of `0` or less, which DLMM rejects at step 2. A conversion that does not fit fails with `TypeCastFailed`. DLMM errors, such as the active bin moving past the slippage, surface unchanged.
+
+### zap_in_dlmm_for_initialized_position
+
+Deposits the ledger balances into an existing DLMM position through `rebalance_liquidity`.
+
+#### Arguments
+
+| Name | Type | Meaning |
 | --- | --- | --- |
-| `parameters` | [`DlmmProZapInParameters`](/developer-guides/zap/program/accounts#dlmmprozapinparameters) | Position ranges with weights, the pool tick they were built against, the slippage bounds, and the optional leftover ranges. |
-| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the DLMM Pro transfer-hook slices at the start of the remaining accounts. |
+| `active_id` | `i32` | Active bin your client expects. Passed to DLMM with the slippage |
+| `min_delta_id` | `i32` | Lower bin of the deposit, as an offset from the active bin |
+| `max_delta_id` | `i32` | Upper bin of the deposit, as an offset from the active bin |
+| `max_active_bin_slippage` | `u16` | How many bins the active bin may move from `active_id`, checked by DLMM |
+| `favor_x_in_active_id` | `bool` | Which side takes the active bin: `true` for token X, `false` for token Y |
+| `strategy` | `StrategyType` | Shape of the deposit |
+|   | values: 0 Spot, 1 Curve, 2 BidAsk | |
+| `remaining_accounts_info` | `dlmm::dlmm::types::RemainingAccountsInfo` | Describes the transfer hook accounts among the remaining accounts |
+| `remaining_accounts_info.slices` | `Vec<dlmm::dlmm::types::RemainingAccountsSlice>` | One entry per group of transfer hook accounts, in order |
+| `remaining_accounts_info.slices.accounts_type` | `dlmm::dlmm::types::AccountsType` | Which token or account the group belongs to |
+|   | values: 0 TransferHookX, 1 TransferHookY, 2 TransferHookReward, 3 TransferHookMultiReward, 4 TransferHookReferral | |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group |
 
-Execution:
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `lb_pair` | Yes | No | DLMM pair |
+| `position` | Yes | No | Existing DLMM position |
+| `bin_array_bitmap_extension` (optional) | Yes | No | Bin array bitmap extension of the pair, when it has one |
+| `user_token_x` | Yes | No | Your token X account |
+| `user_token_y` | Yes | No | Your token Y account |
+| `reserve_x` | Yes | No | Token X reserve of the pool |
+| `reserve_y` | Yes | No | Token Y reserve of the pool |
+| `token_x_mint` | No | No | Token X mint |
+| `token_y_mint` | No | No | Token Y mint |
+| `dlmm_program` | No | No | DLMM program. Fixed address `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+| `rent_payer` | Yes | Yes | Pays any rent DLMM needs |
+| `token_x_program` | No | No | Token program of token X |
+| `token_y_program` | No | No | Token program of token Y |
+| `memo_program` | No | No | SPL Memo program |
+| `system_program` | No | No | System program |
+| `dlmm_event_authority` | No | No | DLMM event authority |
+
+#### Remaining Accounts
+
+Transfer hook accounts described by `remaining_accounts_info`, then the bin arrays of the range, as DLMM `rebalance_liquidity` takes them.
+
+#### Checks and Effects
+
+1. `min_delta_id` is at most `max_delta_id`, or it fails with `InvalidDlmmZapInParameters`.
+2. It builds the strategy from the ledger amounts after transfer fees and the active bin of the pair, then calls DLMM `rebalance_liquidity`. No fees or rewards are claimed and no liquidity is removed.
+3. It writes what was not taken back to the ledger.
+
+DLMM errors, such as the active bin moving past the slippage or a wrong position owner, surface unchanged.
+
+### zap_in_dlmm_pro
+
+Opens a new DLMM Pro position for your tick ranges and deposits the ledger balances into it in one instruction. Range `i` gets `multiplier * weight_i` liquidity, sized by the largest multiplier both ledger balances can fund.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `DlmmProZapInParameters` | [`DlmmProZapInParameters`](/developer-guides/zap/program/accounts#dlmmprozapinparameters) |
+| `parameters.ranges` | `Vec<DlmmProPositionRangeParameters>` | Position ranges with their weights |
+| `parameters.ranges.tick_lower_id` | `i32` | Lower bound of the range, inclusive |
+| `parameters.ranges.tick_upper_id` | `i32` | Upper bound of the range, exclusive |
+| `parameters.ranges.weight` | `u8` | `1` to `255`. The range gets `multiplier * weight` liquidity |
+| `parameters.current_tick_id` | `i32` | Pool tick the ranges were built against |
+| `parameters.max_tick_slippage` | `u16` | Largest distance allowed between `current_tick_id` and the pool tick at execution |
+| `parameters.min_multiplier` | `Option<u128>` | Smallest multiplier you accept. `None` skips the check |
+| `parameters.leftover` | `Option<DlmmProLeftoverParameters>` | Single-sided ranges for what is left after the balanced deposit. `None` leaves it in the ledger |
+| `parameters.leftover.range_x` | `DlmmProLeftoverRange` | Range above the price for the token X leftover |
+| `parameters.leftover.range_y` | `DlmmProLeftoverRange` | Range below the price for the token Y leftover |
+| `parameters.leftover.is_inner_tick_relative` | `bool` | `true` reads each `inner_tick_id` as a distance in tick spacings from the price |
+| `remaining_accounts_info` | `dlmm_pro::dlmm_pro::types::RemainingAccountsInfo` | Describes the transfer hook accounts among the remaining accounts |
+| `remaining_accounts_info.slices` | `Vec<dlmm_pro::dlmm_pro::types::RemainingAccountsSlice>` | One entry per group of transfer hook accounts, in order |
+| `remaining_accounts_info.slices.accounts_type` | `dlmm_pro::dlmm_pro::types::AccountsType` | Which token or account the group belongs to |
+|   | values: 0 TransferHookX, 1 TransferHookY, 2 TransferHookReferral, 3 TransferHookReward | |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `ledger` | Yes | No | Your `UserLedger`. Its `owner` must be the `owner` signer |
+| `pool` | Yes | No | DLMM Pro pool |
+| `pool_authority` | No | No | Pool authority of the pool program |
+| `nft_mint` | Yes | Yes | New position NFT mint. Different from `owner` and `rent_payer` |
+| `nft_account` | Yes | No | Position NFT token account, created by DLMM Pro |
+| `position` | Yes | No | Position account, created by DLMM Pro |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Tick array bitmap extension of the pool, when it has one |
+| `user_token_x` | Yes | No | Your token X account |
+| `user_token_y` | Yes | No | Your token Y account |
+| `reserve_x` | Yes | No | Token X reserve of the pool |
+| `reserve_y` | Yes | No | Token Y reserve of the pool |
+| `token_x_mint` | No | No | Token X mint |
+| `token_y_mint` | No | No | Token Y mint |
+| `dlmm_pro_program` | No | No | DLMM Pro program. Fixed address `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` |
+| `owner` | No | Yes | Owner of the ledger and of the position |
+| `rent_payer` | Yes | Yes | Pays the rent of the position, the NFT and any new tick array |
+| `token_x_program` | No | No | Token program of token X |
+| `token_y_program` | No | No | Token program of token Y |
+| `nft_token_program` | No | No | Token 2022 program, for the position NFT |
+| `system_program` | No | No | System program |
+| `associated_token_program` | No | No | Associated Token program |
+| `dlmm_pro_event_authority` | No | No | DLMM Pro event authority |
+
+#### Checks and Effects
 
 1. Check the parameters and the tick slippage.
 2. Compute one multiplier from the ledger balances so that range `i` gets `multiplier * weight_i` liquidity. The side that runs out first, the binding side, is used up.
@@ -177,7 +419,7 @@ Execution:
 | Absolute ticks | `ranges` and the leftover `outer_tick_id` are absolute tick IDs built against `current_tick_id`. They are not shifted when the pool price moves. Only a relative leftover `inner_tick_id` follows the price. |
 | Ranges off the price | Shape ranges do not have to contain the price. A shape fully above the price takes only token X, and a shape fully below it takes only token Y. |
 
-### Parameter Rules
+#### Parameter Rules
 
 | Rule | Error |
 | --- | --- |
@@ -195,9 +437,9 @@ Execution:
 | The ledger balances fund a multiplier above `0`. | `ZeroLiquidity` |
 | The multiplier is at least `min_multiplier`, when set. | `ExceededSlippage` |
 
-Alignment of the range bounds to the pool tick spacing is checked by DLMM Pro, not by Zap. `leftover` takes both `range_x` and `range_y`, and both are checked, also the one that is not opened.
+`remaining_accounts_info` slices that describe more accounts than are passed also fail with `InvalidDlmmProZapInParameters`. Alignment of the range bounds to the pool tick spacing is checked by DLMM Pro, not by Zap. `leftover` takes both `range_x` and `range_y`, and both are checked, also the one that is not opened.
 
-### Slippage and Leftover Ranges
+#### Slippage and Leftover Ranges
 
 | Topic | Guidance |
 | --- | --- |
@@ -213,7 +455,7 @@ Alignment of the range bounds to the pool tick spacing is checked by DLMM Pro, n
 | No `leftover` | The leftover stays in the ledger and in the user's token account. Close the ledger or reuse the balance in a later instruction. |
 | Token 2022 transfer fee | The liquidity is sized from the transfer-fee-excluded amounts. |
 
-### Remaining Accounts
+#### Remaining Accounts
 
 The transfer hook accounts come first, described by `remaining_accounts_info`, then the tick arrays.
 
@@ -224,7 +466,7 @@ The transfer hook accounts come first, described by `remaining_accounts_info`, t
 
 With `leftover`, Zap picks the tick arrays it needs once it knows which leftover range is opened. The extra accounts still count toward the transaction size and the account locks. The SDK helper `getDlmmProZapInTickArrays` returns the tick arrays for both cases.
 
-### Transaction Limits
+#### Transaction Limits
 
 The instruction itself uses about 23 accounts. Each range adds up to 2 tick arrays, and ranges in the same tick array share it.
 
@@ -238,51 +480,92 @@ The instruction itself uses about 23 accounts. Each range adds up to 2 tick arra
 
 To go past the tick array limits, create the tick arrays in an earlier transaction, or put the shape on fewer tick arrays.
 
-## DLMM Pro Crossed Limit Order
+### dlmm_pro_crossed_limit_order
 
-`dlmm_pro_crossed_limit_order` places a crossed limit order on a DLMM Pro pool, as on a central limit order book: an order whose price is already crossed by the other side first fills against it, and only the rest rests as an order. Zap swaps `amount` with DLMM Pro `swap_partial_fill` up to the price of `tick_id`, then places what is left of `amount` as a limit order at `tick_id` with `open_limit_order`, owned by `owner`.
+A crossed limit order works as on a central limit order book: an order whose price the other side has already reached fills against it first, and only the rest waits as an order. Zap swaps `amount` with DLMM Pro `swap_partial_fill` up to the price of `tick_id`, then places what is left as a limit order at `tick_id` with `open_limit_order`.
 
 | Side | Swap | Order |
 | --- | --- | --- |
 | Ask (`is_ask_side = true`) | Sells token X for token Y down to `tick_id`. | Sells token X at `tick_id`. |
 | Bid (`is_ask_side = false`) | Buys token X with token Y up to `tick_id`. | Buys token X with token Y at `tick_id`. |
 
-| Account | Notes |
-| --- | --- |
-| `pool`, `pool_authority` | Mutable DLMM Pro pool account and the DLMM Pro pool authority. |
-| `nft_mint` | New limit order NFT mint. It signs in every case, also when no order is placed, and must differ from `owner` and `rent_payer`. |
-| `nft_account`, `limit_order` | Limit order NFT token account and limit order account, created by DLMM Pro when the order is placed. |
-| `tick_array_bitmap_extension` | Optional tick array bitmap extension of the pool. |
-| `user_token_x`, `user_token_y` | User token accounts. They must hold the pool's token X and token Y mints. |
-| `reserve_x`, `reserve_y` | Pool reserves. |
-| `token_x_mint`, `token_y_mint` | Pool token mints. |
-| `oracle` | Pool oracle account, updated by the swap. |
-| `owner`, `rent_payer` | Signers. `owner` owns the tokens and the limit order. `rent_payer` pays the rent of the order. |
-| `token_x_program`, `token_y_program`, `nft_token_program` | Token programs of the pool mints, and the Token 2022 program of the limit order NFT. |
-| `system_program`, `associated_token_program`, `memo_program` | Passed to the DLMM Pro CPI calls. |
-| `dlmm_pro_program`, `dlmm_pro_event_authority` | DLMM Pro program and event authority. |
+#### Arguments
 
-| Argument | Type | Use |
+| Name | Type | Meaning |
 | --- | --- | --- |
-| `parameters` | [`DlmmProCrossedLimitOrderParameters`](/developer-guides/zap/program/accounts#dlmmprocrossedlimitorderparameters) | Side, input amount, tick, fee bounds of the swap, and whether a partial fill is kept. |
-| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the DLMM Pro transfer-hook slices at the start of the remaining accounts. |
+| `parameters` | `DlmmProCrossedLimitOrderParameters` | [`DlmmProCrossedLimitOrderParameters`](/developer-guides/zap/program/accounts#dlmmprocrossedlimitorderparameters) |
+| `parameters.is_ask_side` | `bool` | `true` is an ask that sells token X at `tick_id` or higher. `false` is a bid that buys token X with token Y at `tick_id` or lower |
+| `parameters.amount` | `u64` | Input amount, token X for an ask and token Y for a bid, including the Token 2022 transfer fee. Above `0` |
+| `parameters.tick_id` | `i32` | Tick of the order and price limit of the swap. A multiple of the pool tick spacing |
+| `parameters.fee_limit` | `FeeLimit` | Fee bounds of the swap. Checked only when the swap fills some input |
+| `parameters.fee_limit.max_transfer_fee_input_mint_bps` | `Option<u16>` | Highest Token 2022 transfer fee of the input mint you accept, in bps. `None` sets no bound |
+| `parameters.fee_limit.max_transfer_fee_output_mint_bps` | `Option<u16>` | Highest Token 2022 transfer fee of the output mint you accept, in bps. `None` sets no bound |
+| `parameters.fee_limit.max_trading_fee_numerator` | `Option<u64>` | Highest trading fee numerator you accept. `None` sets no bound |
+| `parameters.allow_partial_fill` | `bool` | `true` keeps the fill when the swap stops short of `tick_id`. `false` fails instead |
+| `remaining_accounts_info` | `dlmm_pro::dlmm_pro::types::RemainingAccountsInfo` | Describes the transfer hook accounts among the remaining accounts |
+| `remaining_accounts_info.slices` | `Vec<dlmm_pro::dlmm_pro::types::RemainingAccountsSlice>` | One entry per group of transfer hook accounts, in order |
+| `remaining_accounts_info.slices.accounts_type` | `dlmm_pro::dlmm_pro::types::AccountsType` | Which token or account the group belongs to |
+|   | values: 0 TransferHookX, 1 TransferHookY, 2 TransferHookReferral, 3 TransferHookReward | |
+| `remaining_accounts_info.slices.length` | `u8` | Number of accounts in the group |
 
-Execution:
+#### Accounts
 
-1. Validate that `amount` is above `0`, that `tick_id` is a multiple of the pool tick spacing, and that the `remaining_accounts_info` slices are valid.
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | DLMM Pro pool |
+| `pool_authority` | No | No | Pool authority of the pool program |
+| `nft_mint` | Yes | Yes | New limit order NFT mint. Signs even when no order is placed. Different from `owner` and `rent_payer` |
+| `nft_account` | Yes | No | Limit order NFT token account, created by DLMM Pro |
+| `limit_order` | Yes | No | Limit order account, created by DLMM Pro when an order is placed |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Tick array bitmap extension of the pool, when it has one |
+| `user_token_x` | Yes | No | Your token X account. Must hold the pool's token X mint |
+| `user_token_y` | Yes | No | Your token Y account. Must hold the pool's token Y mint |
+| `reserve_x` | Yes | No | Token X reserve of the pool |
+| `reserve_y` | Yes | No | Token Y reserve of the pool |
+| `token_x_mint` | No | No | Token X mint |
+| `token_y_mint` | No | No | Token Y mint |
+| `oracle` | Yes | No | Pool oracle, written by the swap |
+| `dlmm_pro_program` | No | No | DLMM Pro program. Fixed address `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` |
+| `owner` | No | Yes | Owner of the tokens and of the limit order |
+| `rent_payer` | Yes | Yes | Pays the rent of the order |
+| `token_x_program` | No | No | Token program of token X |
+| `token_y_program` | No | No | Token program of token Y |
+| `nft_token_program` | No | No | Token 2022 program, for the limit order NFT |
+| `system_program` | No | No | System program |
+| `associated_token_program` | No | No | Associated Token program |
+| `memo_program` | No | No | SPL Memo program |
+| `dlmm_pro_event_authority` | No | No | DLMM Pro event authority |
+
+#### Remaining Account Order
+
+The remaining accounts are in this order:
+
+| Order | Accounts | Notes |
+| --- | --- | --- |
+| 1 | Transfer hook accounts | The extra accounts of the token X and token Y transfer hooks, one group per slice of `remaining_accounts_info`, in slice order. The swap gets all of them. The order gets the group of its input token. |
+| 2 | Swap tick arrays | The tick arrays with liquidity between the pool tick and `tick_id`, in swap direction, starting from the one holding the pool tick: descending index for an ask, ascending for a bid. They must already exist. None are needed when the swap is skipped. |
+| 3 | Order tick array | The tick array holding `tick_id`, always last. It may not exist yet, and it can be the same account as the last swap tick array. |
+
+The `remaining_accounts_info` slices follow the rules of DLMM Pro `swap_partial_fill` whether the swap runs or is skipped: only `TransferHookX`, `TransferHookY` and `TransferHookReferral` slices, zero-length slices skipped, at most one non-empty slice of each type and no more accounts than are passed before the order tick array. The instruction fails with `InvalidDlmmProCrossedLimitOrderParameters` otherwise.
+
+The instruction was measured at about 105k compute units when the swap is skipped, about 150k when the swap crosses three ticks in three tick arrays and about 200k when it crosses fifteen. Each tick the swap crosses adds to it.
+
+#### Checks and Effects
+
+1. Validate that `amount` is above `0`, that `tick_id` is a multiple of the pool tick spacing and that the `remaining_accounts_info` slices are valid.
 2. Skip the swap when the price has already reached `tick_id`: an ask above the pool tick, or a bid at or below it.
 3. Otherwise call DLMM Pro `swap_partial_fill` with `tick_id` as the tick limit and the given `fee_limit`.
 4. Take what left the user's input token account as the filled amount. What is left of `amount` is the remainder.
 5. When the remainder is above `0` and the pool tick reached `tick_id`, call DLMM Pro `open_limit_order` at `tick_id` for the remainder, net of the Token 2022 transfer fee.
 6. Emit [`EvtDlmmProCrossedLimitOrder`](/developer-guides/zap/program/events) with the status and the amounts.
 
-### Outcomes
+#### Outcomes
 
 | Status | When | Result |
 | --- | --- | --- |
 | `Filled` | The swap took the whole `amount`. | No order is placed. |
 | `OrderPlaced` | The swap is skipped, or it reached `tick_id` with part of `amount` left. | The remainder rests as a limit order at `tick_id`. |
-| `TickIdNotReached` | The swap filled part of `amount` but stopped short of `tick_id`, and `allow_partial_fill` is set. | The fill is kept, no order is placed, and the remainder stays with the owner. |
+| `TickIdNotReached` | The swap filled part of `amount` but stopped short of `tick_id`, and `allow_partial_fill` is set. | The fill is kept, no order is placed and the remainder stays with the owner. |
 | `OrderAmountZero` | The swap filled part of `amount`, and the remainder is all Token 2022 transfer fee. | No order is placed, and the remainder stays with the owner. |
 
 | Failure | When |
@@ -294,28 +577,14 @@ The swap stops short of `tick_id` when a tick array with liquidity before it is 
 
 When the swap is skipped, the instruction places the same order as a DLMM Pro `open_limit_order` of `amount`. The swap takes no minimum output. `tick_id` bounds its price, and the fees come on top of that price, bounded by `fee_limit` only. `fee_limit` is checked only when the swap fills some input. With a Token 2022 transfer fee on the input token, the order deposit can leave a little rounding dust with the owner, as the fee rounds up.
 
-### Remaining Account Order
-
-The remaining accounts are in this order:
-
-| Order | Accounts | Notes |
-| --- | --- | --- |
-| 1 | Transfer hook accounts | The extra accounts of the token X and token Y transfer hooks, one group per slice of `remaining_accounts_info`, in slice order. The swap gets all of them. The order gets the group of its input token. |
-| 2 | Swap tick arrays | The tick arrays with liquidity between the pool tick and `tick_id`, in swap direction, starting from the one holding the pool tick: descending index for an ask, ascending for a bid. They must already exist. None are needed when the swap is skipped. |
-| 3 | Order tick array | The tick array holding `tick_id`, always last. It may not exist yet, and it can be the same account as the last swap tick array. |
-
-The `remaining_accounts_info` slices follow the rules of DLMM Pro `swap_partial_fill` whether the swap runs or is skipped: only `TransferHookX`, `TransferHookY`, and `TransferHookReferral` slices, zero-length slices skipped, at most one non-empty slice of each type, and no more accounts than are passed before the order tick array. The instruction fails with `InvalidDlmmProCrossedLimitOrderParameters` otherwise.
-
-The instruction was measured at about 105k compute units when the swap is skipped, about 150k when the swap crosses three ticks in three tick arrays, and about 200k when it crosses fifteen. Each tick the swap crosses adds to it.
-
 ## Transaction Sequencing
 
 | Step | Typical content |
 | --- | --- |
-| 1. Setup | Create ATAs, wrap SOL if needed, and prepare any route-specific accounts. |
-| 2. Swap | Execute Jupiter, DAMM v2, DLMM, or DLMM Pro swaps that produce pool token balances. |
+| 1. Setup | Create ATAs, wrap SOL if needed and prepare any route-specific accounts. |
+| 2. Swap | Execute Jupiter, DAMM v2, DLMM or DLMM Pro swaps that produce pool token balances. |
 | 3. Ledger | Initialize or reset `UserLedger`; set direct balances and record post-swap deltas. |
-| 4. Zap | Call `zap_in_damm2`, `zap_in_dlmm_for_uninitialized_position`, `zap_in_dlmm_for_initialized_position`, or `zap_in_dlmm_pro`. |
+| 4. Zap | Call `zap_in_damm2`, `zap_in_dlmm_for_uninitialized_position`, `zap_in_dlmm_for_initialized_position` or `zap_in_dlmm_pro`. |
 | 5. Cleanup | Close `UserLedger`; unwrap SOL if needed. |
 
 The SDK builders return these steps as one ordered list of instructions. The instructions must run in that order, but they can be split across transactions at any point, because the state passed between steps is kept in accounts.

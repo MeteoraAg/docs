@@ -1,110 +1,123 @@
 ---
 title: "What is Zap?"
 sidebarTitle: "What is Zap?"
-description: "Learn how Meteora Zap coordinates supported zap-in and zap-out flows for DAMM v2, DLMM, and DLMM Pro positions, and crossed limit orders on DLMM Pro."
-llmsDescription: "Overview of Meteora Zap, a helper program for DAMM v2, DLMM, and DLMM Pro position flows. Covers the Zap program ID, user ledger accounting, DAMM v2 zap-in, DLMM zap-in for initialized and uninitialized positions, DLMM Pro zap-in for new positions from weighted tick ranges, crossed limit orders on DLMM Pro, Zap Out through whitelisted DAMM v2, DLMM, DLMM Pro, and Jupiter v6 instructions, and important limits such as no route building, no arbitrary router support, no DLMM withdraw or claim step inside Zap In, and caller-provided slippage settings."
+description: "Put a single token into a DAMM v2, DLMM or DLMM Pro position or turn what you withdraw into one token."
+llmsDescription: "Overview of Meteora Zap, a helper program (zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz), release 0.3.1. Covers worked examples of zapping 10 SOL into a DAMM v2 position and closing a position into SOL, how the user ledger, DAMM v2 zap in, DLMM zap in for initialized and uninitialized positions, DLMM Pro zap in from weighted tick ranges, Zap Out through whitelisted DAMM v2, DLMM, DLMM Pro and Jupiter v6 instructions and DLMM Pro crossed limit orders work, where each flow swaps, what Zap leaves to the caller (pool, route, quote, range and slippage settings) and the main limits."
 ---
 
-## Overview
-
-Zap is Meteora's helper program for position workflows that need token accounting, a supported swap, or a follow-up liquidity action.
-
-In practice, Zap has three jobs:
-
-- **Zap In**: use tracked token amounts to add liquidity to a supported DAMM v2, DLMM, or DLMM Pro position flow.
-- **Zap Out**: detect tokens received during the current flow and swap a selected percentage through a whitelisted route.
-- **Crossed Limit Order**: swap through a DLMM Pro pool up to the price of a tick, then place what is left as a limit order at that tick.
+Zap lets you enter a position holding only one of the tokens, and leave with only one token. You pick the pool and your limits, and Zap handles the steps between: the swap, the split between the two tokens and the deposit.
 
 <Info>
-  Zap runs on the program `zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz`.
+  Zap runs on the program `zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz` on mainnet and devnet.
 </Info>
 
-<Note>
-  Zap is deliberately narrow. It only supports the instructions and routes described in this section; it is not a general-purpose Solana router.
-</Note>
-
-## Core Features
-
 <CardGroup cols={2}>
-  <Card title="User Ledger" icon="clipboard-list" iconType="solid">
-    Zap In flows use a user-owned ledger PDA to track token A/B or token X/Y amounts before and after swaps or deposits.
+  <Card title="Zap In to DAMM v2" icon="right-to-bracket" iconType="solid">
+    Deposit into a position you already have. Zap can swap the surplus side through the pool for you.
   </Card>
-  <Card title="DAMM v2 Zap In" icon="right-to-bracket" iconType="solid">
-    Zap can add DAMM v2 liquidity, optionally swap the surplus side through DAMM v2, then add remaining liquidity again.
+  <Card title="Zap In to DLMM" icon="layer-group" iconType="solid">
+    Open a new position or add to one, with a Spot, Curve or Bid-Ask shape.
   </Card>
-  <Card title="DLMM Zap In" icon="layer-group" iconType="solid">
-    Zap can initialize a new DLMM position or deposit into an existing position with Spot, Curve, or Bid-Ask distribution parameters.
-  </Card>
-  <Card title="DLMM Pro Zap In" icon="chart-simple" iconType="solid">
-    Zap can open a new DLMM Pro position from weighted tick ranges and deposit both ledger balances into it in one instruction, with optional ranges for what is left over.
+  <Card title="Zap In to DLMM Pro" icon="chart-simple" iconType="solid">
+    Open a new position from weighted tick ranges and deposit both tokens in one instruction.
   </Card>
   <Card title="Zap Out" icon="right-from-bracket" iconType="solid">
-    Zap can rewrite the amount field in a prepared DAMM v2, DLMM, DLMM Pro, or Jupiter v6 swap instruction and invoke it for the detected balance increase.
+    Swap the tokens you just claimed or withdrew, and leave what you already held alone.
   </Card>
   <Card title="Crossed Limit Orders" icon="arrow-right-arrow-left" iconType="solid">
-    Zap can fill an order against a DLMM Pro pool up to its price, then rest what is left as a limit order at that price, as on a central limit order book.
+    Fill against a DLMM Pro pool up to your price, then rest what is left as a limit order there.
   </Card>
 </CardGroup>
 
-## What Zap Supports
+## Zap 10 SOL into a DAMM v2 Position
 
-| Area | Supported by the Zap program |
-| --- | --- |
-| DAMM v2 Zap In | Add liquidity, calculate the surplus side, swap through DAMM v2 `swap2`, then add remaining liquidity. |
-| DLMM Zap In | New and existing positions through DLMM `rebalance_liquidity`. |
-| DLMM strategies | `Spot`, `Curve`, and `BidAsk`. |
-| DLMM Pro Zap In | New positions from weighted tick ranges through DLMM Pro `open_position` and `add_liquidity`, with optional leftover ranges. |
-| DLMM Pro crossed limit orders | Swap up to the price of a tick through DLMM Pro `swap_partial_fill`, then place what is left through `open_limit_order`. |
-| Zap Out routes | DAMM v2 swap, DLMM `swap2`, DLMM Pro swap, Jupiter v6 route and shared-account route, and their v2 variants. |
-| Ledger accounting | One PDA per owner using the `user_ledger` seed. |
-| Token 2022 transfer fees | Transfer-fee-aware net amount calculations in Zap In liquidity math. |
+You hold only SOL and want to provide liquidity to a TOKEN/SOL pool. In this example:
 
-## What Zap Does Not Do
+- The price is 0.001 SOL per TOKEN, in a range from 0.00025 to 0.004.
+- The pool holds 500,000 TOKEN and 500 SOL.
+- The fee is 1%, collected in SOL, with no dynamic fee.
+- Your position is new and empty, and the zap swaps through the pool itself.
 
-Zap does not choose the user's pool, route, quote, position range, or slippage settings. Frontends and integrators still prepare those decisions before calling the program.
+At this price a deposit needs both tokens in equal value, so Zap swaps about half of your SOL.
 
-Zap also does not guarantee the best route or exact final output. Swap execution still depends on pool liquidity, price movement, route accounts, token behavior, and the slippage checks used by the underlying program.
+| Step | TOKEN | SOL |
+| --- | --- | --- |
+| You start with | 0 | 10 |
+| Zap swaps | receives 4,916.05 | spends 4.990234, which includes a 0.049902 fee |
+| Zap deposits | 4,911.98 | 5.009766 |
+| Left in your wallet | 4.07 | 0 |
 
-## How It Works
+Your swap moves the price up by about 0.99%, to 0.0010099. The deposit is worth about 9.97 SOL at that price. You paid the swap fee, and the 4.07 TOKEN left over (about 0.004 SOL) stays yours. A small remainder is normal: Zap stops searching for the swap size once the two sides are within 0.1% of the pool ratio.
 
-```text
-Frontend prepares accounts, quote, range, and payload
-        |
-Zap validates ownership, route type, and supplied limits
-        |
-Zap updates ledger balances or detects received tokens
-        |
-Zap CPIs into DAMM v2, DLMM, DLMM Pro, or a whitelisted Zap Out route
+A smaller pool means a bigger price move for the same 10 SOL. You set how far the price may move, and the zap fails if it moves further.
+
+## Close a Position into SOL
+
+Your position holds 1% of the same pool: 5,000 TOKEN and 5 SOL. Your wallet already holds 1,000 TOKEN that you want to keep. You remove the liquidity and zap out in the same transaction.
+
+| Step | TOKEN | SOL |
+| --- | --- | --- |
+| You withdraw | 5,000 | 5 |
+| Zap Out swaps only what arrived | 5,000 | receives 4.925126, after a 0.049749 fee |
+| You end with | the 1,000 you already held | 9.925126 |
+
+The result is 0.075 SOL below the 10 SOL your position was worth: about 0.05 is the swap fee and the rest is price impact. Zap Out compares your token balance with the balance from before the withdrawal, so it swaps the increase and nothing else. You can also swap part of it, such as 50%, and set a cap on the amount.
+
+## How Zap Works
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  app["Your app<br/>picks pool, route, range, limits"] -- "builds instructions" --> swap["Swap<br/>when one is needed"]
+  swap -- "new tokens" --> ledger["User ledger<br/>amounts to deposit"]
+  ledger --> zapin["Zap In<br/>DAMM v2, DLMM, DLMM Pro"]
+  zapin --> position["Your position"]
+  withdraw["Claim or withdraw"] -- "tokens arrive" --> zapout["Zap Out"]
+  zapout -- "swaps the increase" --> route["DAMM v2, DLMM,<br/>DLMM Pro or Jupiter v6"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class zapin,zapout accent
+  class ledger violet
 ```
 
-For Zap In, the frontend records the token amounts in a user ledger before calling the DAMM v2, DLMM, or DLMM Pro Zap In instruction. For Zap Out, the frontend supplies a prepared swap instruction payload, and Zap replaces the amount field with the percentage of tokens received during the current flow.
+The **user ledger** is a small account you own. It records how many of each token the next zap in may deposit, so the deposit does not use the rest of your wallet. The SDK creates it, fills it and closes it in the same flow. A crossed limit order uses no ledger.
 
-A crossed limit order uses no ledger. The frontend supplies the side, the input amount, and the tick, and Zap takes the amount from the user's token account.
+## Where the Swap Happens
 
-## Product Fit
+| Flow | Who swaps to get the second token |
+| --- | --- |
+| DAMM v2 zap in | A swap before the zap (such as Jupiter), Zap through the pool or both |
+| DLMM zap in | A swap before the zap. Zap only deposits |
+| DLMM Pro zap in | A swap before the zap. Zap only deposits |
+| Zap out | The route you choose: DAMM v2, DLMM, DLMM Pro or Jupiter v6 |
+| Crossed limit order | The DLMM Pro pool of the order |
 
-Zap is useful when a user intent maps cleanly to one of the supported flows:
+## What You Decide
 
-- Add liquidity to a DAMM v2 position using amounts already tracked in the ledger.
-- Create a DLMM position and deposit into a selected bin range.
-- Add to or reposition an existing DLMM position with a supported strategy.
-- Open a DLMM Pro position with a liquidity shape and deposit into it.
-- Place a DLMM Pro limit order at a price the pool has already crossed, filling against the pool first.
-- Claim, withdraw, or otherwise receive tokens, then convert a selected percentage through a supported Zap Out route.
+Zap does not choose the pool, the route, the quote, the position range or the slippage settings. Your app prepares them. Zap also does not promise the best route or an exact output: swaps still depend on pool liquidity, price movement, route accounts and token behavior.
 
-For unsupported AMMs, unsupported Jupiter instructions, custom token behavior, or complex conditional execution, use the underlying program or route directly.
-
-## Read Next
-
-<CardGroup cols={2}>
-  <Card title="Zap Compatibilities" href="/helper-products/zap/compatibilities" icon="plug" iconType="solid">
-    Review supported instructions, routes, accounts, access controls, and not-fit cases.
-  </Card>
-  <Card title="Zap Formulas and Limits" href="/helper-products/zap/formula-and-limits" icon="calculator" iconType="solid">
-    See the percentage, slippage, price, and DLMM strategy math used by the program.
-  </Card>
-</CardGroup>
+| What | Limit |
+| --- | --- |
+| Zap out share | 1% to 100% of the tokens that arrived, with a cap you set |
+| DAMM v2 position | Must already exist |
+| DLMM position | New or existing. A new one covers up to 70 bins |
+| DLMM Pro position | New only, up to 45 ranges |
+| Zap out routes | Only the [listed swap instructions](/helper-products/zap/compatibilities#whitelisted-zap-out-routes) |
 
 <Warning>
-  Zap simplifies supported workflows, but users still take AMM, route, price movement, and token behavior risk.
+  Zap removes manual steps, not market risk. You still take the price movement, the AMM and the token behavior risk.
 </Warning>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Check Compatibility" icon="plug" iconType="solid" href="/helper-products/zap/compatibilities">
+    See whether your pool, token and route fit.
+  </Card>
+  <Card title="Build With the SDK" icon="code" iconType="solid" href="/developer-guides/zap">
+    Add zap in and zap out to your app.
+  </Card>
+  <Card title="Formulas and Limits" icon="calculator" iconType="solid" href="/helper-products/zap/formula-and-limits">
+    The math behind the swap size, the slippage checks and the DLMM shapes.
+  </Card>
+</CardGroup>
