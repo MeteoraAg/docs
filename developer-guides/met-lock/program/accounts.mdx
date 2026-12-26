@@ -1,0 +1,127 @@
+---
+title: "Met Lock Program Accounts"
+sidebarTitle: "Accounts"
+description: "Derive lock addresses, read every field and filter locks by recipient, creator or token."
+llmsDescription: "Account reference for the Met Lock locker program (release 0.5.0): address map and PDA seeds with SDK helpers, the 296 byte zero-copy VestingEscrow account with every field and offset, the VestingEscrowMetadata account, the 280 byte RootEscrow account for batch locks, memcmp offsets for getProgramAccounts filters, permission mode values, account discriminators, lifecycle of each account and supported mints."
+---
+
+The program has three account types. `VestingEscrow` is a lock, `VestingEscrowMetadata` is its optional label and `RootEscrow` is the source of a batch.
+
+## Addresses
+
+| Address | Seeds or source | SDK helper |
+| --- | --- | --- |
+| Vesting escrow | `["escrow", base]` | `deriveEscrow(base)` |
+| Escrow token account | Associated token account of the vesting escrow | `getAssociatedTokenAddressSync(mint, escrow, true, tokenProgram)` |
+| Escrow metadata | `["escrow_metadata", escrow]` | `deriveEscrowMetadata(escrow)` |
+| Root escrow | `["root_escrow", base, token_mint, version]`, with `version` as `u64` little-endian | `deriveRootEscrow(base, mint, version)` |
+| Root escrow token account | Associated token account of the root escrow | `getAssociatedTokenAddressSync(mint, rootEscrow, true, tokenProgram)` |
+| Base of a batch lock | `["base", root_escrow, recipient]` | `deriveBase(rootEscrow, recipient)` |
+| Event authority | `["__event_authority"]`, always `AqUDk3wybxjZujrNbKmjr2YTUZ8RA1a1nyGgs1zSmvTG` | Filled in by Anchor clients |
+
+A single lock uses a new keypair as `base`. A batch lock uses the PDA above, so its address is known from the root escrow and the recipient.
+
+## VestingEscrow
+
+A zero-copy account of 296 bytes: the 8-byte Anchor discriminator `f477b704497487c3` and 288 bytes of data.
+
+| Field | Type | Offset | Meaning |
+| --- | --- | --- | --- |
+| `recipient` | `Pubkey` | 8 | Who can claim. |
+| `token_mint` | `Pubkey` | 40 | The locked token. |
+| `creator` | `Pubkey` | 72 | Who funded a single lock, or the creator of the root escrow for a batch lock. |
+| `base` | `Pubkey` | 104 | Seed of the lock's address. |
+| `escrow_bump` | `u8` | 136 | PDA bump. |
+| `update_recipient_mode` | `u8` | 137 | Who can change the recipient. See [Permission Modes](#permission-modes). |
+| `cancel_mode` | `u8` | 138 | Who can cancel. |
+| `token_program_flag` | `u8` | 139 | 0 is SPL Token, 1 is Token 2022. |
+| `padding_0` | `[u8; 4]` | 140 | Padding. |
+| `cliff_time` | `u64` | 144 | Unix seconds of the first unlock. |
+| `frequency` | `u64` | 152 | Seconds between unlocks after the cliff. |
+| `cliff_unlock_amount` | `u64` | 160 | Base units that unlock at the cliff. |
+| `amount_per_period` | `u64` | 168 | Base units that unlock each period. |
+| `number_of_period` | `u64` | 176 | Number of periods after the cliff. |
+| `total_claimed_amount` | `u64` | 184 | Base units claimed so far, before any transfer fee. |
+| `vesting_start_time` | `u64` | 192 | Start date for display. |
+| `cancelled_at` | `u64` | 200 | Unix seconds of the cancellation. 0 when the lock was not cancelled. |
+| `padding_1` | `u64` | 208 | Padding. |
+| `buffer` | `[u128; 5]` | 216 | Reserved. |
+
+The unlocked amount is not stored. Calculate it with the [formulas](/helper-products/met-lock/formulas#unlocked-amount) or the [SDK example](/developer-guides/met-lock/typescript-sdk/examples#check-what-can-be-claimed).
+
+### Permission Modes
+
+`update_recipient_mode` and `cancel_mode` use the same values.
+
+| Value | Who can act |
+| --- | --- |
+| `0` | Nobody |
+| `1` | The creator |
+| `2` | The recipient |
+| `3` | The creator or the recipient |
+
+### Filter Locks
+
+For `getProgramAccounts`, filter on the data size of 296 and one `memcmp` offset:
+
+| To find | Offset |
+| --- | --- |
+| Locks a wallet can claim from | 8 |
+| Locks of a token | 40 |
+| Locks a wallet created | 72 |
+
+See [Find Locks](/developer-guides/met-lock/typescript-sdk/examples#find-locks) for the code. To count only what is still locked, skip accounts with `cancelled_at` above 0.
+
+## VestingEscrowMetadata
+
+A Borsh account with a variable size, discriminator `18cca668579e4c0d`. All of it is public.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `escrow` | `Pubkey` | The lock it describes. |
+| `name` | `String` | Name of the lock. |
+| `description` | `String` | Description of the lock. |
+| `creator_email` | `String` | Contact of the creator. Can be empty. |
+| `recipient_email` | `String` | Contact of the recipient. Can be empty. |
+
+The program does not limit the text length. Longer texts cost more rent, and the transaction size sets the practical limit.
+
+## RootEscrow
+
+A zero-copy account of 280 bytes with the discriminator `fdd1dc6bcebf479e`.
+
+| Field | Type | Offset | Meaning |
+| --- | --- | --- | --- |
+| `token_mint` | `Pubkey` | 8 | The token of every lock in the batch. |
+| `creator` | `Pubkey` | 40 | Creator of every lock in the batch. |
+| `base` | `Pubkey` | 72 | Seed of the address. |
+| `root` | `[u8; 32]` | 104 | Merkle root of the planned locks. |
+| `bump` | `u8` | 136 | PDA bump. |
+| `token_program_flag` | `u8` | 137 | 0 is SPL Token, 1 is Token 2022. |
+| `padding_0` | `[u8; 6]` | 138 | Padding. |
+| `max_claim_amount` | `u64` | 144 | The most the root escrow accepts in funding. |
+| `max_escrow` | `u64` | 152 | Planned number of locks. Not enforced. |
+| `total_funded_amount` | `u64` | 160 | Base units funded so far. |
+| `total_escrow_created` | `u64` | 168 | Locks opened so far. |
+| `total_distribute_amount` | `u64` | 176 | Base units moved into locks so far. |
+| `version` | `u64` | 184 | Version used in the address. |
+| `padding` | `u64` | 192 | Padding. |
+| `buffer` | `[u128; 5]` | 200 | Reserved. |
+
+## Account Lifecycle
+
+| Account | Created by | Closed by |
+| --- | --- | --- |
+| Vesting escrow | `create_vesting_escrow`, `create_vesting_escrow_v2`, `create_vesting_escrow_from_root` | `close_vesting_escrow` |
+| Escrow token account | The client before a single lock, the program for a batch lock | `cancel_vesting_escrow`, or `close_vesting_escrow` for a claimed lock |
+| Escrow metadata | `create_vesting_escrow_metadata` | `close_vesting_escrow` |
+| Root escrow | `create_root_escrow` | None |
+| Base of a batch lock | `create_vesting_escrow_from_root`, 8 bytes | None. It stays after the lock is closed. |
+
+## Supported Mints
+
+| Mint | Single lock | Batch lock |
+| --- | --- | --- |
+| SPL Token | Yes | Yes |
+| Token 2022 with [supported extensions](/helper-products/met-lock/token-2022-support#supported-extensions) | Yes | Yes, except `TransferFeeConfig` and `ConfidentialTransferFeeConfig` |
+| Token 2022 with any other extension | No, `UnsupportedMint` | No, `UnsupportedMint` |

@@ -1,0 +1,151 @@
+---
+title: "Met Lock Program Events"
+sidebarTitle: "Events"
+description: "Index locks, claims, cancellations and batches from the seven events the program emits."
+llmsDescription: "Event reference for the Met Lock locker program (release 0.5.0): EventCreateVestingEscrow, EventClaim, EventCancelVestingEscrow, EventCloseVestingEscrow, EventUpdateVestingEscrowRecipient, EventCreateRootEscrow and EventFundRootEscrow with their discriminators, emitters and every field, delivery by Anchor event CPI in inner instructions, a TypeScript example that decodes them from a transaction with @meteora-ag/met-lock-sdk, and indexing notes."
+---
+
+The program emits seven events. Use them to follow a lock from its creation to the last claim.
+
+| Event | Emitted by | Discriminator (hex) |
+| --- | --- | --- |
+| [`EventCreateVestingEscrow`](#eventcreatevestingescrow) | `create_vesting_escrow`, `create_vesting_escrow_v2`, `create_vesting_escrow_from_root` | `f8de593daad08375` |
+| [`EventClaim`](#eventclaim) | `claim`, `claim_v2` | `ab9001bd78c8260b` |
+| [`EventCancelVestingEscrow`](#eventcancelvestingescrow) | `cancel_vesting_escrow` | `710275adc327659b` |
+| [`EventCloseVestingEscrow`](#eventclosevestingescrow) | `close_vesting_escrow` | `2d8dfdd1c48515cc` |
+| [`EventUpdateVestingEscrowRecipient`](#eventupdatevestingescrowrecipient) | `update_vesting_escrow_recipient` | `ceda214185ed8339` |
+| [`EventCreateRootEscrow`](#eventcreaterootescrow) | `create_root_escrow` | `69d861b61be0c7e4` |
+| [`EventFundRootEscrow`](#eventfundrootescrow) | `fund_root_escrow` | `4a0844b5c6eb8a51` |
+
+The IDL also lists `EventClaimV3`, `EventCancelVestingEscrowV3` and `EventCloseClaimStatus`. Release 0.5.0 does not emit them.
+
+## Delivery
+
+All events use Anchor event CPI. The program calls itself with an inner instruction whose data is the 8-byte event tag `e445a52e51cb9a1d`, the 8-byte event discriminator and the Borsh-encoded fields. They are not written to the program logs, so Anchor's `EventParser` does not see them.
+
+## Reading Events
+
+This decodes every Met Lock event in one transaction. It also needs `@coral-xyz/anchor`.
+
+```typescript
+import { utils } from "@coral-xyz/anchor";
+import { Connection } from "@solana/web3.js";
+import { createLockProgram, LOCK_PROGRAM_ID } from "@meteora-ag/met-lock-sdk";
+
+const connection = new Connection("https://api.mainnet-beta.solana.com");
+const program = createLockProgram(connection);
+
+// First 8 bytes of every Anchor event CPI instruction
+const EVENT_IX_TAG = "e445a52e51cb9a1d";
+
+async function readEvents(signature: string) {
+  const tx = await connection.getTransaction(signature, {
+    commitment: "confirmed",
+    maxSupportedTransactionVersion: 0,
+  });
+  if (!tx?.meta) return [];
+
+  const keys = tx.transaction.message.getAccountKeys({
+    accountKeysFromLookups: tx.meta.loadedAddresses,
+  });
+
+  return (tx.meta.innerInstructions ?? [])
+    .flatMap((inner) => inner.instructions)
+    .filter((ix) => keys.get(ix.programIdIndex)?.equals(LOCK_PROGRAM_ID))
+    .map((ix) => utils.bytes.bs58.decode(ix.data))
+    .filter((data) => data.subarray(0, 8).toString("hex") === EVENT_IX_TAG)
+    .map((data) =>
+      program.coder.events.decode(utils.bytes.base64.encode(data.subarray(8))),
+    );
+}
+```
+
+The decoded names and fields are in camel case, such as `eventClaim` and `currentTs`.
+
+## EventCreateVestingEscrow
+
+A lock was created, on its own or from a batch.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `vesting_start_time` | `u64` | Start date for display. |
+| `cliff_time` | `u64` | Unix seconds of the first unlock. |
+| `frequency` | `u64` | Seconds between unlocks after the cliff. |
+| `cliff_unlock_amount` | `u64` | Base units that unlock at the cliff. |
+| `amount_per_period` | `u64` | Base units that unlock each period. |
+| `number_of_period` | `u64` | Number of periods. |
+| `update_recipient_mode` | `u8` | Who can change the recipient. |
+| `cancel_mode` | `u8` | Who can cancel. |
+| `recipient` | `Pubkey` | Who can claim. |
+| `escrow` | `Pubkey` | The new lock. |
+
+The mint and the creator are not in the event. Read them from the lock.
+
+## EventClaim
+
+The recipient claimed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `amount` | `u64` | Base units that left the lock, before any transfer fee. Can be 0. |
+| `current_ts` | `u64` | Unix seconds of the claim. |
+| `escrow` | `Pubkey` | The lock. |
+
+## EventCancelVestingEscrow
+
+A lock was cancelled and both sides were paid.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `escrow` | `Pubkey` | The lock. |
+| `signer` | `Pubkey` | Who cancelled. |
+| `claimable_amount` | `u64` | Base units sent to the recipient, before any transfer fee. |
+| `remaining_amount` | `u64` | Base units returned to the creator, before any transfer fee. |
+| `cancelled_at` | `u64` | Unix seconds of the cancellation. |
+
+## EventCloseVestingEscrow
+
+A finished lock was closed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `escrow` | `Pubkey` | The lock. The account no longer exists. |
+
+## EventUpdateVestingEscrowRecipient
+
+A lock moved to another recipient.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `escrow` | `Pubkey` | The lock. |
+| `old_recipient` | `Pubkey` | The previous recipient. |
+| `new_recipient` | `Pubkey` | The new recipient. |
+| `signer` | `Pubkey` | Who made the change. |
+
+## EventCreateRootEscrow
+
+A batch was published.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `root_escrow` | `Pubkey` | The new root escrow. |
+| `max_claim_amount` | `u64` | The most it accepts in funding. |
+| `max_escrow` | `u64` | Planned number of locks. |
+| `version` | `u64` | Version in the address. |
+| `root` | `[u8; 32]` | Merkle root. |
+
+## EventFundRootEscrow
+
+Tokens were deposited into a batch.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `root_escrow` | `Pubkey` | The root escrow. |
+| `funded_amount` | `u64` | Base units deposited. |
+
+## Indexing Notes
+
+- Amounts are in base units. Apply the mint's decimals for display.
+- Unlocks are not events. They happen with time, so calculate them from the [schedule](/helper-products/met-lock/formulas#unlocked-amount).
+- To list a lock's history after it was closed, keep its creation event. The account is gone, and the close event only has its address.
+- Metadata creation emits no event. Read the [metadata account](/developer-guides/met-lock/program/accounts#vestingescrowmetadata) by its address.

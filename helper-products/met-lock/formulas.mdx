@@ -1,0 +1,140 @@
+---
+title: "Met Lock Formulas"
+sidebarTitle: "Formulas"
+description: "Work out what has unlocked, what can be claimed and what each side receives on a cancellation."
+llmsDescription: "Formulas of the Met Lock locker program: a worked 48,000,000 token schedule at 18 months, total deposit as cliff_unlock_amount plus amount_per_period times number_of_period, periods passed as a floored division capped at number_of_period, unlocked amount, claimable amount, claim payment limited by max_amount, the cancellation split between recipient and creator, transfer fee gross-up on deposits and net amount on claims, root escrow funding limit, and the Merkle leaf and node hashing with field order and prefixes."
+---
+
+The program computes everything from the schedule in the lock and Solana's clock. All amounts are whole base units, and all times are Unix seconds.
+
+## Worked Example
+
+A lock releases 12,000,000 tokens after 12 months and 1,000,000 each month for 36 months after that. A month is 2,629,800 seconds. The recipient has claimed 12,000,000 and claims again 18 months and 10 days after the start.
+
+| Step | Calculation | Result |
+| --- | --- | --- |
+| Time since the cliff | 6 months and 10 days | 16,642,800 seconds |
+| Periods passed | 16,642,800 / 2,629,800, rounded down | 6 |
+| Unlocked | 12,000,000 + 6 x 1,000,000 | 18,000,000 |
+| Claimable | 18,000,000 - 12,000,000 | 6,000,000 |
+
+The 10 extra days add nothing, because tokens unlock at the end of each period.
+
+## Total Deposit
+
+```math
+\text{Total Deposit} = \text{cliff\_unlock\_amount} + \text{amount\_per\_period} \times \text{number\_of\_period}
+```
+
+In the example, 12,000,000 + 1,000,000 x 36 = 48,000,000 tokens.
+
+## Unlocked Amount
+
+Before `cliff_time`, nothing is unlocked. From then on:
+
+```math
+\text{Periods} = \min\left( \left\lfloor \frac{\text{now} - \text{cliff\_time}}{\text{frequency}} \right\rfloor, \text{number\_of\_period} \right)
+```
+
+```math
+\text{Unlocked} = \text{cliff\_unlock\_amount} + \text{Periods} \times \text{amount\_per\_period}
+```
+
+`vesting_start_time` is not part of the calculation.
+
+## Claimable Amount
+
+```math
+\text{Claimable} = \text{Unlocked} - \text{total\_claimed\_amount}
+```
+
+A claim has a limit, `max_amount`, and pays the smaller of the two:
+
+```math
+\text{Paid} = \min(\text{max\_amount}, \text{Claimable})
+```
+
+`total_claimed_amount` then rises by the amount paid. If nothing is claimable, the claim succeeds and pays 0.
+
+## Cancellation
+
+```math
+\text{To Recipient} = \text{Claimable}
+```
+
+```math
+\text{To Creator} = \text{Escrow Balance} - \text{Claimable}
+```
+
+If the creator cancels at 18 months in the example, before the second claim, the lock holds 36,000,000 tokens. The recipient gets 6,000,000 and the creator gets 30,000,000. Tokens that someone sent straight to the lock's token account are part of the balance, so they go to the creator.
+
+## Transfer Fees
+
+For a Token 2022 mint with a transfer fee, the creator sends enough for the lock to receive the full deposit:
+
+```math
+\text{Creator Sends} = \text{Total Deposit} + \text{Fee on That Transfer}
+```
+
+```math
+\text{Recipient Receives} = \text{Paid} - \text{Transfer Fee}
+```
+
+With a 1% fee, a deposit of 99 tokens costs the creator 100. A claim of 99 pays out 98.01. The fee is the mint's fee in the current epoch, and its maximum fee applies.
+
+## Root Escrow Funding
+
+Each deposit into a [batch](/helper-products/met-lock/batch-locks) stops at the maximum:
+
+```math
+\text{Funded} = \min(\text{max\_amount}, \text{max\_claim\_amount} - \text{total\_funded\_amount})
+```
+
+When the root escrow is full, the result is 0 and the instruction fails with `AmountIsZero`.
+
+## Merkle Leaf
+
+Each planned lock is one leaf. The program hashes its settings with SHA-256, then hashes the result again with the byte `0x00` in front.
+
+```math
+\text{Inner} = \text{SHA256}(\text{settings})
+```
+
+```math
+\text{Leaf} = \text{SHA256}(\texttt{0x00} \mathbin\Vert \text{Inner})
+```
+
+The settings are joined in this order, with no separators:
+
+| Order | Field | Encoding |
+| --- | --- | --- |
+| 1 | `recipient` | 32 bytes |
+| 2 | `vesting_start_time` | `u64`, little-endian |
+| 3 | `cliff_time` | `u64`, little-endian |
+| 4 | `frequency` | `u64`, little-endian |
+| 5 | `cliff_unlock_amount` | `u64`, little-endian |
+| 6 | `amount_per_period` | `u64`, little-endian |
+| 7 | `number_of_period` | `u64`, little-endian |
+| 8 | `update_recipient_mode` | 1 byte |
+| 9 | `cancel_mode` | 1 byte |
+
+### Merkle Nodes
+
+A parent hashes its two children in sorted order, with the byte `0x01` in front:
+
+```math
+\text{Parent} = \text{SHA256}(\texttt{0x01} \mathbin\Vert \min(a, b) \mathbin\Vert \max(a, b))
+```
+
+Sorting means a proof is only a list of hashes, with no left or right flags. A node without a sibling moves up unchanged. A tree of n leaves has proofs of at most ⌈log₂ n⌉ hashes, so 4,020 entries need up to 12.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Design Guide" href="/helper-products/met-lock/design-guide" icon="sliders" iconType="solid">
+    Try a schedule on a chart.
+  </Card>
+  <Card title="Claimable Amounts in the SDK" href="/developer-guides/met-lock/typescript-sdk/examples#check-what-can-be-claimed" icon="code" iconType="solid">
+    The same math in TypeScript.
+  </Card>
+</CardGroup>
