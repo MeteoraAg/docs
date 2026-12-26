@@ -56,7 +56,7 @@ for (const { dir, url, title, names = {} } of APIS) {
   try {
     const response = await fetch(`${url}/api-docs/openapi.json`, { signal: AbortSignal.timeout(20_000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    spec = await response.json();
+    spec = JSON.parse((await response.text()).replaceAll("[value1|value2|...]", "[value1,value2,...]")); // the APIs split on commas
     if (!Object.keys(spec.paths ?? {}).length) throw new Error("the spec has no paths");
   } catch (error) {
     failures.push(`${title}: ${error.message}`);
