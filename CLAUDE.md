@@ -163,7 +163,7 @@ For build guides (`/developer-guides/build`): one complete program. Name the fil
 
 ### House style
 
-`.vale.ini` and `styles/Meteora` hold the punctuation, terms and filler rules. Run `vale --glob='*.mdx' .` before you open a pull request.
+`.vale.ini` and `styles/Meteora` hold the punctuation, terms and filler rules. Run `vale --glob='*.{md,mdx}' .` before you open a pull request.
 
 ### Code documentation
 

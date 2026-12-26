@@ -22,7 +22,7 @@ node .github/scripts/check-redirects.mjs origin/main HEAD
 
 The last command compares commits, so commit first.
 
-The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https://vale.sh) and run `vale --glob='*.mdx' .` to check your wording.
+The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https://vale.sh) and run `vale --glob='*.{md,mdx}' .` to check your wording.
 
 ## What Lives Where
 
