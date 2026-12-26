@@ -72,6 +72,12 @@ npm ci
 npm run build
 ```
 
+MDX only finds a component that is declared above the code that uses it, and Mintlify can change that order. `npm run check` reports a replica that would not show:
+
+- `ui.jsx`, `chart.jsx` and `dlmm.jsx` call their parts as functions, as in `Icon({ n: "gear" })`.
+- Every file declares a component before it uses it.
+- A page imports one name from each file.
+
 When the app changes, update the replica and compare it with the live page at desktop and phone width.
 
 ## Mintlify Automations

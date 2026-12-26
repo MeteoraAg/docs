@@ -324,6 +324,7 @@ export const settingsScene = {
     <PoolPage
       tab="Create Position"
       form={<PositionForm s={{ sol: "", focus: "", shape: "Spot", from: -34, to: 34 }} />}
+      ape={s.tab ? "0.1" : s.amount}
       bottom={<NoPositions />}
       dialog={s.tab && <SettingsDialog s={s} />}
     />

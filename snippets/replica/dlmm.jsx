@@ -81,14 +81,14 @@ export const PoolDetails = () => (
 
 // The page around the form on the right and the table at the bottom. The form is taller than the screen, so "scroll" moves it up.
 export const PoolPage = ({
-  toast, balance, dialog, details = PoolDetails(), overlay,
+  toast, balance, dialog, details = PoolDetails(), overlay, ape,
   tabs = ["Create Position", "Limit Order", "Swap"], tab, form, scroll = 0, panel,
   bottomTabs = ["Positions", "Limit Orders", "History"], bottomTab = "Positions", action = "Create Position", bottom,
 }) => (
   App({ toast, balance, dialog, children: <div className={tw("flex h-full pl-[6px]")}>
       {details}
       <div className={tw("flex h-full w-[733px] ml-[6px] shrink-0 flex-col")}>
-        {ChartSection({ children: overlay })}
+        {ChartSection({ ape, children: overlay })}
         <div data-r="bottom" className={tw("mb-[6px] mt-[6px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-v2-base--1")}>
           <div className={tw("flex h-[41px] shrink-0 items-center justify-between border-b border-v2-border-tertiary bg-v2-base-0 pl-4 pr-3")}>
             {Tabs({ id: "bottom-tab", tabs: bottomTabs, value: bottomTab, className: "gap-7", tab: "py-2.5" })}

@@ -256,6 +256,38 @@ const RebalanceTab = ({ s, p }) => (
 
 const SIDES = { quote: { window: [-20, -1], at: [0, 0.475], range: [-20, -1] }, base: { window: [1, 20], at: [0.525, 1], range: [1, 20] } };
 
+const ZapOut = ({ s }) => (
+  <div data-r="zap" className={`${tw("flex flex-col gap-1.5 pt-3")} replica-in`}>
+    <div className={tw("flex items-center justify-between gap-3")}>
+      <span className={tw("ml-0.5 text-xs font-medium text-v2-text-secondary")}>You Receive</span>
+      <div className={tw("flex items-center gap-1 rounded-full bg-v2-base--1 px-1.5 py-0.5")}>
+        <img src="/assets/replica/jupiter.svg" alt="" style={{ width: 10, height: 10 }} />
+        <span className={tw("text-xxs font-semibold text-v2-text-secondary")}>Swap via Jupiter</span>
+      </div>
+    </div>
+    <div className={tw("flex items-center justify-between gap-2 rounded-md border border-v2-border-secondary bg-v2-base-1 px-3 py-2")}>
+      <div className={tw("grid w-max shrink-0 grid-cols-2 gap-1")}>
+        {["USDC", "SOL"].map((t) => (
+          <span key={t} className={tw(`inline-flex h-7 items-center justify-center gap-1 rounded-lg border px-2 text-xxs font-semibold ${t === "USDC" ? "border-v2-accent-500 bg-v2-accent-500/10 text-v2-text-primary" : "border-v2-border-secondary text-v2-text-secondary"}`)}><Token t={t} size={14} />{t}</span>
+        ))}
+      </div>
+      <div className={tw("flex shrink-0 items-center gap-1")}>
+        <span className={tw("whitespace-nowrap text-sm font-semibold text-v2-text-primary")}>119.8</span>
+        <span className={tw("whitespace-nowrap text-xs text-v2-text-tertiary")}>(~$119.80)</span>
+      </div>
+    </div>
+    <div className={tw("mt-0.5 flex flex-col gap-2")}>
+      <p className={tw("m-0 text-xs leading-5 text-v2-text-secondary")}><span className={tw("font-medium text-v2-text-primary")}>0.998 SOL</span> will be swapped into <span className={tw("font-medium text-v2-text-primary")}>59.81 USDC</span>.</p>
+      <div className={tw("flex w-full items-center gap-3 text-v2-text-secondary")}>
+        <span className={tw("h-px flex-1 bg-v2-border-secondary")} />
+        <span className={tw("flex items-center gap-1 text-xs font-medium")}>View more<Glyph n="down" w={14} /></span>
+        <span className={tw("h-px flex-1 bg-v2-border-secondary")} />
+      </div>
+    </div>
+    <Button id="zap-close" className="mt-1.5 w-full">{s.busy ? <><Spin />{s.busy}</> : "Zap Out & Close Position"}</Button>
+  </div>
+);
+
 const WithdrawTab = ({ s, p }) => {
   const side = SIDES[s.side];
   const share = s.pct / 100;
@@ -321,38 +353,6 @@ const WithdrawTab = ({ s, p }) => {
     </div>
   );
 };
-
-const ZapOut = ({ s }) => (
-  <div data-r="zap" className={`${tw("flex flex-col gap-1.5 pt-3")} replica-in`}>
-    <div className={tw("flex items-center justify-between gap-3")}>
-      <span className={tw("ml-0.5 text-xs font-medium text-v2-text-secondary")}>You Receive</span>
-      <div className={tw("flex items-center gap-1 rounded-full bg-v2-base--1 px-1.5 py-0.5")}>
-        <img src="/assets/replica/jupiter.svg" alt="" style={{ width: 10, height: 10 }} />
-        <span className={tw("text-xxs font-semibold text-v2-text-secondary")}>Swap via Jupiter</span>
-      </div>
-    </div>
-    <div className={tw("flex items-center justify-between gap-2 rounded-md border border-v2-border-secondary bg-v2-base-1 px-3 py-2")}>
-      <div className={tw("grid w-max shrink-0 grid-cols-2 gap-1")}>
-        {["USDC", "SOL"].map((t) => (
-          <span key={t} className={tw(`inline-flex h-7 items-center justify-center gap-1 rounded-lg border px-2 text-xxs font-semibold ${t === "USDC" ? "border-v2-accent-500 bg-v2-accent-500/10 text-v2-text-primary" : "border-v2-border-secondary text-v2-text-secondary"}`)}><Token t={t} size={14} />{t}</span>
-        ))}
-      </div>
-      <div className={tw("flex shrink-0 items-center gap-1")}>
-        <span className={tw("whitespace-nowrap text-sm font-semibold text-v2-text-primary")}>119.8</span>
-        <span className={tw("whitespace-nowrap text-xs text-v2-text-tertiary")}>(~$119.80)</span>
-      </div>
-    </div>
-    <div className={tw("mt-0.5 flex flex-col gap-2")}>
-      <p className={tw("m-0 text-xs leading-5 text-v2-text-secondary")}><span className={tw("font-medium text-v2-text-primary")}>0.998 SOL</span> will be swapped into <span className={tw("font-medium text-v2-text-primary")}>59.81 USDC</span>.</p>
-      <div className={tw("flex w-full items-center gap-3 text-v2-text-secondary")}>
-        <span className={tw("h-px flex-1 bg-v2-border-secondary")} />
-        <span className={tw("flex items-center gap-1 text-xs font-medium")}>View more<Glyph n="down" w={14} /></span>
-        <span className={tw("h-px flex-1 bg-v2-border-secondary")} />
-      </div>
-    </div>
-    <Button id="zap-close" className="mt-1.5 w-full">{s.busy ? <><Spin />{s.busy}</> : "Zap Out & Close Position"}</Button>
-  </div>
-);
 
 // Height of the summary, after which the tab bar sticks to the top of the panel.
 const SUMMARY = 196;
