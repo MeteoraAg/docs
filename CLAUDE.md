@@ -29,6 +29,7 @@ Core products documented:
 - **DBC (Dynamic Bonding Curve)**: Customizable virtual curves for token launches
 - **Alpha Vault**: Anti-sniper mechanism for token launches
 - **Presale Vault**: Fixed Price, FCFS and Pro Rata token sales
+- **Met Lock**: Token vesting locks, one by one or in batches from a Merkle root
 - **Dynamic Fee Sharing**: Splits claimed fees between wallets
 - **Zap**: Deposits and withdrawals with any token
 - **Anti-Sniper Suite (A.S.S.)**: Fee scheduler and other anti-bot tools
@@ -44,7 +45,7 @@ DAMM v1, Dynamic Vault and Stake2Earn are no longer documented. Do not add pages
   - `/get-started` - Introduction and how to choose a product
   - `/user-guides` - Guides to the Meteora app
   - `/core-products` - DLMM, DLMM Pro, DAMM v2 and DBC
-  - `/helper-products` - Alpha Vault, Dynamic Fee Sharing, Presale Vault and Zap
+  - `/helper-products` - Alpha Vault, Dynamic Fee Sharing, Met Lock, Presale Vault and Zap
   - `/developer-guides` - Build guides, programs, SDKs and changelogs
   - `/api-reference` - REST APIs
   - `/invent` - Meteora Invent
@@ -79,7 +80,7 @@ Use these terms consistently:
 
 ### Code patterns
 
-The DLMM, DLMM Pro, DAMM v2 and DBC SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
+The DLMM, DLMM Pro, DAMM v2 and DBC SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Met Lock, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
 
 ```typescript
 import { createSolanaRpc } from "@solana/kit";
@@ -99,6 +100,7 @@ Always use mainnet program IDs in examples unless specifically for devnet:
 - DAMM v2: `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`
 - DBC: `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`
 - Alpha Vault: `vaU6kP7iNEGkbmPkLmZfGwiGxd4Mob24QQCie5R9kd2`
+- Met Lock: `LocpQgucEQHbqNABEYvBvwoxCPsSbG91A1QaQhQQqjn`
 
 ### API endpoints
 

@@ -22,6 +22,7 @@ Meteora runs liquidity pools and launch tools on Solana. This skill tells you wh
 | Use price ticks, or put several ranges in one position (beta) | DLMM Pro | https://docs.meteora.ag/core-products/dlmm-pro/what-is-dlmm-pro |
 | Sell tokens before a pool exists | Presale Vault | https://docs.meteora.ag/helper-products/presale-vault/what-is-presale-vault |
 | Let supporters buy before public trading opens | Alpha Vault | https://docs.meteora.ag/helper-products/alpha-vault/what-is-alpha-vault |
+| Lock team, investor or airdrop tokens with vesting | Met Lock | https://docs.meteora.ag/helper-products/met-lock/what-is-met-lock |
 | Split fees between wallets | Dynamic Fee Sharing | https://docs.meteora.ag/helper-products/dynamic-fee-sharing/what-is-dynamic-fee-sharing |
 | Enter or leave a position with one token | Zap | https://docs.meteora.ag/helper-products/zap/what-is-zap |
 
@@ -44,6 +45,7 @@ If the user is unsure, compare the pools at https://docs.meteora.ag/get-started/
 | DBC | `@meteora-ag/dynamic-bonding-curve-sdk` | `@solana/kit` |
 | Presale Vault | `@meteora-ag/presale` | `@solana/web3.js` |
 | Alpha Vault | `@meteora-ag/alpha-vault` | `@solana/web3.js` |
+| Met Lock | `@meteora-ag/met-lock-sdk` | `@solana/web3.js` |
 | Dynamic Fee Sharing | `@meteora-ag/dynamic-fee-sharing-sdk` | `@solana/web3.js` |
 | Zap | `@meteora-ag/zap-sdk` | `@solana/web3.js` |
 

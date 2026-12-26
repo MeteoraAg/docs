@@ -112,7 +112,7 @@ Then open each automation in the Mintlify dashboard. For each repository, expand
 | Repository | Paths |
 | --- | --- |
 | `alpha-vault-sdk`, `dlmm-sdk` | `idls` |
-| `damm-v2-sdk`, `dlmm-pro-sdk`, `dynamic-fee-sharing-sdk`, `presale-sdk`, `zap-sdk` | `src/idl` |
+| `damm-v2-sdk`, `dlmm-pro-sdk`, `dynamic-fee-sharing-sdk`, `met-lock-sdk`, `presale-sdk`, `zap-sdk` | `src/idl` |
 | `dynamic-bonding-curve-sdk` | `packages/dynamic-bonding-curve/src/idl` |
 | `meteora-invent` | `studio/config`, `studio/package.json`, `skills/meteora` |
 | `audits` | `**/*.pdf` |

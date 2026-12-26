@@ -34,6 +34,7 @@ Act on a merged pull request only when it is in this table. Ignore every other o
 | Dynamic Bonding Curve (DBC) | Customizable virtual curves for token launches | `@solana/kit` |
 | Alpha Vault | Anti-sniper mechanism for token launches | `@solana/web3.js` |
 | Presale Vault | Fixed Price, FCFS and Pro Rata token sales | `@solana/web3.js` |
+| Met Lock | Token vesting locks, one by one or in batches from a Merkle root | `@solana/web3.js` |
 | Dynamic Fee Sharing | Splits claimed fees between wallets | `@solana/web3.js` |
 | Zap | Deposits and withdrawals with any token | `@solana/web3.js` |
 
@@ -46,7 +47,7 @@ Kit builders return `{ instructions }`. The caller builds, signs and sends the t
 - `get-started`: introduction and how to choose a product
 - `user-guides`: guides to the Meteora app
 - `core-products`: DLMM, DLMM Pro, DAMM v2 and DBC
-- `helper-products`: Alpha Vault, Dynamic Fee Sharing, Presale Vault and Zap
+- `helper-products`: Alpha Vault, Dynamic Fee Sharing, Met Lock, Presale Vault and Zap
 - `developer-guides`: build guides, programs, SDKs and changelogs
 - `api-reference`: REST APIs
 - `invent`, `agents`, `protocol`, `resources`: Meteora Invent, docs for AI agents, the MET token, audits and legal
