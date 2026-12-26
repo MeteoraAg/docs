@@ -1,26 +1,13 @@
 ---
 title: "Presale Vault TS SDK Getting Started"
 sidebarTitle: "Getting Started"
-description: "Learn how to install @meteora-ag/presale, create a client, derive Presale Vault PDAs, and build your first transactions."
-llmsDescription: "Explains how to start building with the Presale Vault TypeScript SDK. Covers package installation, dependencies, program ID, client creation, PDA derivation, transaction-building behavior, compute-unit optimization, state fetching, local examples, and contributor test commands."
+description: "Install @meteora-ag/presale, read a sale and send your first deposit."
+llmsDescription: "Getting started with the Presale Vault TypeScript SDK @meteora-ag/presale 0.1.1. Covers installation and dependencies on @solana/web3.js 1.x, creating a client from a presale address or from the base mint, quote mint and base key, reading sale state and a buyer's escrows, building, signing and sending a deposit, wrapped SOL handling, compute unit optimization, refetching cached state, program IDs and where to go next."
 ---
 
-This guide shows how to install and initialize the official Presale Vault TypeScript SDK, `@meteora-ag/presale`.
-
-Before you begin, here are the main resources:
-
-<CardGroup cols={2}>
-  <Card title="TypeScript SDK" icon="node-js" iconType="solid" href="https://github.com/MeteoraAg/presale-sdk">
-    Presale Vault TypeScript SDK Repository
-  </Card>
-  <Card title="Presale Vault NPM Package" icon="npm" iconType="solid" href="https://www.npmjs.com/package/@meteora-ag/presale">
-    Published package for transaction builders, PDAs, wrappers, and helpers.
-  </Card>
-</CardGroup>
+In a few minutes you will read a live sale and deposit into it. You need Node.js, an RPC endpoint and, for the deposit, a funded keypair.
 
 ## Install
-
-To use the SDK in your project, install it using your preferred package manager:
 
 <Tabs>
   <Tab title="npm">
@@ -30,7 +17,7 @@ To use the SDK in your project, install it using your preferred package manager:
   </Tab>
   <Tab title="pnpm">
     ```bash
-    pnpm install @meteora-ag/presale @solana/web3.js@1 bn.js
+    pnpm add @meteora-ag/presale @solana/web3.js@1 bn.js
     ```
   </Tab>
   <Tab title="yarn">
@@ -40,9 +27,7 @@ To use the SDK in your project, install it using your preferred package manager:
   </Tab>
 </Tabs>
 
-## Dependencies
-
-| Package | Version |
+| Dependency of SDK `0.1.1` | Version |
 | --- | --- |
 | `@coral-xyz/anchor` | `^0.31.1` |
 | `@solana/web3.js` | `^1.98.2` |
@@ -50,46 +35,83 @@ To use the SDK in your project, install it using your preferred package manager:
 | `bn.js` | `^5.2.2` |
 | `decimal.js` | `^10.6.0` |
 
-These are the dependencies of SDK `0.1.1`. The SDK uses `@solana/web3.js` 1.x types, so keep your project on `@solana/web3.js@1`.
+The SDK uses `@solana/web3.js` 1.x types, so keep your project on version 1. Add `decimal.js` when you create Fixed Price sales.
 
-## Create A Client
+## Create a Client
 
-Create a client from an existing presale address:
+A client is bound to one sale. Pass its address:
 
 ```typescript
 import { Connection, PublicKey } from "@solana/web3.js";
-import { Presale, PRESALE_PROGRAM_ID, derivePresale } from "@meteora-ag/presale";
+import { Presale } from "@meteora-ag/presale";
 
 const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const presaleAddress = new PublicKey(process.env.PRESALE_ADDRESS!);
 
-const baseMint = new PublicKey("BASE_MINT_ADDRESS");
-const quoteMint = new PublicKey("QUOTE_MINT_ADDRESS");
-const base = new PublicKey("BASE_KEY_ADDRESS");
-
-const presaleAddress = derivePresale(
-  baseMint,
-  quoteMint,
-  base,
-  PRESALE_PROGRAM_ID
-);
-
-const presale = await Presale.create(
-  connection,
-  presaleAddress,
-  PRESALE_PROGRAM_ID
-);
+const presale = await Presale.create(connection, presaleAddress);
 ```
 
-The client caches the presale account, mint accounts, and Token 2022 transfer-hook remaining-account metadata. Call `refetchState()` before building transactions when your UI may be using stale state.
+If you only know the base mint, the quote mint and the base key used to create the sale, derive the address with `derivePresale(baseMint, quoteMint, base, PRESALE_PROGRAM_ID)`.
 
-## First Read
+## Read the Sale
 
 ```typescript
-const parsed = presale.getParsedPresale();
+const sale = presale.getParsedPresale();
 
-console.log(parsed.getPresaleModeName());
-console.log(parsed.getPresaleProgressState());
-console.log(parsed.getRemainingDepositUiQuota());
+console.log(sale.getPresaleModeName()); // "FixedPrice", "Prorata" or "Fcfs"
+console.log(sale.getWhitelistModeName());
+console.log(sale.getPresaleProgressState()); // 0 not started, 1 ongoing, 2 completed, 3 failed
+console.log("Raised", sale.getTotalDepositUiAmount());
+console.log("Cap", sale.getPresaleMaximumUiCap());
+console.log("Ends", new Date(sale.getTimings().presaleEndTime * 1000));
+```
+
+The client caches the sale account. Call `refetchState()` before you read or build from a client that has been open for a while.
+
+## Deposit
+
+`deposit` returns an unsigned transaction. In a permissionless sale it also opens the buyer's escrow when there is none. For wrapped SOL it wraps and unwraps for you.
+
+```typescript
+import { readFileSync } from "node:fs";
+import { Keypair, sendAndConfirmTransaction } from "@solana/web3.js";
+import BN from "bn.js";
+
+const buyer = Keypair.fromSecretKey(
+  Uint8Array.from(JSON.parse(readFileSync(process.env.BUYER_KEYPAIR!, "utf8"))),
+);
+
+const tx = await presale.deposit({
+  owner: buyer.publicKey,
+  amount: new BN(10_000_000), // quote token, smallest unit: 10 USDC
+});
+
+const signature = await sendAndConfirmTransaction(connection, tx, [buyer]);
+console.log("Deposited:", signature);
+```
+
+`amount` is what counts toward the sale. The registry's deposit fee and any Token 2022 transfer fee are charged on top. The program takes less than `amount` when less fits under the caps.
+
+<Note>
+  The sale above is permissionless. For an allowlisted sale, see [Deposit With a Merkle Proof](/developer-guides/presale-vault/typescript-sdk/examples#deposit-with-a-merkle-proof) or [Approve Buyers With an Operator](/developer-guides/presale-vault/typescript-sdk/examples#approve-buyers-with-an-operator).
+</Note>
+
+## Check the Buyer's Position
+
+```typescript
+await presale.refetchState();
+const [escrow] = await presale.getPresaleEscrowByOwner(buyer.publicKey);
+
+console.log("Deposited", escrow.getDepositUiAmount());
+console.log("Fee paid", escrow.getDepositFeeUiAmount());
+```
+
+## Compute Units
+
+Most builders simulate the transaction and add a compute unit limit. Turn that off if you set compute budget instructions yourself:
+
+```typescript
+presale.setComputeUnitOptimization(false);
 ```
 
 ## Program IDs
@@ -100,42 +122,13 @@ console.log(parsed.getRemainingDepositUiQuota());
 | `MEMO_PROGRAM_ID` | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` |
 | `METAPLEX_PROGRAM_ID` | `metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s` |
 
-## Build A Transaction
-
-```typescript
-import BN from "bn.js";
-
-const tx = await presale.deposit({
-  owner: wallet.publicKey,
-  amount: new BN("500000000"),
-});
-
-// Sign, simulate, send, and confirm with your wallet or backend signer.
-```
-
-By default, the SDK estimates compute units and prepends a compute-budget instruction. Disable this behavior if your integration manages compute budget instructions itself:
-
-```typescript
-presale.setComputeUnitOptimization(false);
-```
-
-## SDK Examples
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="SDK Reference" icon="book-open" iconType="solid" href="/developer-guides/presale-vault/typescript-sdk/reference">
-    Methods, PDA helpers, math helpers and account wrappers.
+  <Card title="Examples" icon="code" iconType="solid" href="/developer-guides/presale-vault/typescript-sdk/examples">
+    Create a sale, run an allowlist, claim, refund and settle.
   </Card>
-  <Card title="Presale Vault Examples" icon="code" iconType="solid" href="https://github.com/MeteoraAg/presale-sdk/tree/main/examples">
-    Example scripts for initialization, deposits, claims, refunds, and creator actions.
+  <Card title="SDK Reference" icon="book-open" iconType="solid" href="/developer-guides/presale-vault/typescript-sdk/reference">
+    Every method, builder and helper.
   </Card>
 </CardGroup>
-
-## Testing The SDK
-
-If you have cloned the SDK repository, start with package-level checks and tests:
-
-```bash
-pnpm install
-pnpm run build
-pnpm test
-```

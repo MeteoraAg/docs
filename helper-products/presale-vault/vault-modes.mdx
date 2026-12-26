@@ -1,112 +1,133 @@
 ---
-title: Presale Vault Modes
-sidebarTitle: Vault Modes
-description: Compare the Fixed Price, FCFS, and Pro Rata modes supported by Presale Vault.
-llmsDescription: "Explains Presale Vault sale modes as implemented by the presale program. Covers Fixed Price mode with Q64.64 q_price, fixed-price extra params, configurable withdrawals, quote and base-unit rounding, registry supply caps, and early completion; FCFS mode with maximum-cap deposit limits, disabled withdrawals, full participating-registry supply distribution, and early completion; and Pro Rata mode with oversubscription, during-sale withdrawals, proportional allocation, overflow quote refunds, refundable overflow fees, and creator fee implications."
+title: "Presale Vault Modes"
+sidebarTitle: "Vault Modes"
+description: "The same three buyers in a Fixed Price, FCFS and Pro Rata sale: what each pays, receives and gets back."
+llmsDescription: "Explains the three Presale Vault sale modes, Fixed Price, FCFS and Pro Rata, with worked examples of one 800,000 token raise with three buyers: oversubscribed, partly filled and below the minimum cap. Covers deposit capacity, withdrawals during the sale, deposit fees kept on withdrawal, early completion, the Fixed Price q_price and disable_withdraw settings and rounding, registry supply split by deposit share, unsold tokens, Pro Rata overflow quote and fee refunds and how to choose a mode."
 ---
 
-Presale Vault supports three sale modes. The mode controls deposit capacity, withdrawal support, token-allocation math, and when the sale can end.
+The mode decides three things: whether buyers know the price in advance, what happens when demand passes your cap and whether buyers can pull out before the sale ends.
 
-## Comparison
+## Compare the Modes
 
-| Mode | Price behavior | Deposit capacity | During-sale withdrawal | Token allocation |
+| | Fixed Price | FCFS | Pro Rata |
+| --- | --- | --- | --- |
+| Price | Set by the creator | Raise divided by supply | Raise (up to the maximum cap) divided by supply |
+| Deposits past the maximum cap | Not accepted | Not accepted | Accepted, and the excess is refunded |
+| Withdraw during the sale | Yes, unless the creator turns it off | No | Yes |
+| Can end early at the maximum cap | Yes, unless turned off | Yes, unless turned off | No |
+| Unsold tokens in a completed sale | Whatever the deposits did not buy | Only the supply of registries with no deposits | Only the supply of registries with no deposits |
+| Best for | A known valuation | A scarce sale that closes fast | Fair access when demand is unknown |
+
+## The Same Sale in Each Mode
+
+The sale offers 800,000 tokens. The minimum cap is 30,000 USDC, the maximum cap is 100,000 USDC, the Fixed Price is 0.125 USDC and the deposit fee is 1%. Ana, Ben and Cleo deposit in that order, all in one registry.
+
+The fee is charged on top. A 10,000 USDC deposit costs 10,101.010102 USDC, and 10,000 counts toward the sale.
+
+### Demand Runs Over the Cap
+
+Ana wants to put in 20,000 USDC, Ben 60,000 and Cleo 80,000: 160,000 USDC against a 100,000 cap.
+
+In **Fixed Price** and **FCFS**, Cleo arrives last and only 20,000 USDC still fits. The sale fills and ends at once, unless early end is turned off.
+
+| Buyer | Pays, fee included | Receives | Gets back |
+| --- | --- | --- | --- |
+| Ana | 20,202.020203 USDC | 160,000 tokens | 0 |
+| Ben | 60,606.060607 USDC | 480,000 tokens | 0 |
+| Cleo | 20,202.020203 USDC | 160,000 tokens | 0 |
+
+In **Pro Rata**, all 160,000 USDC goes in. The sale keeps 100,000, so each buyer gets 37.5% of their deposit and fee back.
+
+| Buyer | Pays, fee included | Receives | Gets back | Net cost |
 | --- | --- | --- | --- | --- |
-| Fixed Price | Creator sets a Q64.64 quote-per-base price | Cannot exceed the global maximum cap or available registry supply | Configurable | Based on fixed price, then vested |
-| FCFS | Final implied price depends on deposits and supply | Cannot exceed the global maximum cap | Disabled | Registry supply is split by deposit share |
-| Pro Rata | Final implied price depends on deposits and supply | Can exceed the global maximum cap, subject to buyer caps | Enabled | Registry supply is split by deposit share; overflow quote is refundable |
+| Ana | 20,202.020203 USDC | 100,000 tokens | 7,575.757576 USDC | 12,626.262627 USDC |
+| Ben | 60,606.060607 USDC | 300,000 tokens | 22,727.272727 USDC | 37,878.787880 USDC |
+| Cleo | 80,808.080809 USDC | 400,000 tokens | 30,303.030303 USDC | 50,505.050506 USDC |
+
+The creator withdraws 100,000 USDC in every mode, plus about 1,010.10 USDC in fees.
+
+### Demand Lands Between the Caps
+
+Ana puts in 10,000 USDC, Ben 30,000 and Cleo 20,000. The sale raises 60,000 USDC, so it completes. Nobody gets quote token back.
+
+| Buyer | Pays, fee included | Receives in Fixed Price | Receives in FCFS or Pro Rata |
+| --- | --- | --- | --- |
+| Ana | 10,101.010102 USDC | 80,000 tokens | 133,333.333333 tokens |
+| Ben | 30,303.030304 USDC | 240,000 tokens | 400,000 tokens |
+| Cleo | 20,202.020203 USDC | 160,000 tokens | 266,666.666666 tokens |
+| Unsold | | 320,000 tokens | 0 |
+
+Fixed Price holds the price at 0.125 USDC and leaves 320,000 tokens unsold. FCFS and Pro Rata sell the whole supply, so the price works out to 0.075 USDC.
+
+### The Sale Misses Its Minimum
+
+Ana puts in 5,000 USDC, Ben 5,000 and Cleo 10,000. That is 20,000 USDC, below the 30,000 minimum, so the sale fails in every mode.
+
+| Buyer | Pays, fee included | Receives | Gets back |
+| --- | --- | --- | --- |
+| Ana | 5,050.505051 USDC | 0 | 5,050.505051 USDC |
+| Ben | 5,050.505051 USDC | 0 | 5,050.505051 USDC |
+| Cleo | 10,101.010102 USDC | 0 | 10,101.010102 USDC |
+
+The creator withdraws all 800,000 tokens.
+
+<Note>
+  These figures are for mints without a Token 2022 transfer fee. A transfer fee adds to what a buyer sends and takes from what they receive.
+</Note>
 
 ## Fixed Price
 
-Fixed Price mode is for sales where buyers should know the quote-per-base price before participating.
+The creator sets the price as `q_price`: quote token per base token, both in their smallest units, multiplied by `2^64`. The SDK converts a normal price for you. A second setting, `disable_withdraw`, stops buyers from pulling out during the sale.
 
-The creator creates a fixed-price extra-params account before initializing the vault. That account stores:
+A deposit is capped by the smallest of:
 
-- `q_price`, a Q64.64 price in quote-token smallest units per base-token smallest unit
-- `disable_withdraw`, which controls whether buyers can withdraw during the ongoing sale
+- The quote still needed to reach the maximum cap
+- The buyer's remaining personal and registry cap
+- The quote needed to buy what is left of the registry's token supply
 
-The program verifies that the configured price can buy at least one base-token unit for the relevant buyer caps, that the maximum cap can be fulfilled by the deposited base supply, and that the minimum and maximum caps buy different base-token amounts.
+The program takes only as much quote as buys a whole number of token base units. Token amounts round down and the quote needed for them rounds up, so a deposit can be a little smaller than the amount requested. A withdrawal rounds the same way, unless you withdraw your whole deposit.
 
-### Deposit Behavior
-
-Fixed Price deposits are capped by:
-
-- remaining global quote capacity
-- remaining personal and registry deposit capacity
-- remaining base-token supply in the buyer's registry
-
-The program may reduce a requested deposit to the largest amount that maps cleanly to purchasable base-token units. Fixed-price token amounts are rounded down in base-token units, and quote needed for those units is rounded up.
-
-### Claim Behavior
-
-The sold amount for a registry is:
-
-```math
-\min\left(\left\lfloor \frac{\text{registry\_total\_deposit} \times 2^{64}}{\text{q\_price}} \right\rfloor,\ \text{registry\_supply}\right)
-```
-
-Each buyer's claimable amount is their share of that sold amount, subject to the unlock schedule.
+At creation, the price has to fit the rest of the setup: each registry's minimum and maximum deposit must buy at least one base unit, the token supply must cover the maximum cap and the two caps must buy different amounts of tokens.
 
 ## FCFS
 
-FCFS mode is for capped sales where deposits should stop once the sale reaches the maximum cap.
+First come, first served. Deposits stop at the maximum cap, and a deposit stays in until the sale ends. When the cap fills, the sale ends at that moment and the unlock schedule starts from there, unless the creator turned early end off.
 
-Deposits are capped by:
-
-- remaining global quote capacity
-- remaining personal and registry deposit capacity
-
-FCFS does not support during-sale withdrawals. If early completion is not disabled, the program updates the presale end time to the current timestamp once total deposits reach the maximum cap.
-
-### Claim Behavior
-
-For each registry that received deposits, the full registry supply is sold and split by deposit share:
-
-```math
-\text{user\_allocation} =
-\left\lfloor
-\frac{\text{registry\_supply} \times \text{user\_deposit}}
-{\text{registry\_total\_deposit}}
-\right\rfloor
-```
-
-A registry with no deposits is not treated as sold, so its supply is unsold base token.
+Each registry with at least one deposit sells its whole supply, split by deposit share. With 800,000 tokens and 60,000 USDC raised, a 30,000 deposit owns half, or 400,000 tokens. The price is only final when the sale ends.
 
 ## Pro Rata
 
-Pro Rata mode is for sales where buyers should be able to participate throughout the sale window even if demand exceeds the maximum cap.
+Every deposit is accepted for the whole window, up to each buyer's cap, even after the raise passes the maximum cap. Buyers can also withdraw at any time before the end.
 
-Deposits are not capped by the global maximum cap. They are still capped by the buyer's remaining deposit quota. Pro Rata supports during-sale withdrawals.
+Tokens are split by deposit share, the same way as FCFS. If the raise ends above the maximum cap, each registry carries its share of the excess, and each buyer takes back their part of it with the matching part of their deposit fee. The creator receives only the maximum cap and the fees that go with it.
 
-### Claim and Refund Behavior
+## Withdrawals and Deposit Fees
 
-Token allocation uses the same registry-level share formula as FCFS:
+A withdrawal during the sale returns deposit only. The fee you already paid stays in the vault until the sale ends:
 
-```math
-\text{user\_allocation} =
-\left\lfloor
-\frac{\text{registry\_supply} \times \text{user\_deposit}}
-{\text{registry\_total\_deposit}}
-\right\rfloor
-```
+| Outcome | The fee on an amount you withdrew |
+| --- | --- |
+| Sale fails | Refunded with the rest |
+| Fixed Price sale completes | Goes to the creator |
+| Pro Rata sale completes at or under the maximum cap | Goes to the creator |
+| Pro Rata sale completes over the maximum cap | Partly refunded, in the same proportion as everyone's |
 
-If total deposits exceed the maximum cap, the excess quote token is refundable after the sale completes. The creator can withdraw only up to `presale_maximum_cap`; buyers withdraw the remaining quote token proportionally.
-
-Deposit fees on the refunded portion are also refundable. The creator's collectible fee in Pro Rata is the total fee minus the fee attributed to overflow quote.
+What is left after a withdrawal must be zero or at least the registry's minimum deposit.
 
 <Note>
-  All three modes can be used with any whitelist mode. Registry and personal-cap constraints are covered in the [Configuration Guide](/helper-products/presale-vault/configuration-guide).
+  All three modes work with every whitelist mode. See the [Configuration Guide](/helper-products/presale-vault/configuration-guide) for the registry rules that change with the mode.
 </Note>
 
-## Choosing a Mode
+## Next Steps
 
-<CardGroup cols={3}>
-  <Card title="Fixed Price" icon="tag" iconType="solid">
-    Use when the sale needs an explicit price and predictable buyer communication.
+<CardGroup cols={2}>
+  <Card title="Plan Your Sale" icon="gear" iconType="solid" href="/helper-products/presale-vault/configuration-guide">
+    Caps, registries, fees and vesting, with their limits.
   </Card>
-  <Card title="FCFS" icon="stopwatch" iconType="solid">
-    Use when the sale should be hard-capped and deposits are meant to be committed.
+  <Card title="Check the Math" icon="calculator" iconType="solid" href="/helper-products/presale-vault/formulas">
+    The exact formulas behind every figure here.
   </Card>
-  <Card title="Pro Rata" icon="scale-balanced" iconType="solid">
-    Use when the sale may be oversubscribed and unused quote should be refunded fairly.
+  <Card title="Create a Sale" icon="code" iconType="solid" href="/developer-guides/presale-vault/typescript-sdk/examples#create-a-presale">
+    Build the creation transaction for any mode.
   </Card>
 </CardGroup>

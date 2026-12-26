@@ -1,20 +1,29 @@
 ---
 title: "Presale Vault TS SDK Examples"
 sidebarTitle: "Examples"
-description: "Learn how to build common Presale Vault TypeScript SDK flows for initialization, deposits, claims, refunds, creator actions, and state reads."
-llmsDescription: "Explains common Presale Vault TypeScript SDK examples using @meteora-ag/presale. Covers fixed-price presale creation, prorata and FCFS initialization pointers, permissionless deposits, permissioned Merkle and authority deposits, claims, remaining quote withdrawals, creator withdraw, creator fee collection, unsold base token actions, escrow refresh and close flows, state readers, and local example script paths."
+description: "Working code for creating a sale, running an allowlist, claiming, refunding and settling."
+llmsDescription: "Presale Vault TypeScript SDK examples with @meteora-ag/presale. Covers a shared setup block, creating Fixed Price, FCFS and Pro Rata sales, Token 2022 Fixed Price creation, closing the Fixed Price params, public deposits, Merkle proof allowlists with root publishing and a proof server response, operator-approved buyers with a partly signed transaction, withdrawals, claims and escrow refresh, remaining quote refunds, closing escrows, creator withdrawal, fee collection, unsold tokens and listing sales and escrows."
 ---
 
-These examples show the SDK flow shape. They return unsigned transactions that your app should sign, simulate, submit, and confirm through its own wallet or backend signer flow. For every method, see the [SDK Reference](/developer-guides/presale-vault/typescript-sdk/reference).
+Every builder returns an unsigned transaction. Run the Setup block first. Later blocks use its names. For every method, see the [SDK Reference](/developer-guides/presale-vault/typescript-sdk/reference).
 
-## Create A Fixed-price Presale
+## Setup
 
 ```typescript
-import { Connection, PublicKey } from "@solana/web3.js";
+import { readFileSync } from "node:fs";
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  sendAndConfirmTransaction,
+  Transaction,
+} from "@solana/web3.js";
 import BN from "bn.js";
 import Decimal from "decimal.js";
-import { Presale, PRESALE_PROGRAM_ID } from "@meteora-ag/presale";
 import {
+  derivePresale,
+  Presale,
+  PRESALE_PROGRAM_ID,
   Rounding,
   UnsoldTokenAction,
   WhitelistMode,
@@ -22,179 +31,393 @@ import {
 
 const connection = new Connection(process.env.RPC_URL!, "confirmed");
 
-const tx = await Presale.createFixedPricePresale(
+const loadKeypair = (path: string) =>
+  Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(path, "utf8"))));
+
+const creator = loadKeypair(process.env.CREATOR_KEYPAIR!);
+const buyer = loadKeypair(process.env.BUYER_KEYPAIR!);
+const operator = loadKeypair(process.env.OPERATOR_KEYPAIR!);
+
+const baseMint = new PublicKey(process.env.BASE_MINT!);
+const quoteMint = new PublicKey(process.env.QUOTE_MINT!);
+
+const send = (tx: Transaction, ...signers: Keypair[]) =>
+  sendAndConfirmTransaction(connection, tx, signers);
+```
+
+## Create a Presale
+
+The creator needs the full token supply in their token account, because the fee payer funds the vault. `baseKeypair` is a new key that makes the sale address unique, and it signs.
+
+```typescript
+const baseKeypair = Keypair.generate();
+const now = Math.floor(Date.now() / 1000);
+
+const presaleParams = {
+  baseMintPubkey: baseMint,
+  quoteMintPubkey: quoteMint,
+  basePubkey: baseKeypair.publicKey,
+  creatorPubkey: creator.publicKey,
+  feePayerPubkey: creator.publicKey,
+  presaleArgs: {
+    presaleMaximumCap: new BN("100000000000"), // 100,000 USDC
+    presaleMinimumCap: new BN("30000000000"), // 30,000 USDC
+    presaleStartTime: new BN(0), // now
+    presaleEndTime: new BN(now + 3600),
+    whitelistMode: WhitelistMode.Permissionless,
+    unsoldTokenAction: UnsoldTokenAction.Refund,
+    disableEarlierPresaleEndOnceCapReached: false,
+  },
+  presaleRegistries: [
+    {
+      buyerMinimumDepositCap: new BN("10000000"), // 10 USDC
+      buyerMaximumDepositCap: new BN("100000000000"),
+      presaleSupply: new BN("800000000000"), // 800,000 tokens with 6 decimals
+      depositFeeBps: new BN(100), // 1%
+    },
+  ],
+  lockedVestingArgs: {
+    immediateReleaseBps: new BN(2000), // 20%
+    immediateReleaseTimestamp: new BN(0), // as soon as the sale completes
+    lockDuration: new BN(30 * 86400),
+    vestDuration: new BN(180 * 86400),
+  },
+};
+
+const createTx = await Presale.createFixedPricePresale(
   connection,
   PRESALE_PROGRAM_ID,
+  presaleParams,
   {
-    baseMintPubkey: new PublicKey("BASE_MINT"),
-    quoteMintPubkey: new PublicKey("QUOTE_MINT"),
-    basePubkey: baseKeypair.publicKey,
-    creatorPubkey: creator.publicKey,
-    feePayerPubkey: creator.publicKey,
-    presaleArgs: {
-      presaleMaximumCap: new BN("100000000"),
-      presaleMinimumCap: new BN("1000000"),
-      presaleStartTime: new BN(0),
-      presaleEndTime: new BN(Math.floor(Date.now() / 1000) + 3600),
-      whitelistMode: WhitelistMode.Permissionless,
-      unsoldTokenAction: UnsoldTokenAction.Refund,
-      disableEarlierPresaleEndOnceCapReached: false,
-    },
-    presaleRegistries: [
-      {
-        buyerMinimumDepositCap: new BN("100000"),
-        buyerMaximumDepositCap: new BN("100000000"),
-        presaleSupply: new BN("2000000000"),
-        depositFeeBps: new BN(0),
-      },
-    ],
-    lockedVestingArgs: {
-      immediateReleaseBps: new BN(10_000),
-      immediateReleaseTimestamp: new BN(Math.floor(Date.now() / 1000) + 3600),
-      lockDuration: new BN(0),
-      vestDuration: new BN(0),
-    },
-  },
-  {
-    price: new Decimal(0.1),
+    price: new Decimal(0.125), // quote token per base token
     rounding: Rounding.Down,
     disableWithdraw: false,
-  }
+  },
 );
 
-// Sign with creator and baseKeypair, then simulate and send.
+await send(createTx, creator, baseKeypair);
+
+const presaleAddress = derivePresale(
+  baseMint,
+  quoteMint,
+  baseKeypair.publicKey,
+  PRESALE_PROGRAM_ID,
+);
 ```
 
-Use `Presale.createProrataPresale` or `Presale.createFcfsPresale` with the same common presale params when you do not need fixed-price `price` and `disableWithdraw` inputs.
+For the other modes, pass the same params to `Presale.createProrataPresale` or `Presale.createFcfsPresale`, with no price argument.
 
-## Permissionless Deposit
+In SDK `0.1.1`, `createFixedPricePresale` reads both mints with the SPL Token program, so it throws for a Token 2022 mint. Use `createInitializeFixedPricePresaleIx` for those, with an Anchor `Program` you build from the [IDL](https://github.com/MeteoraAg/presale-sdk/blob/main/src/idl/presale.json) and a price from `uiPriceToQPrice`.
 
-The flows below use a `presale` client for an existing presale. See [Create a Client](/developer-guides/presale-vault/typescript-sdk/getting-started#create-a-client).
+## Close the Fixed Price Params
 
-`deposit` automatically creates the permissionless escrow if it does not exist.
+A Fixed Price sale is created with a small params account that holds the price. The sale copies it, so you can close it and take back the rent.
 
 ```typescript
-import BN from "bn.js";
+const closeParamsTx = await Presale.closeFixedPricePresaleArgs(
+  connection,
+  { baseMint, quoteMint, base: baseKeypair.publicKey, owner: creator.publicKey },
+  PRESALE_PROGRAM_ID,
+);
 
-const tx = await presale.deposit({
-  owner: wallet.publicKey,
-  amount: new BN("500000000"),
-});
+await send(closeParamsTx, creator);
 ```
 
-## Permissioned Merkle Deposit
+## Deposit in a Public Sale
 
-For Merkle proof presales, create the Merkle root config and proof responses off-chain, then build deposits with the proof data. The SDK also has an auto-fetch path that reads `PermissionedServerMetadata.server_url`.
-
-```typescript
-import BN from "bn.js";
-
-const tx = await presale.createPermissionedEscrowWithMerkleProof({
-  owner: buyer.publicKey,
-  payer: buyer.publicKey,
-  registryIndex: new BN(0),
-  depositCap: new BN("100000000"),
-  merkleRootConfig,
-  proof,
-});
-```
-
-After the escrow exists, call `deposit` with the same owner and registry index:
+The blocks below use a client for a sale that already exists. `deposit` opens the escrow if the buyer has none.
 
 ```typescript
-import BN from "bn.js";
+const presale = await Presale.create(connection, presaleAddress);
 
 const depositTx = await presale.deposit({
   owner: buyer.publicKey,
+  amount: new BN("10000000000"), // 10,000 USDC toward the sale, fees on top
+});
+
+await send(depositTx, buyer);
+```
+
+## Deposit With a Merkle Proof
+
+For a sale in `PermissionWithMerkleProof` mode. The creator publishes one root per 10,000 wallets, versioned from `0`.
+
+```typescript
+const whitelistWallets = [
+  {
+    account: buyer.publicKey,
+    registryIndex: new BN(0),
+    depositCap: new BN("20000000000"), // this wallet's personal cap
+  },
+];
+
+const rootTxs = await presale.createMerkleRootConfigFromAddresses({
+  creator: creator.publicKey,
+  whitelistWallets,
+});
+for (const tx of rootTxs) await send(tx, creator);
+```
+
+Build the proofs from the same list in the same order, and publish the address of your proof server:
+
+```typescript
+// The call empties the array you pass, so give it a copy
+const proofs = await presale.createMerkleProofResponse({
+  whitelistWallets: [...whitelistWallets],
+});
+
+const metadataTx = await presale.createPermissionedServerMetadata({
+  owner: creator.publicKey,
+  serverUrl: "https://example.com/merkle-proof",
+});
+await send(metadataTx, creator);
+```
+
+Your server answers `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}` with `proofs[`${owner}-${registryIndex}`]`. The buyer's `deposit` then fetches the proof and opens the escrow in the same transaction:
+
+```typescript
+const merkleDepositTx = await presale.deposit({
+  owner: buyer.publicKey,
   registryIndex: new BN(0),
-  amount: new BN("50000000"),
+  amount: new BN("5000000000"),
+});
+
+await send(merkleDepositTx, buyer);
+```
+
+To open an escrow with a proof you already have, call `createPermissionedEscrowWithMerkleProof`:
+
+```typescript
+const proof = proofs[`${buyer.publicKey.toBase58()}-0`];
+
+const escrowTx = await presale.createPermissionedEscrowWithMerkleProof({
+  owner: buyer.publicKey,
+  payer: buyer.publicKey,
+  registryIndex: new BN(0),
+  depositCap: new BN(proof.deposit_cap),
+  merkleRootConfig: new PublicKey(proof.merkle_root_config),
+  proof: proof.proof,
 });
 ```
 
-## Permissioned Authority Deposit
+`createMerkleRootConfigFromAddresses` always starts at version `0`. To publish a changed list later, call `createMerkleRootConfig` with the next unused version and your own tree root. The [leaf format](/developer-guides/presale-vault/program/instructions#create_permissioned_escrow_with_merkle_proof) is in the instruction reference.
 
-Authority-permissioned presales use an operator account. If the escrow is missing, the SDK `deposit` flow requests a partially signed escrow creation and deposit transaction from the creator-managed server URL stored in `PermissionedServerMetadata`.
+## Approve Buyers With an Operator
+
+For a sale in `PermissionWithAuthority` mode. The creator registers the operator once and publishes the signing server's address.
 
 ```typescript
 const operatorTx = await presale.createOperator({
   creator: creator.publicKey,
   operator: operator.publicKey,
 });
+await send(operatorTx, creator);
+
+const serverTx = await presale.createPermissionedServerMetadata({
+  owner: creator.publicKey,
+  serverUrl: "https://example.com/auth-sign",
+});
+await send(serverTx, creator);
 ```
 
-```typescript
-import BN from "bn.js";
+When a buyer has no escrow, `deposit` calls `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}?amount={amount}`. Your server checks the wallet, builds the escrow and deposit instructions, signs as operator and returns the bytes:
 
-const depositTx = await presale.deposit({
+```typescript
+import {
+  createDepositIx,
+  createPermissionedEscrowWithCreatorIx,
+  type PartialSignedTransactionResponse,
+} from "@meteora-ag/presale";
+
+async function signForBuyer(
+  owner: PublicKey,
+  amount: BN,
+): Promise<PartialSignedTransactionResponse> {
+  const registryIndex = new BN(0);
+
+  const escrowIx = await createPermissionedEscrowWithCreatorIx({
+    presaleProgram: presale.program,
+    presaleAddress,
+    presaleAccount: presale.presaleAccount,
+    owner,
+    payer: owner,
+    operator: operator.publicKey,
+    registryIndex,
+    depositCap: new BN("20000000000"),
+  });
+
+  const depositIxs = await createDepositIx({
+    presaleProgram: presale.program,
+    presaleAddress,
+    presaleAccount: presale.presaleAccount,
+    transferHookAccountInfo: presale.quoteTransferHookAccountInfo,
+    owner,
+    amount,
+    registryIndex,
+  });
+
+  const tx = new Transaction({
+    ...(await connection.getLatestBlockhash()),
+    feePayer: owner,
+  }).add(escrowIx, ...depositIxs);
+
+  tx.partialSign(operator);
+
+  return {
+    serialized_transaction: Array.from(tx.serialize({ requireAllSignatures: false })),
+  };
+}
+```
+
+The buyer adds their signature and sends it. Use `partialSign`, because `sendAndConfirmTransaction` replaces the blockhash and drops the operator's signature.
+
+```typescript
+const signedByOperator = await presale.deposit({
   owner: buyer.publicKey,
   registryIndex: new BN(0),
-  amount: new BN("50000000"),
+  amount: new BN("5000000000"),
 });
+
+signedByOperator.partialSign(buyer);
+const signature = await connection.sendRawTransaction(signedByOperator.serialize());
 ```
 
-## Claim
+## Withdraw During the Sale
+
+Pro Rata allows this, and so does Fixed Price unless the creator turned it off. The deposit fee is not returned, and what is left must be zero or at least the registry minimum.
 
 ```typescript
-import BN from "bn.js";
-
-const escrows = await presale.getPresaleEscrowByOwner(wallet.publicKey);
-
-const claimTxs = await Promise.all(
-  escrows.map((escrow) =>
-    presale.claim({
-      owner: wallet.publicKey,
-      registryIndex: new BN(escrow.getEscrowAccount().registryIndex),
-    })
-  )
-);
-```
-
-## Withdraw During Presale
-
-```typescript
-import BN from "bn.js";
-
-const tx = await presale.withdraw({
-  owner: wallet.publicKey,
+const withdrawTx = await presale.withdraw({
+  owner: buyer.publicKey,
   registryIndex: new BN(0),
-  amount: new BN("10000000"),
+  amount: new BN("1000000000"),
 });
+
+await send(withdrawTx, buyer);
 ```
 
-Withdrawals are available in prorata mode and in fixed-price mode unless the creator disabled them. FCFS does not allow withdrawals.
+For a wrapped SOL sale, withdrawals and refunds arrive as wrapped SOL. Close the token account to unwrap it.
 
-## Withdraw Remaining Quote
+## Claim Tokens
+
+After the sale completes. Each claim pays what has unlocked since the last one, so call it again as vesting progresses.
 
 ```typescript
-import BN from "bn.js";
+await presale.refetchState();
 
-const tx = await presale.withdrawRemainingQuote({
-  owner: wallet.publicKey,
+for (const escrow of await presale.getPresaleEscrowByOwner(buyer.publicKey)) {
+  const claimTx = await presale.claim({
+    owner: buyer.publicKey,
+    registryIndex: new BN(escrow.getEscrowAccount().registryIndex),
+  });
+  await send(claimTx, buyer);
+}
+```
+
+To record the claimable amount without transferring, use `refreshEscrow`:
+
+```typescript
+const refreshTx = await presale.refreshEscrow({
+  owner: buyer.publicKey,
   registryIndex: new BN(0),
 });
+
+await send(refreshTx, buyer);
 ```
 
-Use this for failed presales or completed prorata presales with refundable oversubscription.
+## Take Back Quote Token
 
-## Creator Actions
-
-| Flow | Method |
-| --- | --- |
-| Withdraw raised quote or failed-presale base tokens | `presale.creatorWithdraw({ creator })` |
-| Collect deposit fees | `presale.creatorCollectFee()` |
-| Burn or refund unsold base tokens | `presale.performUnsoldBaseTokenAction(payer)` |
-| Create permissioned metadata URL | `presale.createPermissionedServerMetadata({ owner, serverUrl })` |
-| Close permissioned metadata | `presale.closePermissionedServerMetadata({ owner, rentReceiver })` |
-
-## Read State
+After a failed sale in any mode, or a completed Pro Rata sale that was oversubscribed. It works once per escrow.
 
 ```typescript
-const parsed = presale.getParsedPresale();
+const refundTx = await presale.withdrawRemainingQuote({
+  owner: buyer.publicKey,
+  registryIndex: new BN(0),
+});
 
-console.log(parsed.getPresaleModeName());
-console.log(parsed.getWhitelistModeName());
-console.log(parsed.getPresaleProgressState());
-console.log(parsed.getRemainingDepositUiQuota());
-console.log(parsed.canDeposit());
-console.log(parsed.canClaim());
+await send(refundTx, buyer);
 ```
+
+## Close an Escrow
+
+Returns the rent once nothing is left to claim or refund. See [when an escrow can close](/helper-products/presale-vault/access-and-states#when-accounts-can-close).
+
+```typescript
+const closeEscrowTx = await presale.closeEscrow({
+  owner: buyer.publicKey,
+  registryIndex: new BN(0),
+});
+
+await send(closeEscrowTx, buyer);
+```
+
+## Settle as the Creator
+
+Wait until the sale has ended, then call `refetchState` so the builder sees the final state.
+
+```typescript
+await presale.refetchState();
+
+// Completed: the raise in quote token. Failed: the token supply.
+const raiseTx = await presale.creatorWithdraw({ creator: creator.publicKey });
+await send(raiseTx, creator);
+```
+
+Completed sales only:
+
+```typescript
+const feeTx = await presale.creatorCollectFee();
+await send(feeTx, creator);
+```
+
+Only when tokens are left unsold. The creator signs even when someone else pays the fee, because the builder also creates the creator's token account at their cost.
+
+```typescript
+const unsoldTx = await presale.performUnsoldBaseTokenAction(creator.publicKey);
+await send(unsoldTx, creator);
+```
+
+When the sale is over, close what the creator opened:
+
+```typescript
+const closeMetadataTx = await presale.closePermissionedServerMetadata({
+  owner: creator.publicKey,
+});
+await send(closeMetadataTx, creator);
+
+const closeRootTx = await presale.closeMerkleRootConfig({
+  creator: creator.publicKey,
+  version: new BN(0),
+});
+await send(closeRootTx, creator);
+
+const revokeTx = await Presale.revokeOperator({
+  connection,
+  creator: creator.publicKey,
+  operator: operator.publicKey,
+});
+await send(revokeTx, creator);
+```
+
+## Find Sales and Escrows
+
+These use `getProgramAccounts`, so your RPC endpoint must allow it.
+
+```typescript
+const allSales = await Presale.getPresales(connection);
+const escrows = await presale.getEscrowsByPresale();
+const firstTier = await presale.getEscrowsByPresaleRegistry(new BN(0));
+
+console.log(allSales.length, escrows.length, firstTier.length);
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="SDK Reference" icon="book-open" iconType="solid" href="/developer-guides/presale-vault/typescript-sdk/reference">
+    Signatures for everything used here.
+  </Card>
+  <Card title="Errors" icon="triangle-exclamation" iconType="solid" href="/developer-guides/presale-vault/program/errors">
+    What to do when a transaction fails.
+  </Card>
+</CardGroup>

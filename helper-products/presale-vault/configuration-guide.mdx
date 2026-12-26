@@ -1,152 +1,154 @@
 ---
-title: Presale Vault Configuration Guide
-sidebarTitle: Configuration Guide
-description: The main decisions and constraints to check before creating a Presale Vault.
-llmsDescription: "Configuration guide for creating a Presale Vault against the presale program constraints. Covers choosing Fixed Price, FCFS, or Pro Rata mode, fixed-price q_price and disable_withdraw params, supported token selection, sale timing limits, minimum and maximum cap validation, registry count and supply rules, permissionless and permissioned registry constraints, authority and Merkle-proof whitelist modes, personal deposit caps, deposit fee bps and gross-up behavior, unlock and vesting validation, early-completion effects on vesting times, unsold base-token refund or burn actions, and pre-launch QA."
+title: "Presale Vault Configuration Guide"
+sidebarTitle: "Configuration Guide"
+description: "Pick your caps, timing, buyer tiers, fees and vesting, and see which combinations the program rejects."
+llmsDescription: "Configuration guide for creating a Presale Vault. Covers choosing Fixed Price, FCFS or Pro Rata, q_price and disable_withdraw, early end at the maximum cap, supported mints, sale start, end and duration limits, minimum and maximum cap validation, registry count, supply and deposit range rules, permissioned registry constraints per mode, whitelist modes, deposit fee gross-up, unlock and vesting settings with a worked timeline for one buyer, immediate release timestamp rules, unsold token refund or burn, settings that cannot change and a pre-launch checklist."
 ---
 
-Use this guide before creating a vault. It focuses on configuration choices that are enforced by the program, plus the product decisions that should be communicated to buyers.
+Every setting is fixed when you create the sale. Nothing on this page can be edited afterwards, so work through it before you sign.
 
-## 1. Choose the Sale Mode
+## Choose the Sale Mode
 
-### Fixed Price
+| Setting | Modes | What it does |
+| --- | --- | --- |
+| Mode | All | Fixed Price, FCFS or Pro Rata. See [Vault Modes](/helper-products/presale-vault/vault-modes). |
+| Price (`q_price`) | Fixed Price | Quote per base token. Check it in smallest token units, because rounding changes what fits. |
+| `disable_withdraw` | Fixed Price | Stops withdrawals during the sale. |
+| Disable early end | Fixed Price, FCFS | Keeps the sale open until its end time even after the maximum cap fills. |
 
-Use Fixed Price when buyers need a known price before depositing.
+## Pick Supported Tokens
 
-You must also create fixed-price extra params with:
+The base mint (the token you sell) and the quote mint (the token buyers pay) can each be an SPL Token mint or a supported Token 2022 mint. With Token 2022, read [Token 2022 Support](/helper-products/presale-vault/token-2022-support) first, so your app handles transfer fees, transfer hooks and memos.
 
-- `q_price` in Q64.64 format
-- `disable_withdraw` as true or false
+## Set the Timing
 
-Fixed Price is sensitive to integer rounding. Make sure the chosen price, cap, and supply can produce the intended sale outcome in smallest token units.
-
-### FCFS
-
-Use FCFS when deposits should stop at the maximum cap and buyers should be committed once they deposit.
-
-If early completion is enabled, reaching the maximum cap moves the sale end time to the current timestamp. This also recalculates vesting times from the new end time.
-
-### Pro Rata
-
-Use Pro Rata when the sale may be oversubscribed and buyers should receive proportional allocation with proportional overflow refunds.
-
-Pro Rata deposits can exceed the maximum cap, so buyer caps and allowlist design matter more.
-
-## 2. Pick Supported Tokens
-
-The base and quote mints can be standard SPL Token mints or supported Token 2022 mints. If either mint uses Token 2022 extensions, review [Token 2022 Support](/helper-products/presale-vault/token-2022-support) before launch so the UI and transaction builder handle transfer fees, transfer hooks, and memo requirements correctly.
-
-## 3. Set Sale Timing
-
-| Timing setting | Requirement |
+| Setting | Limit |
 | --- | --- |
-| Start time | cannot be more than 30 days after initialization |
-| End time | must be after the effective start time |
-| Sale duration | 60 seconds to 30 days |
+| Start time | Up to 30 days after creation. A time in the past, or `0`, means now. |
+| End time | After the start time |
+| Duration, from the start to the end | 60 seconds to 30 days |
 
-The effective start time is the later of the requested start time and the current timestamp.
+## Set the Raise Caps
 
-## 4. Set Raise Caps
+| Cap | What it does | Limit |
+| --- | --- | --- |
+| Minimum cap | The sale fails below it | Greater than zero |
+| Maximum cap | The most the creator can withdraw | At least the minimum cap |
 
-The minimum cap must be greater than zero, and the maximum cap must be at least the minimum cap.
+A Fixed Price sale also needs:
 
-For Fixed Price, the program also checks that:
+- A token supply large enough to fill the maximum cap at your price
+- Caps that buy different amounts of tokens
 
-- the maximum cap can be fulfilled by the configured base supply
-- the minimum and maximum caps correspond to different bought base-token amounts
+For example, 800,000 tokens at 0.125 USDC can raise at most 100,000 USDC. A higher maximum cap is rejected.
 
-## 5. Design Registries
+## Design Registries
 
-A vault must have 1 to 5 registries. Each registry has:
+A **registry** is a buyer tier inside one sale. Every sale has 1 to 5.
 
-- base-token supply
-- buyer minimum deposit cap
-- buyer maximum deposit cap
-- deposit fee bps
+| Field | What it does | Limit |
+| --- | --- | --- |
+| Token supply | Tokens sold to this tier | Greater than zero. All tiers together must fit in a `u64`. |
+| Buyer minimum deposit | The smallest balance a buyer can hold | No more than the maximum |
+| Buyer maximum deposit | The most one buyer can put in | Greater than zero, no more than the maximum cap |
+| Deposit fee | Charged on top of each deposit | 0 to 5,000 basis points (50%) |
 
-Registry supply must be greater than zero, and the sum of registry supplies must fit in `u64`.
+A public sale has one registry, number `0`. More than one registry needs an allowlisted sale. A wallet gets a separate escrow in each registry it is admitted to, so list each wallet only as often as you mean to.
 
-Registry deposit fee cannot exceed 5,000 bps.
+In an allowlisted sale, each buyer also has a **personal cap**, set when their escrow is created. The registry's range then has to take a set form:
 
-### Permissionless Registries
+| Mode | Registry minimum | Registry maximum |
+| --- | --- | --- |
+| Fixed Price | The quote needed to buy one base unit, rounded up | The maximum cap |
+| FCFS | `1` | The maximum cap |
+| Pro Rata | `1` | The maximum cap |
 
-Permissionless mode uses registry index `0`. Buyers create their own escrow in that registry.
+The personal cap has to fall within that range.
 
-### Permissioned Registries
+## Choose Who Can Buy
 
-Multiple registries require a permissioned mode.
-
-For permissioned sales, the program uses the escrow's personal deposit cap to control each buyer. The registry-level cap range has mode-specific constraints:
-
-| Mode | Permissioned registry cap constraint |
+| You want | Whitelist mode |
 | --- | --- |
-| Fixed Price | minimum must equal the quote amount needed to buy at least one base unit; maximum must equal `presale_maximum_cap` |
-| FCFS | minimum must be `1`; maximum must equal `presale_maximum_cap` |
-| Pro Rata | minimum must be `1`; maximum must equal `presale_maximum_cap` |
+| Anyone can join | **Permissionless** |
+| You publish an allowlist once and buyers prove they are on it | **Permission with Merkle proof** |
+| Your server approves each buyer and signs their entry | **Permission with authority** |
 
-The personal cap supplied during escrow creation must be within the registry range.
+See [Access and States](/helper-products/presale-vault/access-and-states) for how each path works.
 
-## 6. Choose the Whitelist Mode
+## Set Deposit Fees
 
-Choose the whitelist mode based on who should be able to create buyer escrows:
-
-| Whitelist mode | Use when |
-| --- | --- |
-| Permissionless | Anyone should be able to participate through the default registry. |
-| Permission with authority | A creator-approved operator should assign buyer escrows, registries, and personal caps. |
-| Permission with Merkle proof | Buyers should prove allowlist eligibility on-chain using wallet, registry, and personal cap data. |
-
-See [Access and States](/helper-products/presale-vault/access-and-states) for the escrow creation paths, operator rules, Merkle root accounts, and close conditions.
-
-## 7. Configure Deposit Fees
-
-Deposit fees are set per registry in bps and charged on top of the net deposit used for allocation.
-
-The program rounds the gross amount up so the requested net deposit is preserved:
+The fee is added on top of the amount that counts toward the sale, rounded up:
 
 ```math
-\text{gross} =
-\left\lceil
-\frac{\text{net\_deposit} \times 10{,}000}
-{10{,}000 - \text{fee\_bps}}
-\right\rceil
+\text{gross} = \left\lceil \frac{\text{net deposit} \times 10{,}000}{10{,}000 - \text{fee bps}} \right\rceil
 ```
 
-In Pro Rata, fee on overflow quote is refundable and is excluded from the creator's collectible fee.
+With a 1% fee, a 10,000 USDC deposit costs 10,101.010102 USDC. The fee is 1% of what the buyer pays, not 1% of what counts. In Pro Rata, the fee on refunded quote is refunded too.
 
-## 8. Configure Unlocks
+## Set Unlocks and Vesting
 
-If no lock and vesting params are provided, sold tokens are claimable after the sale completes with no additional lock or drip schedule.
+Leave the schedule empty and buyers can claim everything as soon as the sale completes. Otherwise you set:
 
-If lock and vesting params are provided:
+| Setting | What it does |
+| --- | --- |
+| Immediate release | Share of the tokens, in basis points, that skips the lock and vesting |
+| Immediate release time | When that share can be claimed |
+| Lock duration | Wait after the sale ends before vesting starts |
+| Vest duration | How long the rest takes to unlock, second by second |
 
-- immediate release bps must be at most 10,000
-- lock duration plus vest duration must be less than 10 years
-- if immediate release is 10,000 bps, lock and vest duration must both be zero
-- if immediate release is below 10,000 bps, at least one of lock duration or vest duration must be greater than zero
-- if immediate release timestamp is set and immediate release bps is greater than zero, it must be between the sale end and vesting end
-- if immediate release bps is zero and immediate release timestamp is set, it must equal the sale end
+Here is Ben's 480,000 tokens with 20% released when the sale ends, a 30 day lock and 180 days of vesting:
 
-When early completion changes the sale end time, vesting start and end are recalculated from the new end time. The immediate release timestamp preserves its offset from the previous end time.
+| Days after the sale ends | Ben can have claimed |
+| --- | --- |
+| 0 | 96,000 tokens |
+| 29 | 96,000 tokens |
+| 30 (lock ends) | 96,000 tokens |
+| 75 | 192,000 tokens |
+| 120 | 288,000 tokens |
+| 165 | 384,000 tokens |
+| 210 (vesting ends) | 480,000 tokens |
 
-## 9. Choose Unsold Base-Token Action
+The rules:
 
-The unsold action is either:
+| If immediate release is | Then |
+| --- | --- |
+| 10,000 (100%) | Lock and vest duration must both be zero. The release time is `0` or the sale end. |
+| 1 to 9,999 | Lock or vest duration must be above zero. The release time is `0` or between the sale end and the vesting end. |
+| 0 | Lock or vest duration must be above zero. The release time is `0` or the sale end. |
 
-- **Refund**: return unsold base tokens to the creator
-- **Burn**: burn unsold base tokens from the vault
+A release time of `0` means as soon as the sale completes. Lock plus vest must be less than 10 years. A vest duration of zero releases everything when the lock ends.
 
-The action is only available after a completed sale, only if there are unsold tokens, and only once.
+If a Fixed Price or FCFS sale ends early, the lock and vesting move to start from the new end. The immediate release time keeps the same distance from the end.
 
-## 10. Pre-launch Checklist
+## Choose What Happens to Unsold Tokens
 
-- Base and quote mints use supported token programs and extensions.
-- Sale start, end, and duration satisfy the program limits.
-- Minimum and maximum caps are intentional and valid.
-- Fixed-price `q_price` has been tested in smallest units, if using Fixed Price.
-- Registry count, supplies, fee bps, and cap ranges are valid for the selected whitelist mode.
-- Permissioned allowlist data includes wallet, registry index, and personal cap.
-- Token 2022 transfer hook accounts can be provided where needed.
-- Buyer-facing docs explain whether deposits can be withdrawn during the sale.
-- Buyer-facing docs explain claim timing and vesting.
-- The team has a post-sale plan for creator withdrawal, fee collection, unsold tokens, and liquidity.
+| Action | Result |
+| --- | --- |
+| **Refund** | Unsold tokens go back to the creator's token account |
+| **Burn** | Unsold tokens are burned |
+
+The action runs once, only after a completed sale and only if something is unsold. Anyone can trigger it.
+
+## Pre-Launch Checklist
+
+- Both mints use supported token programs and extensions.
+- Start, end and duration are within the limits.
+- Minimum and maximum caps are what you intend.
+- The `q_price` is tested in smallest units, for Fixed Price.
+- Registry supplies, fees and deposit ranges are valid for your whitelist mode.
+- Allowlist data includes wallet, registry index and personal cap.
+- Your app can supply transfer hook accounts, if a mint has a hook.
+- Buyers know whether they can withdraw during the sale.
+- Buyers know when they can claim and how vesting works.
+- You have a plan for the raise, the fees, the unsold tokens and liquidity.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Set Up Access" icon="key" iconType="solid" href="/helper-products/presale-vault/access-and-states">
+    Allowlists, operators and what is allowed at each stage.
+  </Card>
+  <Card title="Create the Sale" icon="code" iconType="solid" href="/developer-guides/presale-vault/typescript-sdk/examples#create-a-presale">
+    Turn these settings into a transaction.
+  </Card>
+</CardGroup>
