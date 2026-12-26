@@ -1,11 +1,26 @@
 ---
 title: "Pool Creation and Activation"
 sidebarTitle: "Pool Creation and Activation"
-description: "The three ways to create a DLMM Pro pool, what each one fixes, and how activation rules and whitelists control when swaps, deposits and withdrawals open."
+description: "Pick how to create your pool, then decide when trading, deposits and withdrawals open and which wallet can act first."
 llmsDescription: "Explains DLMM Pro pool creation and activation: static configs created by operators (public when pool_creator_authority is the default key, otherwise restricted), dynamic configs tied to one pool creator authority with partner fee bps and the CreatePoolWithoutMintValidation permission, launch pools keyed only by the mint pair with a proof that the payer holds both tokens and a 20% protocol share, pool PDAs and one pool per pair per config, initial sqrt price, activation type slot or timestamp, pool extensions LiquidityMining and ActivationAccess, the ActivationAccess extension with two activation slots and whitelisted swap, add liquidity and remove liquidity wallets, Open, BondingCurve and TimeBased activation modes and their allowed pairs, MAX_TIME_BUFFER, operator pool status that can pause swaps and deposits while withdrawals stay open, and the global circuit breaker that can disable groups of actions across all pools."
 ---
 
-A DLMM Pro pool is created one of three ways. All three set the same things: the token pair, the initial price, the tick spacing, the fee schedule, the fee token, the activation type and the extensions. What differs is who chooses those settings and who can use them.
+You can open a pool with a ready-made config, with your own settings as a partner or with no config at all, and you can stage a launch so trading and liquidity open when you choose. All three routes set the same things: the token pair, the initial price, the tick spacing, the fee schedule, the fee token, the activation type and the extensions. What differs is who chooses those settings and who can use them.
+
+## A Staged Launch
+
+A team creates a dynamic-config or launch pool with a fee that starts at 20% and falls to 1% over 10 minutes, and opens liquidity before trading:
+
+| Time from the start of trading | What happens | Trading fee |
+| --- | --- | --- |
+| 30 minutes before | Public deposits open | No swaps yet |
+| 0 | Public swaps open | 20% |
+| 1 minute | | 18.1% |
+| 5 minutes | | 10.5% |
+| 10 minutes | The fee settles | 1% |
+| 1 hour | Public withdrawals open | 1% |
+
+This uses the `[Open, TimeBased]` [activation rules](#activation-rules) with a linear [time scheduler](/core-products/dlmm-pro/fees#worked-schedules). A static config pool cannot use activation rules.
 
 ## Three Ways to Create a Pool
 
@@ -32,7 +47,7 @@ flowchart TB
 
 ### Static Configs
 
-A static config fixes the tick spacing, fee schedule, fee token, activation type and extensions. Meteora creates static configs; a config whose pool creator authority is the default key is public, and anyone can create a pool from it. Otherwise only that authority can.
+A static config fixes the tick spacing, fee schedule, fee token, activation type and extensions. Meteora creates static configs. A config whose pool creator authority is the default key is public, and anyone can create a pool from it. Otherwise only that authority can.
 
 The pool address is derived from the config and the two mints, so each config allows one pool per pair. Two pools for the same pair with different fees use two different configs.
 
@@ -45,10 +60,11 @@ Steps to create a pool from a static config:
 3. Pass the token badge for any mint that needs one, and the tick array bitmap extension account if the initial tick array index is outside `-512` to `511`.
 4. Send `initialize_pool_with_static_config`. The payer covers all rent. The `creator` account you pass is recorded on the pool and can be any account.
 
-The activation point is the moment of creation, and the pool is open for every action. A pool for the same two mints and the same config can be created only once, whichever mint is X, because the address does not depend on the order of the two mints. The mint order you pass fixes which one is token X for the life of the pool.
+The activation point is the moment of creation, and the pool is open for every action.
+
+A pool for the same two mints and the same config can be created only once, whichever mint is X, because the address does not depend on the order of the two mints. The mint order you pass fixes which one is token X for the life of the pool.
 
 An operator with the right permission creates a static config with an index, and can close it. Closing a config does not change pools already created from it, because each pool keeps its own copy of the settings. A static config cannot enable the `ActivationAccess` extension.
-
 
 ### Dynamic Configs
 
@@ -58,17 +74,27 @@ A dynamic config can also carry the `CreatePoolWithoutMintValidation` permission
 
 A dynamic config is created by an operator for one `pool_creator_authority`, which cannot be the default key. It holds a permission number, where `CreatePoolWithoutMintValidation` is 1 and nothing else exists, and a `partner_fee_bps`. The native mint of Token 2022 is rejected even with the permission.
 
-Steps to create a pool from a dynamic config: the authority signs, passes the full set of settings from [Creation Parameters and Validation](#creation-parameters-and-validation), and sends `initialize_pool_with_dynamic_config`. The pool copies `partner_fee_bps` from the config, and records the authority as its partner, even when the bps is 0, because an operator can raise it later. A pool for the same mints and the same config can be created only once.
+Steps to create a pool from a dynamic config:
 
+1. The authority signs and passes the full set of settings from [Creation Parameters and Validation](#creation-parameters-and-validation).
+2. It sends `initialize_pool_with_dynamic_config`.
+3. The pool copies `partner_fee_bps` from the config and records the authority as its partner, even when the bps is 0, because an operator can raise it later.
+
+A pool for the same mints and the same config can be created only once.
 
 ### Launch Pools
 
-A launch pool needs no config. The pool address comes from the mint pair alone, so there is exactly one launch pool per pair. The creator chooses the same settings as for a dynamic config. To create one, the payer passes a token account for each token with a non-zero balance; nothing is transferred, the program only checks the balances.
+A launch pool needs no config. The pool address comes from the mint pair alone, so there is exactly one launch pool per pair. The creator chooses the same settings as for a dynamic config. To create one, the payer passes a token account for each token with a non-zero balance. Nothing is transferred, the program only checks the balances.
 
 Launch pools take 20% of the LP fee as protocol fee instead of 10%, and have no partner.
 
-Steps to create a launch pool: the payer holds a non-zero balance of both mints in token accounts it owns, and passes those accounts as proof. The program only reads the balances and moves nothing, and fails with `InvalidTokenOwnerProof` if either is zero. Both mints are always checked with the normal rules, so a mint that needs a badge needs one here, and nothing can skip the check. The payer then sends `initialize_launch_pool` with the same settings as a dynamic config pool. The address comes from the two mints alone, so the first creator for a pair takes the only launch pool.
+Steps to create a launch pool:
 
+1. The payer holds a non-zero balance of both mints in token accounts it owns, and passes those accounts as proof. The program only reads the balances and moves nothing, and fails with `InvalidTokenOwnerProof` if either is zero.
+2. Both mints are always checked with the normal rules, so a mint that needs a badge needs one here, and nothing can skip the check.
+3. The payer sends `initialize_launch_pool` with the same settings as a dynamic config pool.
+
+The address comes from the two mints alone, so the first creator for a pair takes the only launch pool.
 
 ## Initial Price and Activation Type
 
@@ -109,8 +135,9 @@ The payer funds these accounts at creation:
 | Reserve for token X and for token Y | A token account for each mint, owned by the pool authority | 2,039,280 each for a plain SPL Token account |
 | Tick array bitmap extension, when passed | 808 bytes | 6,514,560 |
 
-The pool holds the price, tick, liquidity, fee state, protocol and partner fee balances and the inline tick array bitmap. The oracle starts with one observation. Each reserve holds the pool's tokens of one mint, and only the program can move them. Token accounts for Token 2022 mints can be larger and cost more. A pool of two plain SPL Token mints with no extensions and no bitmap extension needs `5,400,960 + 1,392,000 + 2 × 2,039,280 = 10,871,520` lamports. Tick arrays, positions and orders are created later by whoever uses the pool. Lamport figures are at the current rent rate of 6,960 lamports per byte plus 128 bytes of account overhead.
+The pool holds the price, tick, liquidity, fee state, protocol and partner fee balances and the inline tick array bitmap. The oracle starts with one observation. Each reserve holds the pool's tokens of one mint, and only the program can move them.
 
+Token accounts for Token 2022 mints can be larger and cost more. A pool of two plain SPL Token mints with no extensions and no bitmap extension needs `5,400,960 + 1,392,000 + 2 × 2,039,280 = 10,871,520` lamports. Tick arrays, positions and orders are created later by whoever uses the pool. Lamport figures are at the current rent rate of 6,960 lamports per byte plus 128 bytes of account overhead.
 
 ## Extensions
 
@@ -123,14 +150,13 @@ Extensions are chosen at creation and cannot be added later. Limit orders need n
 
 The pool stores one reward block with two slots for `LiquidityMining`, and one block with three wallets and two activation slots for `ActivationAccess`.
 
-
 ## Activation Rules
 
 Without the `ActivationAccess` extension, a pool is open for swaps, deposits and withdrawals as soon as it is created, and its activation point is the moment of creation.
 
 With it, the pool stores two activation slots and three whitelisted wallets: one for swaps, one for deposits and one for withdrawals. An action is allowed only when both activation slots allow it. The whitelisted wallet for an action skips the activation slots for that action, so a team can seed liquidity or make the first trade before the public can.
 
-Opening a position or a limit order counts as a deposit, and canceling a limit order counts as a withdrawal. The swap whitelist is matched against the wallet that signs the swap. The deposit and withdrawal whitelists are matched against the owner of the position or order, so a delegate acting for a whitelisted owner is allowed.
+Opening a position or a limit order counts as a deposit, and canceling a limit order counts as a withdrawal. The swap whitelist is matched against the wallet that signs the swap. The deposit and withdrawal whitelists are matched against the owner of the position or order, so a delegate acting for a whitelisted owner is allowed. See [Activation Rules in Detail](#activation-rules-in-detail) for the instructions each one covers.
 
 Each activation slot uses one mode:
 
@@ -190,7 +216,6 @@ Which actions each whitelist covers:
 
 Claims, locks, closing positions and orders, delegate changes, refreshes and reward actions never check the activation rules. A failed check fails with `InvalidActivationAccess`.
 
-
 ## Pool Status
 
 Meteora operators can pause swaps, deposits or both on a pool. A pause on deposits also stops new positions, new range slots and new limit orders, including for whitelisted wallets. Withdrawals and claims are never paused by pool status, so LPs can always exit (subject to the pool's activation rules and the [circuit breaker](#circuit-breaker)).
@@ -215,7 +240,9 @@ Separate from a pool's status, the program has a global circuit breaker that app
 | `CreatePool` | Creating a pool, by any of the three ways |
 | `Maintenance` | Creating tick arrays and the tick array bitmap extension, extending the oracle and refreshing a position's fees and rewards |
 
-Unlike a pool's status, the circuit breaker can also disable removing liquidity and canceling or closing limit orders. An instruction in a disabled group fails with `ActionDisabled`. Admin and operator instructions are never disabled, except `initialize_reward` and `update_reward_authority`, which are in `RewardManagement` even when an operator signs them. Every action is enabled until an operator disables its group, which needs the `CircuitBreaker` permission. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker) for the instructions in each group.
+Unlike a pool's status, the circuit breaker can also disable removing liquidity and canceling or closing limit orders. An instruction in a disabled group fails with `ActionDisabled`.
+
+Admin and operator instructions are never disabled, except `initialize_reward` and `update_reward_authority`, which are in `RewardManagement` even when an operator signs them. Every action is enabled until an operator disables its group, which needs the `CircuitBreaker` permission. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker) for the instructions in each group.
 
 ### Who Can Change What
 
@@ -230,8 +257,7 @@ Unlike a pool's status, the circuit breaker can also disable removing liquidity 
 
 Nothing can change these after creation: the two mints and their order, tick spacing, base fee and dynamic fee settings, fee token, activation type and activation point, extensions, whitelists, activation slots, pool type, the partner address and the initial price. To get different settings, create a new pool.
 
-
-## Related
+## Next Steps
 
 <CardGroup cols={2}>
   <Card title="Fees" href="/core-products/dlmm-pro/fees" icon="percent">
