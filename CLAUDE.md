@@ -1,5 +1,7 @@
 # Documentation for Meteora
 
+Mintlify's agent does not read this file. When you change a rule here, change it in `.mintlify/AGENTS.md` too.
+
 ## Working relationship
 
 - You can push back on ideas-this can lead to better documentation. Cite sources and explain your reasoning when you do so
