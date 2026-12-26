@@ -1,142 +1,576 @@
 ---
 title: "DLMM Program Events"
 sidebarTitle: "Events"
-description: "Understand DLMM lb_clmm events emitted by pool, position, liquidity, swap, fee, reward, rebalance, and limit order flows."
-llmsDescription: "Explains the DLMM program event reference for the Meteora lb_clmm program. Covers Anchor event-CPI delivery, event authority PDA requirements, pool creation events, position lifecycle events, liquidity and composition fee events, Swap, Swap2Evt and Swap3Evt payloads, fee and reward events, operator events, oracle and bin movement events, rebalance events, limit order events, compatibility event pairs, and indexing considerations for analytics and charting."
+description: "Every lb_clmm event with its fields and discriminator, and a working example that decodes swaps and liquidity changes from a transaction."
+llmsDescription: "Reference for the 32 events in the DLMM lb_clmm IDL (release 0.13.1). Explains Anchor event CPI delivery through inner instructions, the one event written to the program log (ClaimProtocolFee2Evt), the event authority account, the 8-byte discriminator and emitting instructions of every event, a field table with units for every event including Swap, Swap2Evt, Swap3Evt, AddLiquidity, RemoveLiquidity, CompositionFee, Rebalancing, position, fee, reward, limit order, fee setting, oracle and bin movement events, events that are no longer emitted, indexing notes and a TypeScript decoding example with @meteora-ag/dlmm."
 ---
 
-The `lb_clmm` program emits Anchor events through event CPI. Use this page when building indexers, analytics pipelines, charting systems, or low-level clients that need to map transactions back to DLMM pool activity.
+The `lb_clmm` program emits 32 event types. Use this page to build indexers, charts and analytics from transaction data.
 
-## Event CPI
+## Delivery
 
-| Item | Value |
-| --- | --- |
-| Program ID | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` |
-| Event authority PDA seed | `__event_authority` |
-| Event source | Anchor event CPI inner instructions |
-| Client account planning | Event-emitting instructions include `event_authority` and the program account. SDK builders and generated clients derive these accounts. |
+Events use Anchor event CPI, with one exception. The program calls itself with an inner instruction whose data is the 8-byte event tag `e445a52e51cb9a1d`, the 8-byte event discriminator and the Borsh-encoded fields. Instructions that emit this way take two extra accounts: `program` (the DLMM program itself) and `event_authority` (the PDA with seed `__event_authority`). Inner instructions are not cut off by the log size limit.
 
-Low-level builders should keep the generated `event_authority` and program accounts in the exact account order expected by the IDL. If either account is missing or moved, Anchor account deserialization can fail before the handler reaches the intended operation.
+`ClaimProtocolFee2Evt` is written to the transaction log as a `Program data:` line instead. The runtime can truncate logs, so this line can be missing.
+
+Anchor's `EventParser` reads only log lines, so it does not see event CPI events. See [Reading Events](#reading-events).
+
+| Event | Emitted by | Discriminator (hex) |
+| --- | --- | --- |
+| [`LbPairCreate`](#lbpaircreate) | `initialize_lb_pair`, `initialize_lb_pair2`, `initialize_permission_lb_pair`, `initialize_customizable_permissionless_lb_pair`, `initialize_customizable_permissionless_lb_pair2` | `b94afc7d1bd7bc6f` |
+| [`Swap3Evt`](#swap3evt) | `swap`, `swap2`, `swap_exact_out`, `swap_exact_out2`, `swap_with_price_impact`, `swap_with_price_impact2` | `f3258039c81e9fd8` |
+| [`Swap2Evt`](#swap2evt) | `swap`, `swap2`, `swap_exact_out`, `swap_exact_out2`, `swap_with_price_impact`, `swap_with_price_impact2` | `2e7452d7941b544d` |
+| [`Swap`](#swap) | `swap`, `swap2`, `swap_exact_out`, `swap_exact_out2`, `swap_with_price_impact`, `swap_with_price_impact2` | `516ce3becdd00ac4` |
+| [`AddLiquidity`](#addliquidity) | `add_liquidity`, `add_liquidity2`, `add_liquidity_by_strategy`, `add_liquidity_by_strategy2`, `add_liquidity_by_strategy_one_side`, `add_liquidity_by_weight`, `add_liquidity_by_weight2`, `add_liquidity_one_side`, `add_liquidity_one_side_precise`, `add_liquidity_one_side_precise2` | `1f5e7d5ae3343dba` |
+| [`RemoveLiquidity`](#removeliquidity) | `remove_liquidity`, `remove_liquidity2`, `remove_liquidity_by_range`, `remove_liquidity_by_range2`, `remove_all_liquidity` | `74f461e8671f983a` |
+| [`CompositionFee`](#compositionfee) | `add_liquidity`, `add_liquidity2`, `add_liquidity_by_strategy`, `add_liquidity_by_strategy2`, `add_liquidity_by_strategy_one_side`, `add_liquidity_by_weight`, `add_liquidity_by_weight2`, `add_liquidity_one_side`, `add_liquidity_one_side_precise`, `add_liquidity_one_side_precise2`, `rebalance_liquidity` | `80977b6a1166718e` |
+| [`Rebalancing`](#rebalancing) | `rebalance_liquidity` | `006d75b33d5bc7c8` |
+| [`PositionCreate`](#positioncreate) | `initialize_position`, `initialize_position2`, `initialize_position_pda`, `initialize_position_by_operator` | `908efc549d352579` |
+| [`PositionClose`](#positionclose) | `close_position`, `close_position2`, `close_position_if_empty` | `ffc4106b1cca3580` |
+| [`IncreasePositionLength`](#increasepositionlength) | `increase_position_length`, `increase_position_length2` | `9def2acc1e38df2e` |
+| [`DecreasePositionLength`](#decreasepositionlength) | `decrease_position_length` | `3476eb55aca90f80` |
+| [`UpdatePositionOperator`](#updatepositionoperator) | `update_position_operator` | `277330ccf62f4239` |
+| [`SetPositionPermissionlessOperationBitsEvt`](#setpositionpermissionlessoperationbitsevt) | `set_permissionless_operation_bits` | `c3e593f51d7d30a8` |
+| [`UpdatePositionLockReleasePoint`](#updatepositionlockreleasepoint) | Not emitted | `85d642e0400c07bf` |
+| [`ClaimFee2`](#claimfee2) | `claim_fee`, `claim_fee2` | `e8abf2613a4d232d` |
+| [`ClaimFee`](#claimfee) | `claim_fee`, `claim_fee2` | `4b7a9a308c4a7ba3` |
+| [`ClaimReward2`](#claimreward2) | `claim_reward`, `claim_reward2` | `1b8ff421502b6e92` |
+| [`ClaimReward`](#claimreward) | `claim_reward`, `claim_reward2` | `947486cc16ab555f` |
+| [`UpdateRewardFunder`](#updaterewardfunder) | `update_reward_funder` | `e0b2ae4afca555b4` |
+| [`WithdrawIneligibleReward`](#withdrawineligiblereward) | `withdraw_ineligible_reward` | `e7bd419566d79af4` |
+| [`InitializeReward`](#initializereward) | Not emitted | `d399583e953cb146` |
+| [`FundReward`](#fundreward) | Not emitted | `f6e43a8291aa4fcc` |
+| [`UpdateRewardDuration`](#updaterewardduration) | Not emitted | `dff5e099311da3ac` |
+| [`PlaceLimitOrderEvt`](#placelimitorderevt) | `place_limit_order` | `2b4f1ba9f41ce13f` |
+| [`CancelLimitOrderEvt`](#cancellimitorderevt) | `cancel_limit_order` | `83eac285090ebdd1` |
+| [`CloseLimitOrderEvt`](#closelimitorderevt) | `close_limit_order_if_empty` | `8e87084c5c3f7653` |
+| [`FeeParameterUpdate`](#feeparameterupdate) | `update_base_fee_parameters` | `304cf17590d7f22c` |
+| [`DynamicFeeParameterUpdate`](#dynamicfeeparameterupdate) | `update_dynamic_fee_parameters` | `5858b287c2925bf3` |
+| [`IncreaseObservation`](#increaseobservation) | `increase_oracle_length` | `63f91179a69ccfd7` |
+| [`GoToABin`](#gotoabin) | `go_to_a_bin` | `3b8a4c448a83b043` |
+| [`ClaimProtocolFee2Evt`](#claimprotocolfee2evt) | `claim_protocol_fee2` | `502352d3905924f5` |
+
+## Reading Events
+
+This example reads one transaction and decodes every DLMM event in it with the decoders the SDK exports. Set `SIGNATURE` to any DLMM transaction, such as a swap.
+
+```typescript
+import {
+  createSolanaRpc,
+  getBase58Encoder,
+  signature as toSignature,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
+import * as sdk from "@meteora-ag/dlmm";
+
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+
+// First 8 bytes of every Anchor event CPI instruction
+const EVENT_IX_TAG = "e445a52e51cb9a1d";
+
+const tx = await rpc
+  .getTransaction(toSignature(process.env.SIGNATURE!), {
+    commitment: "confirmed",
+    encoding: "json",
+    maxSupportedTransactionVersion: 1,
+  })
+  .send();
+if (!tx?.meta) throw new Error("Transaction not found");
+
+// Include the accounts loaded from address lookup tables
+const keys = [
+  ...tx.transaction.message.accountKeys,
+  ...(tx.meta.loadedAddresses?.writable ?? []),
+  ...(tx.meta.loadedAddresses?.readonly ?? []),
+];
+
+for (const inner of tx.meta.innerInstructions ?? []) {
+  for (const ix of inner.instructions) {
+    if (keys[ix.programIdIndex] !== sdk.LB_CLMM_PROGRAM_ADDRESS) continue;
+
+    const data: ReadonlyUint8Array = getBase58Encoder().encode(ix.data);
+    if (Buffer.from(data.slice(0, 8)).toString("hex") !== EVENT_IX_TAG) continue;
+
+    // Discriminator and fields start after the tag
+    const event = data.slice(8);
+    switch (sdk.identifyLbClmmEvent(event)) {
+      case sdk.LbClmmEvent.Swap3Evt: {
+        const swap = sdk.getSwap3EvtEventDecoder().decode(event);
+        console.log("swap", swap.lbPair, swap.excludedTransferFeeAmountOut);
+        break;
+      }
+      case sdk.LbClmmEvent.AddLiquidity: {
+        const add = sdk.getAddLiquidityEventDecoder().decode(event);
+        console.log("add", add.position, add.amounts);
+        break;
+      }
+      case sdk.LbClmmEvent.RemoveLiquidity: {
+        const remove = sdk.getRemoveLiquidityEventDecoder().decode(event);
+        console.log("remove", remove.position, remove.amounts);
+        break;
+      }
+    }
+  }
+}
+```
+
+Every event has a matching `get<Name>EventDecoder` function. For `ClaimProtocolFee2Evt`, base64-decode the `Program data:` line that the DLMM program wrote and pass the whole buffer to `getClaimProtocolFee2EvtEventDecoder`.
+
+To decode without the SDK: bytes 0 to 8 of the instruction data are the event tag, bytes 8 to 16 the discriminator and the rest the fields in Borsh, in the order of the tables below. Borsh writes integers little-endian, an `Option` as a 1-byte flag followed by the value when the flag is 1, and a `Vec` as a `u32` length followed by the items. All amounts are in atoms, the smallest unit of the mint.
 
 ## Pool Events
 
-| Event | Emitted by | Payload |
+### LbPairCreate
+
+The one event to use for pool discovery. Read fees, active bin, reserves and status from the `LbPair` account.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `LbPairCreate` | `initialize_lb_pair`, `initialize_lb_pair2`, `initialize_permission_lb_pair`, `initialize_customizable_permissionless_lb_pair`, `initialize_customizable_permissionless_lb_pair2` | LB pair address, bin step, token X mint, and token Y mint. |
-
-`LbPairCreate` is the primary pool-discovery event. It identifies the pool and token pair, while mutable pool state such as active bin, fees, reserves, rewards, oracle, and status should be read from the `LbPair` account.
-
-## Position Events
-
-| Event | Emitted by | Payload |
-| --- | --- | --- |
-| `PositionCreate` | `initialize_position`, `initialize_position2`, `initialize_position_pda`, `initialize_position_by_operator` | LB pair, position account, and owner. |
-| `PositionClose` | `close_position`, `close_position2`, `close_position_if_empty` | Position account and owner. |
-| `IncreasePositionLength` | `increase_position_length`, `increase_position_length2` | LB pair, position, owner, length added, and resize side. |
-| `DecreasePositionLength` | `decrease_position_length` | LB pair, position, owner, length removed, and resize side. |
-| `UpdatePositionOperator` | `update_position_operator` | Position, old operator, and new operator. |
-| `SetPositionPermissionlessOperationBitsEvt` | `set_permissionless_operation_bits` | Position, owner, previous permission bits, and new permission bits. |
-
-`IncreasePositionLength.side` and `DecreasePositionLength.side` are encoded resize-side values from the program IDL.
-
-## Liquidity Events
-
-| Event | Emitted by | Payload |
-| --- | --- | --- |
-| `AddLiquidity` | `add_liquidity*`, `add_liquidity*2` | LB pair, sender, position, deposited token X/Y amounts, and active bin during deposit. |
-| `RemoveLiquidity` | `remove_liquidity*`, `remove_liquidity*2`, `remove_all_liquidity` | LB pair, sender, position, withdrawn token X/Y amounts, and active bin during withdrawal. |
-| `CompositionFee` | Add-liquidity and rebalance flows when a composition fee is charged | Sender, bin id, token X/Y composition fee amounts, and protocol fee portions. |
-| `Rebalancing` | `rebalance_liquidity` | LB pair, position, owner, active bin, withdrawn amounts, added amounts, claimed fees, old and new position ranges, and claimed rewards. |
-
-`CompositionFee` can be emitted along with an add-liquidity or rebalance event. Indexers that calculate LP cost basis should process both event types for the same transaction.
+| `lb_pair` | `Pubkey` | Pool address. |
+| `bin_step` | `u16` | Price step between two bins, in basis points. |
+| `token_x` | `Pubkey` | Mint of token X. |
+| `token_y` | `Pubkey` | Mint of token Y. |
 
 ## Swap Events
 
-| Event | Emitted by | Payload |
+Every swap instruction emits all three swap events, so count only one of them. `Swap` and `Swap2Evt` are deprecated from release 0.13.1: use `Swap3Evt`. Depending on the pool collect fee mode, the fee comes out of the input or the output token. Read `fees_on_input` and `fees_on_token_x` before you add fees up.
+
+### Swap3Evt
+
+Use this event for trade history and candles. It gives both sides of each token transfer fee.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `Swap` | Every swap instruction | LB pair, user, start and end bin ids, input amount, output amount, direction, total fee, protocol fee, fee bps, and host fee. |
-| `Swap2Evt` | Every swap instruction | LB pair, user, start and end bin ids, direction, fee bps, input amount, amount left, output amount, market-maker fee, protocol fee, limit-order fee, host fee, and fee-side flags. |
-| `Swap3Evt` | Every swap instruction, from release 0.13.1 | `Swap2Evt` payload, with the input and output amounts given both before and after the token transfer fee in place of `amount_in` and `amount_out`. |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `from` | `Pubkey` | Signer of the swap. |
+| `start_bin_id` | `i32` | Active bin before the swap. |
+| `end_bin_id` | `i32` | Active bin after the swap. |
+| `swap_for_y` | `bool` | `true` swaps token X for token Y. |
+| `fee_bps` | `u128` | Total fee rate after the swap, where 1,000,000,000 is 100%. Despite the name, this is not basis points. |
+| `included_transfer_fee_amount_in` | `u64` | Amount the user transfers, before the input token transfer fee. Same as `amount_in` of `Swap2Evt`. |
+| `excluded_transfer_fee_amount_in` | `u64` | Amount that trades in the bins and reaches the pool, after the input transfer fee. Includes the trading fee when it is charged on the input. |
+| `included_transfer_fee_amount_out` | `u64` | Amount the pool transfers, before the output token transfer fee. Same as `amount_out` of `Swap2Evt`. |
+| `excluded_transfer_fee_amount_out` | `u64` | Amount the user receives, after the output token transfer fee. |
+| `amount_left` | `u64` | Part of the input bound that was not used, after the input transfer fee. `0` when an exact-in swap fills completely. |
+| `mm_fee` | `u64` | Part of the fee that goes to liquidity providers. |
+| `protocol_fee` | `u64` | Protocol part of the fee, without the host part. |
+| `limit_order_fee` | `u64` | Part of the fee that goes to the owners of the filled limit orders. |
+| `host_fee` | `u64` | Part of the fee sent to the `host_fee_in` account. `0` without one. |
+| `fees_on_input` | `bool` | `true` if the fee was taken from the input token. |
+| `fees_on_token_x` | `bool` | `true` if the fee was taken in token X. |
 
-`Swap2Evt` is the richer swap event for charting and analytics. New indexers should prefer it because it separates market-maker, protocol, limit-order, and host fee components.
+### Swap2Evt
 
-From release 0.13.1, every swap endpoint, including `swap_exact_out`, `swap_with_price_impact` and their v2 versions, also emits `Swap3Evt`, and `Swap` and `Swap2Evt` are deprecated in its favour. The program still emits all three, so indexers can move to `Swap3Evt` and keep `Swap2Evt` for swaps before the release. On Token 2022 pools with a transfer fee, `excluded_transfer_fee_amount_out` is the amount the user actually receives.
+An older event that is still emitted. Read it for swaps made before release 0.13.1, which have no `Swap3Evt`.
 
-| Field | Meaning |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `from` | `Pubkey` | Signer of the swap. |
+| `start_bin_id` | `i32` | Active bin before the swap. |
+| `end_bin_id` | `i32` | Active bin after the swap. |
+| `swap_for_y` | `bool` | `true` swaps token X for token Y. |
+| `fee_bps` | `u128` | Total fee rate after the swap, where 1,000,000,000 is 100%. Despite the name, this is not basis points. |
+| `amount_in` | `u64` | Amount the user transfers in, token transfer fee included. |
+| `amount_left` | `u64` | Part of the input bound that was not used, after the input transfer fee. `0` when an exact-in swap fills completely. |
+| `amount_out` | `u64` | Amount the pool transfers out, before the token transfer fee. |
+| `mm_fee` | `u64` | Part of the fee that goes to liquidity providers. |
+| `protocol_fee` | `u64` | Protocol part of the fee, without the host part. |
+| `limit_order_fee` | `u64` | Part of the fee that goes to the owners of the filled limit orders. |
+| `host_fee` | `u64` | Part of the fee sent to the `host_fee_in` account. `0` without one. |
+| `fees_on_input` | `bool` | `true` if the fee was taken from the input token. |
+| `fees_on_token_x` | `bool` | `true` if the fee was taken in token X. |
+
+### Swap
+
+The oldest swap event, still emitted.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `from` | `Pubkey` | Signer of the swap. |
+| `start_bin_id` | `i32` | Active bin before the swap. |
+| `end_bin_id` | `i32` | Active bin after the swap. |
+| `amount_in` | `u64` | Amount the user transfers in, token transfer fee included. |
+| `amount_out` | `u64` | Amount the pool transfers out, before the token transfer fee. |
+| `swap_for_y` | `bool` | `true` swaps token X for token Y. |
+| `fee` | `u64` | Total trading fee: liquidity provider, protocol, limit order and host parts together. |
+| `protocol_fee` | `u64` | Protocol part of the fee, without the host part. |
+| `fee_bps` | `u128` | Total fee rate after the swap, where 1,000,000,000 is 100%. Despite the name, this is not basis points. |
+| `host_fee` | `u64` | Part of the fee sent to the `host_fee_in` account. `0` without one. |
+
+## Liquidity Events
+
+### Liquidity Amounts
+
+`AddLiquidity.amounts` depends on the instruction, which matters only for a Token 2022 mint with a transfer fee:
+
+| Instruction | What `amounts` holds |
 | --- | --- |
-| `swap_for_y` | `true` means token X is swapped for token Y. `false` means token Y is swapped for token X. |
-| `start_bin_id` | Active bin before swap execution. |
-| `end_bin_id` | Active bin after swap execution. |
-| `fee_bps` | Fee rate used for the swap path. |
-| `amount_in` | Total amount paid by the user. `Swap2Evt` only. |
-| `amount_left` | Unused input amount after execution. |
-| `amount_out` | Total amount transferred to the user. `Swap2Evt` only. |
-| `included_transfer_fee_amount_in` | `Swap3Evt` only. Amount the user transfers, before the token transfer fee is deducted. Same as `amount_in`. |
-| `excluded_transfer_fee_amount_in` | `Swap3Evt` only. Amount the pool receives, after the token transfer fee is deducted. Includes the trading fee. |
-| `included_transfer_fee_amount_out` | `Swap3Evt` only. Amount the pool transfers, before the token transfer fee is deducted. Same as `amount_out`. |
-| `excluded_transfer_fee_amount_out` | `Swap3Evt` only. Amount the user receives, after the token transfer fee is deducted. |
-| `mm_fee` | Market-maker fee component. |
-| `protocol_fee` | Protocol fee component. |
-| `limit_order_fee` | Limit-order fee component. |
-| `host_fee` | Host or referral fee component. |
-| `fees_on_input` | Whether fees were collected on the input side. |
-| `fees_on_token_x` | Whether the charged fee token is token X. |
+| `add_liquidity2`, `add_liquidity_by_weight2`, `add_liquidity_by_strategy2` | What the user transferred, transfer fee included |
+| `add_liquidity_one_side_precise2` | What reached the pool, after the transfer fee |
 
-## Fee And Reward Events
+The other deposit instructions accept only SPL Token mints, which charge no transfer fee.
 
-| Event | Emitted by | Payload |
+### AddLiquidity
+
+A deposit into a position.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `ClaimFee` | `claim_fee`, `claim_fee2` | LB pair, position, owner, claimed token X fee, and claimed token Y fee. |
-| `ClaimFee2` | `claim_fee`, `claim_fee2` | `ClaimFee` payload plus active bin id. |
-| `InitializeReward` | `initialize_reward` | LB pair, reward mint, funder, reward index, and reward duration. |
-| `FundReward` | `fund_reward` | LB pair, funder, reward index, and funded amount. |
-| `ClaimReward` | `claim_reward`, `claim_reward2` | LB pair, position, owner, reward index, and claimed reward amount. |
-| `ClaimReward2` | `claim_reward`, `claim_reward2` | `ClaimReward` payload plus active bin id. |
-| `UpdateRewardDuration` | `update_reward_duration` | LB pair, reward index, old duration, and new duration. |
-| `UpdateRewardFunder` | `update_reward_funder` | LB pair, reward index, old funder, and new funder. |
-| `WithdrawIneligibleReward` | `withdraw_ineligible_reward` | LB pair, reward mint, and withdrawn amount. |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `from` | `Pubkey` | Signer that provided the tokens. It can be the position owner or its operator. |
+| `position` | `Pubkey` | Position account. |
+| `amounts` | `[u64; 2]` | Token X and token Y deposited, in that order, in atoms. See [Liquidity Amounts](#liquidity-amounts) for the transfer fee. |
+| `active_bin_id` | `i32` | Active bin of the pool when the instruction ran. |
 
-Reward indexes are limited to the two DLMM reward slots, `0` and `1`.
+### RemoveLiquidity
 
-From release 0.13.1, `initialize_reward`, `fund_reward` and `update_reward_duration` fail with `Deprecated`, so `InitializeReward`, `FundReward` and `UpdateRewardDuration` are no longer emitted. Existing liquidity mining pools still emit `ClaimReward`, `ClaimReward2`, `UpdateRewardFunder` and `WithdrawIneligibleReward`.
+A withdrawal from a position.
 
-New indexers should prefer `ClaimFee2` and `ClaimReward2` when active-bin context is useful. The program still emits the original `ClaimFee` and `ClaimReward` compatibility events.
-
-## Operator And Oracle Events
-
-| Event | Emitted by | Payload |
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `FeeParameterUpdate` | `update_base_fee_parameters` | LB pair, protocol share, base factor, and base fee power factor. |
-| `DynamicFeeParameterUpdate` | `update_dynamic_fee_parameters` | LB pair, filter period, decay period, reduction factor, variable fee control, and max volatility accumulator. |
-| `IncreaseObservation` | `increase_oracle_length` | Oracle account and new observation length. |
-| `GoToABin` | `go_to_a_bin` | LB pair, previous bin id, and target bin id. |
-| `ClaimProtocolFee2Evt` | `claim_protocol_fee2` | LB pair, receiver token account, token mint, and claimed amount. |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `from` | `Pubkey` | Signer of the withdrawal. It can be the position owner or its operator. |
+| `position` | `Pubkey` | Position account. |
+| `amounts` | `[u64; 2]` | Token X and token Y taken out of the bins, in that order, in atoms and before any token transfer fee. Claimed swap fees are not included. |
+| `active_bin_id` | `i32` | Active bin of the pool when the instruction ran. |
 
-Some operator and admin instructions update accounts without emitting a dedicated event. For those flows, use account-state indexing in addition to event indexing.
+### CompositionFee
+
+Emitted only when a deposit into the active bin changes its token mix, which works as a swap and pays a fee. Count it in the cost of the deposit in the same transaction.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `from` | `Pubkey` | Signer of the deposit. |
+| `bin_id` | `i16` | The active bin that charged the fee. |
+| `token_x_fee_amount` | `u64` | Composition fee in token X, the protocol part included. |
+| `token_y_fee_amount` | `u64` | Composition fee in token Y, the protocol part included. |
+| `protocol_token_x_fee_amount` | `u64` | Part of the token X fee that goes to the protocol. |
+| `protocol_token_y_fee_amount` | `u64` | Part of the token Y fee that goes to the protocol. |
+
+### Rebalancing
+
+One rebalance: what left the bins, what went back in and what was claimed. A rebalance emits no `AddLiquidity`, `RemoveLiquidity`, `ClaimFee` or `ClaimReward` event, so read its amounts from here.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position, who signed. |
+| `active_bin_id` | `i32` | Active bin of the pool when the instruction ran. |
+| `x_withdrawn_amount` | `u64` | Token X taken out of bins. |
+| `x_added_amount` | `u64` | Token X deposited into bins. |
+| `y_withdrawn_amount` | `u64` | Token Y taken out of bins. |
+| `y_added_amount` | `u64` | Token Y deposited into bins. |
+| `x_fee_amount` | `u64` | Swap fees claimed in token X. `0` if fees were not claimed. |
+| `y_fee_amount` | `u64` | Swap fees claimed in token Y. `0` if fees were not claimed. |
+| `old_min_id` | `i32` | Lower bin of the position before the rebalance. |
+| `old_max_id` | `i32` | Upper bin before the rebalance. |
+| `new_min_id` | `i32` | Lower bin after the rebalance. |
+| `new_max_id` | `i32` | Upper bin after the rebalance. |
+| `rewards` | `[u64; 2]` | Rewards claimed from reward slots 0 and 1. `0` if not claimed. |
+
+## Position Events
+
+### PositionCreate
+
+A new position. `initialize_position2` emits nothing when the position already exists.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the new position. |
+
+### PositionClose
+
+A closed position. `close_position_if_empty` emits it only when it really closes the account.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+
+### IncreasePositionLength
+
+A position that grew. Nothing is emitted when there is nothing to add.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+| `length_to_add` | `u16` | Number of bins added. |
+| `side` | `u8` | `0` lower side, `1` upper side. `increase_position_length2` always reports `1`. |
+
+### DecreasePositionLength
+
+A position that shrank.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+| `length_to_remove` | `u16` | Number of bins removed. |
+| `side` | `u8` | `0` lower side, `1` upper side. |
+
+### UpdatePositionOperator
+
+The position operator changed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `position` | `Pubkey` | Position account. |
+| `old_operator` | `Pubkey` | Operator before the change. The default key means there was none. |
+| `new_operator` | `Pubkey` | Operator after the change. |
+
+### SetPositionPermissionlessOperationBitsEvt
+
+The owner changed what anyone may do on the position.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+| `old_bits` | `u8` | Permission bits before the change. |
+| `new_bits` | `u8` | Permission bits after the change. Bit 0 lets anyone claim the position swap fees. |
+
+### UpdatePositionLockReleasePoint
+
+Declared in the IDL but no instruction emits it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `position` | `Pubkey` | Position account. |
+| `current_point` | `u64` | Slot or timestamp at the change. |
+| `new_lock_release_point` | `u64` | Lock release point after the change. |
+| `old_lock_release_point` | `u64` | Lock release point before the change. |
+| `sender` | `Pubkey` | Signer of the change. |
+
+## Fee and Reward Events
+
+The three reward setup events are not emitted since liquidity mining was deprecated in release 0.13.1.
+
+### ClaimFee2
+
+A swap fee claim, with the active bin.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+| `fee_x` | `u64` | Swap fees claimed in token X, before any token transfer fee. |
+| `fee_y` | `u64` | Swap fees claimed in token Y, before any token transfer fee. |
+| `active_bin_id` | `i32` | Active bin of the pool when the instruction ran. |
+
+### ClaimFee
+
+The same claim without the active bin. Both events are emitted, so count only one of them.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+| `fee_x` | `u64` | Swap fees claimed in token X, before any token transfer fee. |
+| `fee_y` | `u64` | Swap fees claimed in token Y, before any token transfer fee. |
+
+### ClaimReward2
+
+A reward claim, with the active bin.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+| `reward_index` | `u64` | Reward slot, `0` or `1`. |
+| `total_reward` | `u64` | Reward amount claimed, in atoms, before any token transfer fee. |
+| `active_bin_id` | `i32` | Active bin of the pool when the instruction ran. |
+
+### ClaimReward
+
+The same claim without the active bin. Both events are emitted, so count only one of them.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `position` | `Pubkey` | Position account. |
+| `owner` | `Pubkey` | Owner of the position. |
+| `reward_index` | `u64` | Reward slot, `0` or `1`. |
+| `total_reward` | `u64` | Reward amount claimed, in atoms, before any token transfer fee. |
+
+### UpdateRewardFunder
+
+The account allowed to fund a reward changed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `reward_index` | `u64` | Reward slot, `0` or `1`. |
+| `old_funder` | `Pubkey` | Funder before the change. |
+| `new_funder` | `Pubkey` | Funder after the change. |
+
+### WithdrawIneligibleReward
+
+Reward that no liquidity could earn was withdrawn.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `reward_mint` | `Pubkey` | Reward token mint. |
+| `amount` | `u64` | Undistributed reward withdrawn, in atoms. |
+
+### InitializeReward
+
+Only old transactions carry it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `reward_mint` | `Pubkey` | Reward token mint. |
+| `funder` | `Pubkey` | Account allowed to fund the reward. |
+| `reward_index` | `u64` | Reward slot, `0` or `1`. |
+| `reward_duration` | `u64` | Length of a reward period, in seconds. |
+
+### FundReward
+
+Only old transactions carry it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `funder` | `Pubkey` | Account that funded the reward. |
+| `reward_index` | `u64` | Reward slot, `0` or `1`. |
+| `amount` | `u64` | Amount funded. |
+
+### UpdateRewardDuration
+
+Only old transactions carry it.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `reward_index` | `u64` | Reward slot, `0` or `1`. |
+| `old_reward_duration` | `u64` | Duration before the change, in seconds. |
+| `new_reward_duration` | `u64` | Duration after the change, in seconds. |
 
 ## Limit Order Events
 
-| Event | Emitted by | Payload |
+### PlaceLimitOrderEvt
+
+A new order. Fills emit no event of their own: watch the swap events and read the order account.
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `PlaceLimitOrderEvt` | `place_limit_order` | LB pair, sender, owner, limit order account, active bin id, and place-order parameters. |
-| `CancelLimitOrderEvt` | `cancel_limit_order` | LB pair, sender, limit order account, withdrawn token X/Y amounts, active bin id, and removed bin ids. |
-| `CloseLimitOrderEvt` | `close_limit_order_if_empty` | LB pair, owner, and limit order account. |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `sender` | `Pubkey` | Signer that provided the tokens. |
+| `owner` | `Pubkey` | Owner of the order. |
+| `limit_order` | `Pubkey` | Limit order account. |
+| `active_id` | `i32` | Active bin when the order was placed. |
+| `params` | `PlaceLimitOrderParams` | The instruction argument, as sent. |
+| `params.is_ask_side` | `bool` | `true` for an ask order that deposits token X, `false` for a bid order that deposits token Y. |
+| `params.padding` | `[u8; 16]` | Unused. |
+| `params.relative_bin` | `Option<RelativeBin>` | When set, every bin ID below is an offset from the active bin. |
+| `params.relative_bin.active_id` | `i32` | Active bin the sender expected. |
+| `params.relative_bin.max_active_bin_slippage` | `i32` | Largest accepted distance between that bin and the real active bin. |
+| `params.bins` | `Vec<BinLimitOrderAmount>` | One entry per bin. |
+| `params.bins.id` | `i32` | Bin ID, or offset when `relative_bin` is set. |
+| `params.bins.amount` | `u64` | Amount for the bin, in atoms, before any token transfer fee gross-up. |
 
-`PlaceLimitOrderEvt.params` includes the side, optional relative-bin settings, and bin amount list supplied to the instruction.
+### CancelLimitOrderEvt
 
-## Declared Event Note
+Bins cancelled and tokens returned.
 
-`UpdatePositionLockReleasePoint` is declared in the IDL, but no current `lb_clmm` handler emits it. Treat it as a declared compatibility type, not an emitted event source, unless a future program version emits it.
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `from` | `Pubkey` | Owner of the order, who signed. |
+| `limit_order` | `Pubkey` | Limit order account. |
+| `amounts` | `[u64; 2]` | Token X and token Y returned: unfilled deposit, filled proceeds and fee share together, before any token transfer fee. |
+| `active_id` | `i32` | Active bin when the order was cancelled. |
+| `bins` | `Vec<i32>` | Bin IDs cancelled. |
+
+### CloseLimitOrderEvt
+
+The order account closed. Nothing is emitted when the order is not empty.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `owner` | `Pubkey` | Owner of the order. |
+| `limit_order` | `Pubkey` | Closed limit order account. |
+
+## Fee Setting, Oracle and Protocol Events
+
+### FeeParameterUpdate
+
+A pool base fee changed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `protocol_share` | `u16` | Protocol share of the trading fee, in basis points. |
+| `base_factor` | `u16` | New base factor. |
+| `base_fee_power_factor` | `u8` | New power of ten applied to the base fee. |
+
+### DynamicFeeParameterUpdate
+
+A pool variable fee setting changed.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `filter_period` | `u16` | Seconds during which the volatility reference does not move. |
+| `decay_period` | `u16` | Seconds after which the volatility reference resets to zero. |
+| `reduction_factor` | `u16` | Share of the volatility kept between the two periods, in basis points. |
+| `variable_fee_control` | `u32` | Scale of the variable fee. |
+| `max_volatility_accumulator` | `u32` | Cap of the volatility accumulator. |
+
+### IncreaseObservation
+
+The oracle holds more observations.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `oracle` | `Pubkey` | Oracle account. |
+| `new_observation_length` | `u64` | Total observation slots after the increase. |
+
+### GoToABin
+
+The active bin moved without a swap. Nothing is emitted when it was already there.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `from_bin_id` | `i32` | Active bin before the move. |
+| `to_bin_id` | `i32` | Active bin after the move. |
+
+### ClaimProtocolFee2Evt
+
+A protocol fee claim. It is written to the program log, not sent as event CPI, and is skipped when the amount is zero.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `lb_pair` | `Pubkey` | Pool address. |
+| `receiver_token_account` | `Pubkey` | Token account that received the fees. |
+| `token_mint` | `Pubkey` | Mint of the claimed token. |
+| `amount` | `u64` | Amount claimed, in atoms. |
 
 ## Indexing Notes
 
-| Use case | Event to index |
+| What you track | Events to read |
 | --- | --- |
-| Pool discovery | `LbPairCreate` |
+| New pools | `LbPairCreate` |
+| Trades, volume and candles | `Swap3Evt`, or `Swap2Evt` for swaps before release 0.13.1 |
 | Position lifecycle | `PositionCreate`, `PositionClose`, `IncreasePositionLength`, `DecreasePositionLength`, `UpdatePositionOperator`, `SetPositionPermissionlessOperationBitsEvt` |
-| LP accounting | `AddLiquidity`, `RemoveLiquidity`, `CompositionFee`, `Rebalancing` |
-| Swap history and candles | `Swap3Evt` from release 0.13.1, `Swap2Evt` before it |
-| Fees | `ClaimFee2`, `FeeParameterUpdate`, `DynamicFeeParameterUpdate` |
-| Rewards | `InitializeReward`, `FundReward`, `ClaimReward2`, `UpdateRewardDuration`, `UpdateRewardFunder`, `WithdrawIneligibleReward` |
-| Oracle and bin movement | `IncreaseObservation`, `GoToABin` |
+| LP cost basis | `AddLiquidity`, `RemoveLiquidity`, `CompositionFee`, `Rebalancing` |
+| Fee and reward income | `ClaimFee2`, `ClaimReward2`, `Rebalancing` |
 | Limit orders | `PlaceLimitOrderEvt`, `CancelLimitOrderEvt`, `CloseLimitOrderEvt` |
+
+Some changes emit no event, among them pool status changes, activation settings, preset parameters, token badges and operator accounts. Track those from the accounts themselves or from the instructions.
+
+Active bin moves through `Swap3Evt.end_bin_id` and `GoToABin.to_bin_id`. A rebalance can also resize a position, so take its range from `Rebalancing.new_min_id` and `new_max_id`.

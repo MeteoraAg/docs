@@ -1,41 +1,79 @@
 ---
 title: "DLMM TS SDK Examples"
 sidebarTitle: "Examples"
-description: "Explore TypeScript examples for DLMM swaps, liquidity, positions, fees, rewards, limit orders, and pool creation."
-llmsDescription: "Explains practical @meteora-ag/dlmm TypeScript SDK examples aligned with the ts-client source. Covers setup, swap quotes and swaps, creating positions, adding and removing liquidity, fetching user positions, claiming fees and rewards, placing and canceling limit orders, creating permissionless pools, and when to use the SDK Reference for the complete API surface."
+description: "Copy working code to swap, provide and remove liquidity, claim fees, place and cancel limit orders and create a DLMM pool."
+llmsDescription: "Explains practical @meteora-ag/dlmm TypeScript SDK examples aligned with the ts-client source. Covers setup, swap quotes and swaps, creating positions, adding and removing liquidity, fetching user positions, claiming fees and rewards, placing and canceling limit orders, creating permissionless pools and when to use the SDK Reference for the complete API surface."
 ---
 
-These examples are based on the current `ts-client` source in the DLMM SDK repository. They focus on transaction construction patterns. For the full method catalog, see the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
+One task per section, with the code to build and send it. Run the setup block first: every later block uses its names. For every method, see the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
 
 ## Setup
 
-The examples use `send(instructions, feePayer)`, the helper from [Getting Started](/developer-guides/dlmm/typescript-sdk/getting-started#send-your-first-transaction), which signs with every signer on the instructions and sends.
+This loads your wallet and one pool and defines `send`, which signs with every signer on the instructions and sends them. Put your pool address in `lbPair`.
 
 ```typescript
-import DLMM, { StrategyType } from "@meteora-ag/dlmm";
+import DLMM, { NATIVE_MINT, StrategyType } from "@meteora-ag/dlmm";
 import {
   address,
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
   createKeyPairSignerFromBytes,
   createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
   generateKeyPairSigner,
+  getSignatureFromTransaction,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
 } from "@solana/kit";
 
 const rpc = createSolanaRpc(process.env.RPC_URL!);
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+
 const user = await createKeyPairSignerFromBytes(
   new Uint8Array(JSON.parse(process.env.PRIVATE_KEY!)),
 );
-const lbPair = address("...");
-
+const lbPair = address("POOL_ADDRESS");
 const pool = await DLMM.create(rpc, lbPair, {
   cluster: "mainnet-beta",
 });
+
+async function send(
+  instructions: Instruction[],
+  feePayer: TransactionSigner,
+  computeUnitLimit = 400_000,
+) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => setTransactionMessageComputeUnitLimit(computeUnitLimit, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+
+  return getSignatureFromTransaction(transaction);
+}
 ```
 
-Use `cluster: "devnet"` for devnet. The SDK defaults to the public DLMM program ID; only pass a custom `programAddress` when Meteora has provided a compatible deployment or test harness.
+Use `cluster: "devnet"` and a devnet RPC to try these on devnet. Pass a custom `programAddress` only when Meteora has given you a compatible deployment or test setup.
 
-## Quote And Swap
+## Quote and Swap
 
-The swap flow is:
+Swap when you hold one token of the pool and want the other. The quote sets the smallest output you accept, so send soon after you quote. The flow is:
 
 1. Load the pool.
 2. Fetch bin arrays in the swap direction.
@@ -79,9 +117,9 @@ await send(instructions, user);
   Use `quote.consumedInAmount` when partial fill is enabled. It may be lower than your requested input amount if the pool cannot consume the full input under the quote constraints.
 </Tip>
 
-## Create A Position And Add Liquidity
+## Create a Position and Add Liquidity
 
-For most LP flows, initialize the position and add liquidity in one transaction. The SDK initializes required bin arrays and token accounts when needed.
+Do this to start providing liquidity. One transaction creates the position and deposits into it, along with any missing bin arrays and token accounts. A new position pays rent, which you get back when you close it.
 
 ```typescript
 const activeBin = await pool.getActiveBin();
@@ -105,9 +143,11 @@ const createPosition = await pool.initializePositionAndAddLiquidityByStrategy({
 await send(createPosition.instructions, user);
 ```
 
-Use `StrategyType.Spot`, `StrategyType.BidAsk`, or `StrategyType.Curve` depending on the distribution you want. The product-level behavior of these strategies is covered in [DLMM Strategies and Use Cases](/core-products/dlmm/strategies-and-use-cases).
+Pick `StrategyType.Spot`, `StrategyType.Curve` or `StrategyType.BidAsk` for the shape you want. [DLMM Strategies and Use Cases](/core-products/dlmm/strategies-and-use-cases) compares them.
 
-## Add Liquidity To An Existing Position
+## Add Liquidity to an Existing Position
+
+Use this to top up a position you already have. The bin range must stay inside the position.
 
 ```typescript
 const addLiquidity = await pool.addLiquidityByStrategy({
@@ -125,9 +165,11 @@ const addLiquidity = await pool.addLiquidityByStrategy({
 await send(addLiquidity.instructions, user);
 ```
 
-For large ranges, use `addLiquidityByStrategyChunkable` or the multiple-position helpers documented in the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
+For a wide range, use `addLiquidityByStrategyChunkable` or the helpers for several positions in the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
 
 ## Fetch User Positions
+
+Read the positions of a wallet in this pool, with their amounts and pending fees.
 
 ```typescript
 const { userPositions } = await pool.getPositionsByUserAndLbPair(user.address);
@@ -139,11 +181,11 @@ for (const userPosition of userPositions) {
 }
 ```
 
-Use `DLMM.getAllLbPairPositionsByUser(rpc, user.address, opt)` when you need all DLMM positions for a wallet across pools.
+For the positions of a wallet in every pool, use `DLMM.getAllLbPairPositionsByUser(rpc, user.address, opt)`.
 
-## Remove Liquidity, Claim, And Close
+## Remove Liquidity, Claim and Close
 
-`removeLiquidity` returns one or more instruction groups because wide positions may need chunking. Send each group as its own transaction.
+`removeLiquidity` returns one or more groups of instructions, because a wide position may not fit in one transaction. Send each group as its own transaction.
 
 ```typescript
 const removals = await pool.removeLiquidity({
@@ -160,9 +202,11 @@ for (const { instructions } of removals) {
 }
 ```
 
-`bps: 10_000` removes 100% of liquidity. Set `shouldClaimAndClose` only when the position should claim accrued fees/rewards and close after the remove flow.
+`bps: 10_000` removes 100% of liquidity. Set `shouldClaimAndClose` to also claim the fees and rewards and close the position.
 
-## Claim Fees And Rewards
+## Claim Fees and Rewards
+
+Swap fees stay in the position until you claim them. Run this before you remove the position, or whenever you want the fees. It throws when there is nothing to claim.
 
 ```typescript
 const claimPosition = await pool.getPosition(position.address);
@@ -177,11 +221,18 @@ for (const { instructions } of claims) {
 }
 ```
 
-Use `claimSwapFee`, `claimAllSwapFee`, `claimLMReward`, `claimAllLMRewards`, `claimAllRewards`, or `claimAllRewardsByPosition` depending on whether you are claiming one position, one reward index, or a wallet-wide set of positions.
+| To claim | Use |
+| --- | --- |
+| Swap fees of one position | `claimSwapFee` |
+| Swap fees of several positions | `claimAllSwapFee` |
+| Liquidity mining rewards of one position | `claimLMReward` |
+| Liquidity mining rewards of several positions | `claimAllLMRewards` |
+| Fees and rewards of one position | `claimAllRewardsByPosition` |
+| Fees and rewards of several positions | `claimAllRewards` |
 
-## Place A Limit Order
+## Place a Limit Order
 
-Limit orders deposit token X on the ask side and token Y on the bid side. The SDK creates missing bin arrays, initializes bitmap extension accounts when needed, wraps SOL when needed, and builds the `place_limit_order` instruction.
+Use a limit order to buy or sell at chosen prices without managing a position. It needs a limit order pool. An ask order deposits token X, a bid order deposits token Y. The SDK also creates missing bin arrays and the bitmap extension, and wraps SOL when needed.
 
 ```typescript
 const limitOrder = await generateKeyPairSigner();
@@ -207,7 +258,7 @@ const placeOrder = await pool.placeLimitOrder({
 await send(placeOrder.instructions, user);
 ```
 
-Before placing a limit order into existing bins, check whether the bins already contain pending limit order liquidity on the opposite side:
+Before you place an order into existing bins, read them to see whether they already hold orders on the opposite side:
 
 ```typescript
 const { bins } = await pool.getBinsBetweenLowerAndUpperBound(
@@ -216,7 +267,7 @@ const { bins } = await pool.getBinsBetweenLowerAndUpperBound(
 );
 ```
 
-Cancel by reading non-empty order bins and passing those bin IDs:
+To cancel, read the bins of the order that are not empty and pass their IDs. This is also how you collect a filled order:
 
 ```typescript
 const { limitOrderData } = await pool.getLimitOrder(limitOrder.address);
@@ -234,14 +285,11 @@ const cancelOrder = await pool.cancelLimitOrder({
 await send(cancelOrder.instructions, user);
 ```
 
-## Create A Permissionless V2 Pool
+## Create a Permissionless Pool
 
-Use `createLbPair2` for new permissionless pools. It reads `PresetParameter2`, supports SPL Token and Token 2022, and derives the pool PDA from the preset and token pair.
+Use `createLbPair2` for new permissionless pools. There is one pool per preset and token pair. It reads `PresetParameter2`, supports SPL Token and Token 2022 and derives the pool PDA from the preset and token pair.
 
 ```typescript
-import DLMM, { NATIVE_MINT } from "@meteora-ag/dlmm";
-import { address } from "@solana/kit";
-
 const tokenX = address("...");
 const tokenY = NATIVE_MINT;
 const presetAddress = address("...");
@@ -273,6 +321,17 @@ const createPool = await DLMM.createLbPair2(
 await send(createPool.instructions, user);
 ```
 
-From program release 0.13.1, pool creation fails with `Deprecated` when the preset's `concreteFunctionType` is `ConcreteFunctionType.LiquidityMining`, so pick a `PresetParameter2` whose `concreteFunctionType` is `ConcreteFunctionType.LimitOrder`.
+Pool creation fails with `Deprecated` when the preset's `concreteFunctionType` is `ConcreteFunctionType.LiquidityMining`, so pick a `PresetParameter2` whose `concreteFunctionType` is `ConcreteFunctionType.LimitOrder`.
 
-Use `createCustomizablePermissionlessLbPair2` when the creator must configure activation behavior, base fee parameters, `ConcreteFunctionType`, or `CollectFeeMode`.
+To set the activation, base fee and `CollectFeeMode` yourself, use `createCustomizablePermissionlessLbPair2`.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/reference">
+    Every method and helper, with signatures.
+  </Card>
+  <Card title="Program Events" icon="bell" iconType="solid" href="/developer-guides/dlmm/program/events">
+    Confirm what your transaction did.
+  </Card>
+</CardGroup>
