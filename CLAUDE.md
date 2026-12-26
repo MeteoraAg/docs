@@ -34,11 +34,16 @@ Core products documented:
 - Config: docs.json for navigation, theme, settings
 - Components: Mintlify components (Card, CardGroup, Steps, Note, Warning, Info, etc.)
 - Organization:
-  - `/overview` - Product overviews and concepts
-  - `/developer-guide` - Integration guides and technical docs
-  - `/anti-sniper-suite` - Anti-bot toolkit documentation
-  - `/legal` - Terms of service
-  - `/resources` - Community tools and dashboards
+  - `/get-started` - Introduction and program IDs
+  - `/user-guides` - Guides to the Meteora app
+  - `/core-products` - DLMM, DLMM Pro, DAMM v2 and DBC
+  - `/helper-products` - Alpha Vault, Dynamic Fee Sharing, Presale Vault and Zap
+  - `/legacy-products` - DAMM v1, Dynamic Vault and Stake2Earn
+  - `/developer-guides` - Programs, SDKs, APIs and changelogs for each product
+  - `/invent` - Meteora Invent
+  - `/agents` - Docs for AI agents
+  - `/protocol` - MET token and protocol revenues
+  - `/resources` - Audits, security, legal and brand kit
 
 ## Content strategy
 
@@ -150,6 +155,10 @@ For concept pages:
 - Full URLs for external resources
 - Link to GitHub repos for SDKs
 - Reference API docs where relevant
+
+### Moving or deleting pages
+
+A page's URL comes from its file path. An API endpoint's URL comes from its tag and summary in `openapi.json`. When you change or remove either one, add a redirect from the old URL to `redirects` in `docs.json` in the same pull request. The Redirects check fails without it.
 
 ## Common documentation patterns
 

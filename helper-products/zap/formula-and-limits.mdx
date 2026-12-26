@@ -2,10 +2,10 @@
 title: "Zap Formulas and Limits"
 sidebarTitle: "Formulas and Limits"
 description: "Review the formulas, units, rounding behavior, and limits used by the Zap program."
-llmsDescription: "Formula and limits reference for Meteora Zap. Covers Zap Out percentage and max swap amount, payload amount replacement, ledger balance deltas, DAMM v2 sqrt price slippage in basis points with ceiling rounding, DAMM v2 surplus-side swap search, transfer-fee-excluded amounts, DLMM bin range calculations, active-bin side selection through favor_x_in_active_id, Spot, Curve, and BidAsk strategy behavior, and key validation limits."
+llmsDescription: "Formula and limits reference for Meteora Zap. Covers Zap Out percentage and max swap amount, payload amount replacement at the offset Zap derives for the route, ledger balance deltas, DAMM v2 sqrt price slippage in basis points with ceiling rounding at the first add liquidity and after the swap, DAMM v2 minimum liquidity, DAMM v2 surplus-side swap search, transfer-fee-excluded amounts, the DLMM Pro multiplier, tick slippage, leftover ranges and range limits, crossed limit order amounts, DLMM bin range calculations, active-bin side selection through favor_x_in_active_id, Spot, Curve, and BidAsk strategy behavior, and key validation limits."
 ---
 
-Zap uses integer arithmetic and delegates most AMM math to DAMM v2 or DLMM. This page covers the calculations Zap performs directly.
+Zap uses integer arithmetic and delegates most AMM math to DAMM v2, DLMM, or DLMM Pro. This page covers the calculations Zap performs directly.
 
 ## Zap Out Amount
 
@@ -34,9 +34,15 @@ For `percentage = 100`, Zap uses the full balance increase before applying the m
 | `percentage` | Must be `1` through `100`. |
 | `max_swap_amount` | Caps the calculated swap amount. |
 | `payload_data` | Must contain at least the first 8 discriminator bytes for the route check. |
-| `offset_amount_in` | Must allow 8 bytes to fit inside `payload_data`. |
+| `offset_amount_in` | Ignored. Zap derives the offset of the amount field from the route, and 8 bytes must fit inside `payload_data` at that offset. |
 
 Zap writes the final swap amount into `payload_data` as a little-endian `u64`.
+
+| Route | Amount offset |
+| --- | --- |
+| DAMM v2 swap, DLMM `swap2`, DLMM Pro swap, Jupiter v6 `route_v2` | `8` |
+| Jupiter v6 `shared_accounts_route_v2` | `9` |
+| Jupiter v6 `route`, `shared_accounts_route` | `payload_data.length - 19` |
 
 ## Ledger Delta Updates
 
@@ -62,7 +68,7 @@ The balance delta uses saturating subtraction, so if the current token balance i
 
 ## Transfer-Fee-Excluded Amounts
 
-Zap In uses transfer-fee-excluded token amounts when calculating DAMM v2 liquidity and DLMM strategy parameters:
+Zap In uses transfer-fee-excluded token amounts when calculating DAMM v2 liquidity, DLMM strategy parameters, and the DLMM Pro multiplier:
 
 ```math
 \text{net amount} = \text{gross amount} - \text{transfer fee}
@@ -72,24 +78,35 @@ For SPL Token mints and Token 2022 mints without a transfer fee extension, the t
 
 ## DAMM v2 Price Slippage
 
-DAMM v2 Zap In checks the pool sqrt price after the optional balancing swap:
+DAMM v2 Zap In compares the pool sqrt price with the caller's `pre_sqrt_price` twice, before the first add liquidity and after the optional balancing swap:
 
 ```math
 \text{sqrt price change bps}
 =
 \left\lceil
-\frac{|\text{post sqrt price} - \text{pre sqrt price}| \times 10{,}000}
+\frac{|\text{pool sqrt price} - \text{pre sqrt price}| \times 10{,}000}
 {\text{pre sqrt price}}
 \right\rceil
 ```
 
-The instruction fails if:
+The instruction fails with `ExceededSlippage` if the change is above the bound of that check:
+
+| Check | Bound |
+| --- | --- |
+| Before the first add liquidity | `max_sqrt_price_change_bps` |
+| After the balancing swap | `max_sqrt_price_post_swap_change_bps` |
+
+Both bounds are supplied by the caller as a `u32`. The second check only runs when Zap swaps through the pool. The deprecated `zap_in_damm_v2` uses `max_sqrt_price_change_bps` for both checks.
+
+## DAMM v2 Minimum Liquidity
+
+`zap_in_damm2` takes an optional `min_liquidity`. The instruction fails with `InsufficientLiquidity` if:
 
 ```math
-\text{sqrt price change bps} > \text{max sqrt price change bps}
+\text{liquidity added to the position} < \text{min liquidity}
 ```
 
-`max_sqrt_price_change_bps` is supplied by the caller as a `u32`.
+The liquidity added is the total of both add-liquidity calls, so the bound covers the result of the whole deposit. It still applies when Zap skips the balancing swap.
 
 ## DAMM v2 Surplus-Side Swap
 
@@ -159,14 +176,97 @@ The computed signed parameters are stored as absolute `u64` values plus a bit fl
   Zap's DLMM strategy math is parameter generation for DLMM `rebalance_liquidity`. DLMM still performs its own validation and liquidity accounting during the CPI.
 </Note>
 
+## DLMM Pro Multiplier
+
+DLMM Pro Zap In receives the position as tick ranges with a weight each. Zap sizes the deposit with one multiplier:
+
+```math
+\text{liquidity}_i = \text{multiplier} \times \text{weight}_i
+```
+
+The multiplier is the largest one whose deposit into every range fits both ledger amounts, after transfer fees. The side that runs out first is used up, to rounding dust of at most `n + 2` units for `n` ranges. Which token a range takes depends on the pool tick:
+
+| Range | Token it takes |
+| --- | --- |
+| Fully above the pool tick | Token X only. |
+| Contains the pool tick | Token X above the price and token Y below it. |
+| Fully below the pool tick | Token Y only. |
+
+The instruction fails with `ZeroLiquidity` when the multiplier is `0`, and with `ExceededSlippage` when it is below the caller's `min_multiplier`.
+
+## DLMM Pro Tick Slippage
+
+The ranges are absolute tick IDs built against `current_tick_id`. The instruction fails with `ExceededSlippage` if:
+
+```math
+|\text{pool tick} - \text{current tick id}| > \text{max tick slippage}
+```
+
+`max_tick_slippage` alone does not bound the multiplier. When a range bound sits within a few ticks of the price, a move inside a single tick can change the multiplier many times over, so set `min_multiplier` from the quoted multiplier.
+
+## DLMM Pro Leftover Ranges
+
+With leftover ranges, what is left of the other side after the balanced deposit goes into one single-sided range: above the price for token X, below it for token Y. With a relative inner bound, the bound follows the pool tick at execution:
+
+```math
+\text{inner tick}_x = \text{align}(\text{pool tick}) + (\text{inner tick id} + 1) \times \text{tick spacing}
+```
+
+```math
+\text{inner tick}_y = \text{align}(\text{pool tick}) - \text{inner tick id} \times \text{tick spacing}
+```
+
+`align` rounds down to the tick spacing. The leftover is sized from an upper bound of what the shape ranges take, so up to about `n` more units stay in the ledger than strictly needed.
+
+| DLMM Pro limit | Value |
+| --- | --- |
+| Position ranges | `45`, shape ranges plus one with leftover ranges. |
+| Range weight | `1` through `255`. |
+| Tick bounds | `-443636` through `443636`. |
+| New tick arrays per transaction | About `20`. |
+| Tick arrays per transaction | About `42`. |
+
+## Crossed Limit Order Amounts
+
+A crossed limit order swaps `amount` up to the price of `tick_id`, then places the remainder:
+
+```math
+\text{remainder} = \text{amount} - \text{filled amount}
+```
+
+```math
+\text{order amount} = \text{remainder} - \text{transfer fee}
+```
+
+The filled amount is what left the user's input token account during the swap. The swap is skipped when the price has already reached `tick_id`:
+
+| Side | Swap is skipped when |
+| --- | --- |
+| Ask | `tick_id` is above the pool tick. |
+| Bid | `tick_id` is at or below the pool tick. |
+
+| Remainder | Result |
+| --- | --- |
+| `0` | The order is filled. No limit order is placed. |
+| Above `0`, pool tick reached `tick_id` | The order amount is placed as a limit order at `tick_id`. |
+| Above `0`, pool tick short of `tick_id` | No order is placed. The instruction fails unless `allow_partial_fill` is set and the swap filled some input. |
+| Order amount is `0` after the transfer fee | No order is placed. The instruction fails when nothing was filled. |
+
 ## Error Conditions
 
 | Error | Common cause |
 | --- | --- |
-| `InvalidZapOutParameters` | Zap Out percentage is `0` or greater than `100`. |
+| `InvalidZapOutParameters` | Zap Out percentage is `0` or greater than `100`, or the payload is shorter than the 8-byte discriminator. |
 | `AmmIsNotSupported` | Zap Out program/discriminator pair is not whitelisted. |
-| `InvalidOffset` | `offset_amount_in + 8` exceeds payload length. |
+| `InvalidOffset` | The derived amount offset plus 8 bytes exceeds payload length. |
 | `InvalidPosition` | New DLMM position account is already initialized or is the owner/rent payer account. |
-| `ExceededSlippage` | DAMM v2 sqrt price moved beyond `max_sqrt_price_change_bps`. |
+| `ExceededSlippage` | DAMM v2 sqrt price moved beyond `max_sqrt_price_change_bps` or `max_sqrt_price_post_swap_change_bps`, the DLMM Pro pool tick moved beyond `max_tick_slippage`, or the DLMM Pro multiplier is below `min_multiplier`. |
 | `InvalidDlmmZapInParameters` | `min_delta_id > max_delta_id`. |
 | `UnsupportedFeeMode` | DAMM v2 fee mode cannot be handled by Zap's swap amount calculation. |
+| `InvalidDlmmProZapInParameters` | Empty or too many ranges, an inverted or out-of-bounds range, a weight of `0`, or an invalid leftover range. |
+| `ZeroLiquidity` | DLMM Pro Zap In amounts are too small to add any liquidity. |
+| `MissingDlmmProTickArray` | A DLMM Pro tick array the position or the crossed limit order needs is not passed. |
+| `InvalidDlmmProCrossedLimitOrderParameters` | `amount` is `0`, `tick_id` is not a multiple of the tick spacing, or the transfer-hook slices are invalid. |
+| `TickIdNotReached` | The crossed limit order swap stopped short of `tick_id`. |
+| `OrderAmountIsZero` | Nothing is filled and the order amount after the transfer fee is `0`. |
+| `InsufficientLiquidity` | DAMM v2 Zap In added less liquidity than `min_liquidity`. |

@@ -2,7 +2,7 @@
 title: "DAMM v2 Rust Integration CPI"
 sidebarTitle: "CPI"
 description: "Learn how to plan DAMM v2 Anchor CPI integrations with cp-amm accounts, remaining accounts, generated clients, failures, and tests."
-llmsDescription: "Explains DAMM v2 Rust CPI integration for programs that call the public Meteora cp-amm program. Covers program ID, generated bindings, CPI instruction scope, account planning for swaps, liquidity, claims, locks, rewards, and pool creation, event CPI accounts, rate-limiter instructions-sysvar remaining account behavior, Token 2022 token program handling, position NFT ownership checks, common CPI failures, best practices, generated-client guidance, references, and testing with localnet, devnet, and simulation workflows."
+llmsDescription: "Explains DAMM v2 Rust CPI integration for programs that call the public Meteora cp-amm program. Covers program ID, generated bindings, CPI instruction scope, account planning for swaps, liquidity, claims, locks, rewards, and pool creation, event CPI accounts, rate-limiter swap account requirements before and from release 0.2.6, access-registry token badge remaining accounts, Token 2022 token program handling, position NFT ownership checks, common CPI failures, best practices, generated-client guidance, references, and testing with localnet, devnet, and simulation workflows."
 ---
 
 Use CPI when your Solana program must call DAMM v2 directly, for example to swap, add or remove liquidity, claim fees or rewards, or manage a DAMM v2 position as part of a larger protocol instruction.
@@ -25,7 +25,7 @@ The public program ID is the same for mainnet and devnet.
 Prefer generated CPI bindings from the `cp-amm` IDL. The handlers use Anchor accounts, optional accounts, generated instruction args, `#[event_cpi]`, and a custom optimized swap entrypoint with Anchor fallback.
 
 <Warning>
-  Do not hand-type account order from memory. Generate bindings or compare against SDK-built instructions. Most CPI failures come from one misplaced optional account, event authority account, position NFT account, token program, or rate-limiter remaining account.
+  Do not hand-type account order from memory. Generate bindings or compare against SDK-built instructions. Most CPI failures come from one misplaced optional account, event authority account, position NFT account, token program, or, before release 0.2.6, rate-limiter remaining account.
 </Warning>
 
 The public integration contract is:
@@ -58,11 +58,11 @@ For off-chain apps, bots, and launch scripts, the TypeScript SDK is usually simp
 | Flow | Required planning |
 | --- | --- |
 | Swap | Pool authority, pool, user input/output token accounts, vaults, mints, payer, token programs, optional referral token account |
-| Rate-limiter swap | For existing rate-limiter pools, add the instructions sysvar as the first remaining account when the rate limiter is active |
+| Rate-limiter swap | Before release 0.2.6, add the instructions sysvar as the first remaining account for existing rate-limiter pools when the rate limiter is active. From release 0.2.6, these swaps take no remaining accounts. |
 | Add/remove liquidity | Pool, position, user token accounts, vaults, mints, position NFT token account, owner signer, token programs |
 | Claim fees | Position NFT ownership, destination token accounts, pool vaults, token programs |
 | Claim rewards | Reward vault and reward mint/program for the reward index |
-| Pool creation | Correct pool PDA, vault PDAs, position NFT mint/account, token programs, rent/system accounts, and config where applicable. When mint validation is not skipped, include token badge remaining accounts at index `0` (token A) and index `1` (token B). |
+| Pool creation | Correct pool PDA, vault PDAs, position NFT mint/account, token programs, rent/system accounts, and config where applicable. When mint validation is not skipped, include token badge remaining accounts at index `0` (token A) and index `1` (token B). From release 0.2.6, pass the access-registry badge. The legacy cp-amm badge is still accepted during the transition. |
 
 Read token mint and vault addresses from pool state whenever possible. Avoid reconstructing token A/B assumptions from user input alone.
 
@@ -79,13 +79,15 @@ Keep these accounts in the generated order. They are part of Anchor's account va
 
 ## Remaining Accounts
 
-Rate-limiter pools reject swaps that do not include the instructions sysvar because the program validates single-swap behavior for that pool in the transaction. This remaining-account requirement applies to existing rate-limiter pools. New configs and new pools cannot use `BaseFeeMode::RateLimiter`.
+Before release 0.2.6, rate-limiter pools reject swaps that do not include the instructions sysvar because the program validates single-swap behavior for that pool in the transaction. This remaining-account requirement applies to existing rate-limiter pools. New configs and new pools cannot use `BaseFeeMode::RateLimiter`.
 
 ```rust
 solana_program::sysvar::instructions::ID
 ```
 
-For `swap` and `swap2`, the optimized swap path expects the fixed swap account list plus remaining accounts. For existing rate-limiter pools, if the rate limiter is active, put the instructions sysvar as the first remaining account. Normal non-rate-limiter swaps do not need remaining accounts.
+From release 0.2.6, swaps on these pools take no remaining accounts, and several swaps to the same pool can share a transaction.
+
+For `swap` and `swap2`, the optimized swap path expects the fixed swap account list. Before release 0.2.6, put the instructions sysvar as the first remaining account for existing rate-limiter pools when the rate limiter is active. From release 0.2.6, no swap needs remaining accounts.
 
 Token 2022 transfer-hook accounts are not a general DAMM v2 CPI surface. DAMM v2 accepts Transfer Hook permissionlessly only when both the hook program ID and authority are unset. Mints outside that allowlist need a token badge to pass mint validation, but DAMM v2 still does not forward transfer-hook extra accounts on transfers. See [Token 2022 support](/core-products/damm-v2/token-2022-support).
 
@@ -126,8 +128,8 @@ For generated Anchor CPI, the account set mirrors `SwapCtx`:
 | `ConstraintHasOne` | The pool, position, vault, or mint account does not match the `has_one` relationships in the account struct. Read vaults and mints from pool state instead of reconstructing them from user input. |
 | `ConstraintTokenMint` / `ConstraintTokenTokenProgram` | A vault or token program does not match the mint and token program expected by the pool. Token A and token B can use different token programs. |
 | `AccountNotSigner` | The expected `payer` or `owner` was not a signer. If your program signs with a PDA, forward the correct signer seeds. |
-| `FailToValidateSingleSwapInstruction` | An existing rate-limiter swap is missing the instructions sysvar, the sysvar is not the first remaining account, the transaction includes another swap for the same pool, or the CPI stack is deeper than the rate-limiter path allows. |
-| `UnsupportedSysvar` | The first remaining account for an active rate-limiter swap is not `solana_program::sysvar::instructions::ID`. |
+| `FailToValidateSingleSwapInstruction` | Before release 0.2.6, an existing rate-limiter swap is missing the instructions sysvar, the sysvar is not the first remaining account, the transaction includes another swap for the same pool, or the CPI stack is deeper than the rate-limiter path allows. Not returned from release 0.2.6. |
+| `UnsupportedSysvar` | Before release 0.2.6, the first remaining account for an active rate-limiter swap is not `solana_program::sysvar::instructions::ID`. Not returned from release 0.2.6. |
 | `ExceededSlippage` | The quote is stale, bounds are too tight, or Token 2022 transfer fees were not included in the add, remove, or swap thresholds. |
 | `AmountIsZero` / `InvalidParameters` | Input amount, liquidity delta, or the rounded token amount is zero. This can happen with very small liquidity changes. |
 | `PoolDisabled` | The pool status or access validator does not allow the requested action, such as swap, add liquidity, remove liquidity, or lock. |
@@ -135,7 +137,7 @@ For generated Anchor CPI, the account set mirrors `SwapCtx`:
 | `PositionIsNotEmpty` | `close_position` was called before all liquidity, fees, rewards, and locks were cleared. |
 | `InvalidRewardIndex` / `RewardUninitialized` / `InvalidRewardVault` | The reward index is outside `NUM_REWARDS`, the reward slot has not been initialized, or the vault does not match pool reward state. |
 | `RewardVaultFrozenSkipRequired` | The reward vault is frozen and `claim_reward` was called without the skip flag. |
-| `InvalidTokenBadge` | Pool creation, reward initialization, or Token 2022 mint handling requires a token badge account that was missing or did not match the mint. |
+| `InvalidTokenBadge` | Pool creation, reward initialization, or Token 2022 mint handling requires a token badge account that was missing or did not match the mint. From release 0.2.6, pass the access-registry badge. The legacy cp-amm badge is still accepted during the transition. |
 | `UnsupportNativeMintToken2022` | The native mint was supplied through Token 2022. A token badge and `CreatePoolWithoutMintValidation` cannot override this. Use the normal wrapped SOL mint and token program path. |
 | `DeprecatedBaseFeeMode` | New config or new pool creation used `BaseFeeMode::RateLimiter`. Existing rate-limiter pools are unaffected. |
 | `InvalidConfigPermission` | Non-zero config `permission` was set on a public config, or permission bits are outside the defined `ConfigPermission` range. |
@@ -150,10 +152,10 @@ For generated Anchor CPI, the account set mirrors `SwapCtx`:
 | Forward generated order | Use generated bindings or compare your account metas against an SDK-built instruction. The main accounts, optional accounts, and event CPI accounts must stay in the generated order. |
 | Read pool state first | Use pool state for token mints, vaults, token flags, collect-fee mode, layout version, activation type, and reward vaults. Do not infer token A/B ordering from user input. |
 | Include event CPI accounts | Most user-facing handlers use `#[event_cpi]`; keep `event_authority` and `program` after the primary accounts as generated by Anchor. |
-| Plan rate-limiter swaps | Detect existing rate-limiter pools off-chain. Include the instructions sysvar as the first remaining account and avoid batching multiple swaps for the same pool in one transaction. New configs and new pools cannot use `RateLimiter`. |
-| Avoid deep CPI nesting for rate-limiter swaps | The rate-limiter validation rejects some deeper CPI stacks. Prefer a direct CPI from your program to `cp-amm` for those pools. |
+| Plan rate-limiter swaps | Before release 0.2.6, detect existing rate-limiter pools off-chain, include the instructions sysvar as the first remaining account, and avoid batching multiple swaps for the same pool in one transaction. From release 0.2.6, these swaps take no remaining accounts and several swaps to the same pool can share a transaction. New configs and new pools cannot use `RateLimiter`. |
+| Avoid deep CPI nesting for rate-limiter swaps | Before release 0.2.6, the rate-limiter validation rejects some deeper CPI stacks, so prefer a direct CPI from your program to `cp-amm` for those pools. This no longer applies from release 0.2.6. |
 | Handle token programs per mint | Token A and token B can be SPL Token or Token 2022 independently. Pass the token program that owns each mint and vault. |
-| Plan Token 2022 mint validation | Transfer Hook is permissionless only when both the hook program ID and authority are unset. Other Token 2022 extensions need a token badge for pool creation or reward init, unless the private config has `CreatePoolWithoutMintValidation`. `initialize_customizable_pool` always validates. Token-2022 wrapped SOL is still rejected. Do not forward transfer-hook account sets as a DLMM-style remaining-account slice; DAMM v2 does not consume them. |
+| Plan Token 2022 mint validation | Transfer Hook is permissionless only when both the hook program ID and authority are unset. Other Token 2022 extensions need a token badge (from release 0.2.6, the access-registry badge) for pool creation or reward init, unless the private config has `CreatePoolWithoutMintValidation`. `initialize_customizable_pool` always validates. Token 2022 wrapped SOL is still rejected. Do not forward transfer-hook account sets as a DLMM-style remaining-account slice; DAMM v2 does not consume them. |
 | Verify position NFT authority | The position NFT token account must have amount `1` and match `position.nft_mint`. The NFT holder can sign. A delegate can sign `add_liquidity`, `remove_liquidity`, `remove_all_liquidity`, `claim_position_fee`, `claim_reward`, `lock_position`, `lock_inner_position`, and `permanent_lock_position` when `delegate_permission` allows it and `delegated_amount` is `0`. `close_position`, `split_position`, and `split_position2` require the NFT holder. The signer account on the delegated instructions is `signer`. |
 | Refresh lock and vesting state | For remove, close, split, and merge-style flows, load current slot or timestamp and include vesting state expected by your wrapper before deciding what liquidity is unlocked. |
 | Account for Token 2022 transfer fees | Add-liquidity thresholds are maximum included-fee amounts; remove-liquidity thresholds are minimum post-fee amounts. Quote with mint and epoch data before building CPI inputs. |

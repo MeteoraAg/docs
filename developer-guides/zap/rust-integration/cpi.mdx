@@ -2,7 +2,7 @@
 title: "Zap CPI Integration"
 sidebarTitle: "CPI"
 description: "Learn how to call Zap instructions through Rust CPI, pass ledger and downstream accounts, and handle zap-out payload constraints."
-llmsDescription: "Explains Rust CPI integration for the Meteora Zap Anchor program. Covers generating bindings with Anchor declare_program! from the published IDL, the IDL type names that contain :: and do not compile as Rust identifiers, zap::cpi calls, constructing account contexts for zap_out, ledger management, DAMM v2 zap in, DLMM initialized and uninitialized zap in, payload whitelisting, remaining account ordering, signer requirements, downstream event authority accounts, Token 2022 considerations, and testing guidance."
+llmsDescription: "Explains Rust CPI integration for the Meteora Zap Anchor program. Covers generating bindings with Anchor declare_program! from the published IDL, the IDL type names that contain :: and do not compile as Rust identifiers, zap::cpi calls, constructing account contexts for zap_out, ledger management, DAMM v2 zap in with zap_in_damm2, DLMM initialized and uninitialized zap in, DLMM Pro zap in, crossed limit orders on DLMM Pro, payload whitelisting, remaining account ordering, signer requirements, downstream event authority accounts, Token 2022 considerations, and testing guidance."
 ---
 
 Use CPI when your Solana program needs to call Zap directly. Most client apps should use the TypeScript SDK instead because Zap flows require careful transaction ordering, token account setup, and downstream remaining accounts.
@@ -76,10 +76,12 @@ The remaining accounts are forwarded by Zap to the whitelisted downstream swap i
 | `cpi::set_ledger_balance` | `SetLedgerBalance` | `amount`, `is_token_a` | Writes a direct token A/X or token B/Y amount. |
 | `cpi::update_ledger_balance_after_swap` | `UpdateLedgerBalanceAfterSwap` | `pre_source_token_balance`, `max_transfer_amount`, `is_token_a` | Stores a capped token-account balance delta. |
 | `cpi::zap_out` | `ZapOut` | `ZapOutParameters` | Invokes a whitelisted downstream swap payload. |
-| `cpi::zap_in_damm_v2` | `ZapInDammV2` | `pre_sqrt_price`, `max_sqrt_price_change_bps` | Adds liquidity to an existing DAMM v2 position and may CPI to DAMM v2 `swap2`. |
+| `cpi::zap_in_damm2` | `ZapInDamm2` | `pre_sqrt_price`, `max_sqrt_price_change_bps`, `max_sqrt_price_post_swap_change_bps`, `min_liquidity` | Adds liquidity to an existing DAMM v2 position and may CPI to DAMM v2 `swap2`. |
+| `cpi::zap_in_damm_v2` | `ZapInDammV2` | `pre_sqrt_price`, `max_sqrt_price_change_bps` | Deprecated. Use `cpi::zap_in_damm2`, which takes the same accounts. |
 | `cpi::zap_in_dlmm_for_initialized_position` | `ZapInDlmmForInitializedPosition` | DLMM bin, strategy, and remaining-account info args | Rebalances an existing DLMM position. |
 | `cpi::zap_in_dlmm_for_uninitialized_position` | `ZapInDlmmForUninitializedPosition` | DLMM bin, strategy, and remaining-account info args | Initializes a new DLMM position, then rebalances liquidity. |
 | `cpi::zap_in_dlmm_pro` | `ZapInDlmmPro` | `DlmmProZapInParameters`, `remaining_accounts_info` | Opens a new DLMM Pro position and deposits the ledger balances. |
+| `cpi::dlmm_pro_crossed_limit_order` | `DlmmProCrossedLimitOrder` | `DlmmProCrossedLimitOrderParameters`, `remaining_accounts_info` | Swaps up to the price of a tick on a DLMM Pro pool, then places what is left as a limit order at that tick. |
 
 `declare_program!` names each accounts struct from the instruction name. The `Ctx` suffix on the program's Rust accounts structs is not part of these types. `CpiContext::new` takes `zap::ID`.
 
@@ -87,8 +89,8 @@ The remaining accounts are forwarded by Zap to the whitelisted downstream swap i
 
 | Requirement | Details |
 | --- | --- |
-| Whitelisted program | `amm_program` and the first 8 bytes of `payload_data` must match DAMM v2 `swap2`, DLMM `swap2`, Jupiter V6 `route`, or Jupiter V6 `shared_accounts_route`. |
-| Amount offset | DAMM v2 and DLMM use offset `8`; Jupiter V6 route payloads use `payload_data.length - 19`. |
+| Whitelisted program | `amm_program` and the first 8 bytes of `payload_data` must match DAMM v2 `swap`, DLMM `swap2`, DLMM Pro `swap`, or Jupiter V6 `route_v2`, `shared_accounts_route_v2`, `route`, or `shared_accounts_route`. |
+| Amount offset | Zap derives it from the route, and ignores `offset_amount_in`. DAMM v2, DLMM, DLMM Pro, and Jupiter V6 `route_v2` use offset `8`; `shared_accounts_route_v2` uses `9`; the deprecated Jupiter V6 `route` and `shared_accounts_route` use `payload_data.length - 19`. |
 | Input token account | `user_token_in_account` is the token account whose balance increase Zap will swap. |
 | Signers | Downstream signer accounts in `remaining_accounts` must already be transaction signers or PDA signer accounts provided by the caller. |
 | Balance delta | Zap swaps only `post_balance - pre_user_token_balance`, multiplied by `percentage` and capped by `max_swap_amount`. |
@@ -102,7 +104,17 @@ The remaining accounts are forwarded by Zap to the whitelisted downstream swap i
 | DLMM uninitialized zap in | Same as initialized, but `position` is a fresh signer and Zap calls DLMM `initialize_position2`. |
 | DLMM Pro zap in | Ledger initialized and populated, a new position NFT mint that signs, the DLMM Pro pool and reserves, user token accounts, tick arrays, and the DLMM Pro event authority. |
 
-Zap does not emit its own custom events, but DAMM v2 and DLMM downstream CPI calls require their event authority accounts.
+DAMM v2, DLMM, and DLMM Pro downstream CPI calls require their event authority accounts. Zap has no event authority of its own.
+
+## Crossed Limit Order CPI Requirements
+
+| Requirement | Details |
+| --- | --- |
+| No ledger | `dlmm_pro_crossed_limit_order` reads `amount` from its parameters and takes it from the owner's token account. |
+| Signers | `owner`, `rent_payer`, and a new limit order `nft_mint` sign. `nft_mint` must differ from `owner` and `rent_payer`. |
+| Token accounts | `user_token_x` and `user_token_y` must exist and hold the pool's token mints. |
+| Remaining accounts | Transfer hook accounts, then the swap tick arrays in swap direction, then the tick array holding `tick_id` last. See [Remaining Account Order](/developer-guides/zap/program/instructions#remaining-account-order). |
+| Result | Zap emits [`EvtDlmmProCrossedLimitOrder`](/developer-guides/zap/program/events) as a program log. The limit order account exists only when an order was placed. |
 
 ## Token And Account Planning
 
@@ -110,7 +122,7 @@ Zap does not emit its own custom events, but DAMM v2 and DLMM downstream CPI cal
 | --- | --- |
 | Token accounts | Create ATAs or token accounts before calling Zap. The CPI helpers do not create them for you. |
 | Native SOL | Wrap SOL into a token account before CPI and unwrap after your flow if needed. |
-| Token 2022 | Pass the correct token program for each mint and include transfer-hook extra accounts for DLMM flows when required. |
+| Token 2022 | Pass the correct token program for each mint and include transfer-hook extra accounts for DLMM and DLMM Pro flows when required. |
 | Ledger cleanup | Close the ledger after the zap-in instruction when it is no longer needed. |
 | Remaining accounts | Preserve the exact downstream account order generated by the corresponding SDK or IDL helper. |
 
@@ -118,18 +130,19 @@ Zap does not emit its own custom events, but DAMM v2 and DLMM downstream CPI cal
 
 | Error area | CPI-side fix |
 | --- | --- |
-| `InvalidOffset` | Recalculate `offset_amount_in` for the exact serialized payload. |
+| `InvalidOffset` | Pass the full serialized downstream instruction data. Zap derives the amount offset from the route, and the amount field must be inside `payload_data`. |
 | `AmmIsNotSupported` | Match the payload discriminator to the downstream program ID. |
 | Ledger owner mismatch | Derive the ledger from the same `owner` signer used in the CPI context. |
 | DLMM invalid position | Use the initialized-position path for existing positions, or pass a fresh signer for the uninitialized-position path. |
-| Downstream account error | Include event authorities, bin arrays, token programs, transfer-hook accounts, and any rate-limiter accounts required by the downstream route. |
+| Downstream account error | Include event authorities, bin arrays, tick arrays, token programs, transfer-hook accounts, and any rate-limiter accounts required by the downstream route. |
+| `MissingDlmmProTickArray` | Pass every tick array the DLMM Pro position or the crossed limit order needs, in the documented order. |
 
 ## Best Practices
 
 | Practice | Why it matters |
 | --- | --- |
 | Prefer `declare_program!` | The generated helpers keep account structs and argument order aligned with the IDL. |
-| Use SDK-built payloads as references | The TypeScript SDK source shows the exact DAMM v2, DLMM, and Jupiter payload formats. |
+| Use SDK-built payloads as references | The TypeScript SDK source shows the exact DAMM v2, DLMM, DLMM Pro, and Jupiter payload formats. |
 | Simulate full flows | Zap calls downstream programs and depends on token balance deltas. |
 | Keep caps conservative | `max_transfer_amount` and `max_swap_amount` are safety limits, not quote outputs. |
-| Test every route variant | DAMM v2, DLMM, Jupiter route, Jupiter shared route, Token 2022, and native SOL paths differ in account requirements. |
+| Test every route variant | DAMM v2, DLMM, DLMM Pro, Jupiter route, Jupiter shared route, Token 2022, and native SOL paths differ in account requirements. |

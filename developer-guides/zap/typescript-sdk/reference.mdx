@@ -2,7 +2,7 @@
 title: "Zap TS SDK Reference"
 sidebarTitle: "Reference"
 description: "Understand @meteora-ag/zap-sdk exports, Zap methods, constants, helper functions, route estimators, types, and transaction outputs."
-llmsDescription: "Explains the @meteora-ag/zap-sdk TypeScript SDK reference. Covers dependencies, program IDs, Zap client construction, public Zap methods for DAMM v2 zap in, DLMM zap in, DLMM rebalance, generic zap out, DAMM v2 zap out, DLMM zap out, Jupiter zap out, estimator functions, Jupiter helpers, DAMM v2 and DLMM helpers, PDA helpers, token helpers, constants, enums, core parameter types, response transaction shapes, and source-material caveats."
+llmsDescription: "Explains the @meteora-ag/zap-sdk TypeScript SDK reference. Covers dependencies, program IDs, Zap client construction, public Zap methods for DAMM v2 zap in, DLMM zap in, DLMM rebalance, DLMM Pro zap in, crossed limit orders on DLMM Pro, generic zap out, DAMM v2 zap out, DLMM zap out, DLMM Pro zap out, Jupiter zap out, estimator functions, Jupiter helpers and the Jupiter API version, DAMM v2, DLMM, and DLMM Pro helpers, PDA helpers, token helpers, constants, enums, core parameter types, the ZapInstructionsResponse shape, and source-material caveats."
 ---
 
 This page is based on `@meteora-ag/zap-sdk`. Use it as the high-level map, then open the package types when you need exact parameter shapes.
@@ -14,6 +14,8 @@ import {
   estimateDlmmDirectSwap,
   estimateDlmmIndirectSwap,
   estimateDlmmRebalanceSwap,
+  estimateDlmmProDirectSwap,
+  estimateDlmmProIndirectSwap,
   getJupiterQuote,
   getJupiterSwapInstruction,
   deriveLedgerAccount,
@@ -24,11 +26,12 @@ import {
 
 | Package | Use |
 | --- | --- |
-| `@coral-xyz/anchor` | Program client, IDL types, and `BN`. |
+| `@anchor-lang/core` | Program client and IDL types. |
 | `@solana/web3.js` | Connections, public keys, transactions, and account metas. |
 | `@solana/spl-token` | Token accounts, ATAs, Token 2022, and wrapped SOL helpers. |
 | `@meteora-ag/cp-amm-sdk` | DAMM v2 state, position derivation, token program flags, and swap quote helpers. |
 | `@meteora-ag/dlmm` | DLMM state, strategies, bin arrays, quotes, and rebalance helpers. |
+| `@meteora-ag/dlmm-pro-sdk` | DLMM Pro state, tick arrays, quotes, swap instructions, and liquidity shapes. |
 | `bn.js` | Integer token amount inputs and SDK return values. |
 | `decimal.js` | UI amount conversion, route comparison, and estimate calculations. |
 
@@ -39,6 +42,7 @@ import {
 | `ZAP_PROGRAM_ID` | `zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz` |
 | `DAMM_V2_PROGRAM_ID` | `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` |
 | `DLMM_PROGRAM_ID` | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` |
+| `DLMM_PRO_PROGRAM_ID` | `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` |
 | `JUP_V6_PROGRAM_ID` | `JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4` |
 | `MEMO_PROGRAM_ID` | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` |
 
@@ -59,6 +63,7 @@ const zap = new Zap(connection, {
 | --- | --- | --- | --- |
 | `jupiterApiUrl` | `string` | `https://api.jup.ag` | Jupiter quote and swap-instruction endpoint base URL. |
 | `jupiterApiKey` | `string` | Empty string | Optional API key header for Jupiter requests. |
+| `jupiterApiVersion` | `JupiterApiVersion` | `JupiterApiVersion.V2` | Jupiter Swap API version. `V2` uses `GET /swap/v2/build`. `V1` is deprecated. |
 
 ## Zap Methods
 
@@ -66,42 +71,105 @@ const zap = new Zap(connection, {
 | --- | --- | --- |
 | `constructor(connection, config?)` | `Zap` | Create a Zap client with an Anchor `Program` from the bundled IDL. |
 | `getZapInDammV2DirectPoolParams(params)` | `ZapInDammV2DirectPoolParam` | Prepare DAMM v2 zap-in params when the input mint is token A or token B. |
-| `getZapInDammV2IndirectPoolParams(params)` | `ZapInDammV2IndirectPoolParam` | Prepare DAMM v2 zap-in params when the input mint is neither pool token. |
-| `buildZapInDammV2Transaction(params)` | `ZapInDammV2Response` | Build setup, swap, ledger, zap-in, and cleanup transactions for DAMM v2. |
+| `getZapInDammV2IndirectPoolParams(params)` | `ZapInDammV2IndirectPoolParam \| null` | Prepare DAMM v2 zap-in params when the input mint is neither pool token. |
+| `buildZapInDammV2Transaction(params)` | `ZapInstructionsResponse` | Build setup, swap, ledger, zap-in, and cleanup instructions for DAMM v2. Builds `zap_in_damm2`. |
 | `getZapInDlmmDirectParams(params)` | `ZapInDlmmDirectPoolParam` | Prepare DLMM zap-in params when the input mint is token X or token Y. |
 | `getZapInDlmmIndirectParams(params)` | `ZapInDlmmIndirectPoolParam` | Prepare DLMM zap-in params when the input mint is neither pool token. |
-| `buildZapInDlmmTransaction(params)` | `ZapInDlmmResponse` | Build setup, swap, ledger, zap-in, and cleanup transactions for a new DLMM position. |
+| `buildZapInDlmmTransaction(params)` | `ZapInstructionsResponse` | Build setup, swap, ledger, zap-in, and cleanup instructions for a new DLMM position. `params` is the result of a DLMM parameter builder plus the new `position` address. |
 | `rebalanceDlmmPosition(params)` | `RebalanceDlmmPositionResponse` | Build a DLMM remove-liquidity, optional swap, ledger, zap-in, and cleanup sequence for an existing position. |
-| `zapOut(params)` | `Transaction` | Low-level generic zap-out builder with caller-supplied payload and account metas. |
-| `zapOutThroughJupiter(params)` | `Transaction` | Build a zap-out transaction using a Jupiter V6 swap-instruction response. |
-| `zapOutThroughDammV2(params)` | `Transaction` | Build a zap-out transaction through DAMM v2 `swap2`. |
-| `zapOutThroughDlmm(params)` | `Transaction` | Build a zap-out transaction through DLMM `swap2`. |
+| `getZapInDlmmProDirectParams(params)` | `ZapInDlmmProDirectPoolParam` | Prepare DLMM Pro zap-in params when the input mint is token X or token Y. |
+| `getZapInDlmmProIndirectParams(params)` | `ZapInDlmmProIndirectPoolParam` | Prepare DLMM Pro zap-in params when the input mint is neither pool token. |
+| `buildZapInDlmmProTransaction(params)` | `ZapInstructionsResponse` | Build setup, swap, ledger, zap-in, and cleanup instructions for a new DLMM Pro position. `params` is the result of a DLMM Pro parameter builder plus the new position `nftMint`. |
+| `openDlmmProCrossedLimitOrder(params)` | `ZapInstructionsResponse` | Build a crossed limit order on a DLMM Pro pool: swap up to the price of `tickId`, then place what is left as a limit order at that tick. |
+| `zapOut(params)` | `ZapInstructionsResponse` | Low-level generic zap-out builder with caller-supplied payload and account metas. |
+| `zapOutThroughJupiter(params)` | `ZapInstructionsResponse` | Build zap-out instructions using a Jupiter V6 swap-instruction response. |
+| `zapOutThroughDammV2(params)` | `ZapInstructionsResponse` | Build zap-out instructions through DAMM v2 `swap`. |
+| `zapOutThroughDlmm(params)` | `ZapInstructionsResponse` | Build zap-out instructions through DLMM `swap2`. |
+| `zapOutThroughDlmmPro(params)` | `ZapInstructionsResponse` | Build zap-out instructions through DLMM Pro `swap`. |
+
+The methods are async and return a `Promise` of the type shown.
 
 ## Zap-In Parameter Builders
 
 | Method | Required route inputs | Important controls |
 | --- | --- | --- |
-| `getZapInDammV2DirectPoolParams` | `user`, `inputTokenMint`, `amountIn`, `pool`, `positionNftMint`, optional DAMM v2 and Jupiter quotes | `maxSqrtPriceChangeBps`, `slippageBps`, `maxAccounts`, `maxTransferAmountExtendPercentage` |
+| `getZapInDammV2DirectPoolParams` | `user`, `inputTokenMint`, `amountIn`, `pool`, `positionNftMint`, optional DAMM v2 and Jupiter quotes | `maxSqrtPriceChangeBps`, `maxSqrtPricePostSwapChangeBps`, `minLiquidity`, `slippageBps`, `jupiterQuoteOptions`, `maxTransferAmountExtendPercentage` |
 | `getZapInDammV2IndirectPoolParams` | `user`, `inputTokenMint`, `amountIn`, `pool`, `positionNftMint`, optional Jupiter quotes to token A and token B | Same DAMM v2 controls plus per-side route estimates |
-| `getZapInDlmmDirectParams` | `user`, `lbPair`, `inputTokenMint`, `amountIn`, `directSwapEstimate` | `minDeltaId`, `maxDeltaId`, `strategy`, `favorXInActiveId`, `maxActiveBinSlippage`, `singleSided` |
-| `getZapInDlmmIndirectParams` | `user`, `lbPair`, `inputTokenMint`, `amountIn`, `indirectSwapEstimate` | Same DLMM controls plus Jupiter route caps |
+| `getZapInDlmmDirectParams` | `user`, `lbPair`, `inputTokenMint`, `amountIn`, `directSwapEstimate` | `minDeltaId`, `maxDeltaId`, `strategy`, `favorXInActiveId`, `maxActiveBinSlippage`, `swapSlippageBps`, `maxTransferAmountExtendPercentage`, `singleSided` |
+| `getZapInDlmmIndirectParams` | `user`, `lbPair`, `inputTokenMint`, `amountIn`, `indirectSwapEstimate` | Same DLMM controls |
+| `getZapInDlmmProDirectParams` | `user`, `pool`, `inputTokenMint`, `amountIn`, `ranges`, `directSwapEstimate` | `maxTickSlippage`, `minMultiplier`, `leftover`, `swapSlippageBps`, `maxTransferAmountExtendPercentage` |
+| `getZapInDlmmProIndirectParams` | `user`, `pool`, `inputTokenMint`, `amountIn`, `ranges`, `indirectSwapEstimate` | Same DLMM Pro controls |
 
-## Zap-In Responses
+| Control | Use |
+| --- | --- |
+| `maxSqrtPriceChangeBps` | Maximum change of the DAMM v2 pool square-root price, in bps, at the first add liquidity. |
+| `maxSqrtPricePostSwapChangeBps` | Maximum change of the DAMM v2 pool square-root price, in bps, after the zap in swaps through the pool. Optional, defaults to `maxSqrtPriceChangeBps`. |
+| `minLiquidity` | Fails the DAMM v2 zap in with `InsufficientLiquidity` when it adds less liquidity than this to the position. `null` or omitted skips the check. One way to choose it is to simulate the zap in with the position account returned and take a share of the liquidity it adds. |
+| `jupiterQuoteOptions` | Jupiter query parameters for the quotes the helper requests, such as `maxAccounts`. The helper sends its slippage argument as `slippageBps`, and these parameters override it. The DLMM and DLMM Pro parameter builders execute the Jupiter quote of the estimate, so the option is on the estimators there. |
+| `ranges` | DLMM Pro position ranges in absolute tick IDs with a `weight` each, for example `buildLiquidityShape(...).ranges` of `@meteora-ag/dlmm-pro-sdk`. |
+| `maxTickSlippage` | Maximum distance between the estimated DLMM Pro pool tick and the pool tick when the zap in executes. |
+| `minMultiplier` | Fails the DLMM Pro zap in with `ExceededSlippage` when its multiplier is below it. Derive it from the estimate `multiplier`, minus your tolerance. `null` or omitted skips the check. |
+| `leftover` | Single-sided DLMM Pro ranges for what the shape does not take. Without them the leftover stays with the user. See [`DlmmProLeftoverParameters`](/developer-guides/zap/program/accounts#dlmmproleftoverparameters). |
+
+## Builder Responses
+
+From SDK `2.0.0`, every method that builds on-chain work returns instructions, not transactions. `ZapInDammV2Response` and `ZapInDlmmResponse` are removed.
 
 | Response type | Fields |
 | --- | --- |
-| `ZapInDammV2Response` | `setupTransaction?`, `swapTransactions`, `ledgerTransaction`, `zapInTransaction`, `cleanUpTransaction` |
-| `ZapInDlmmResponse` | `setupTransaction?`, `swapTransactions`, `ledgerTransaction`, `zapInTransaction`, `cleanUpTransaction` |
-| `RebalanceDlmmPositionResponse` | `setupTransaction`, `initBinArrayTransaction?`, `rebalancePositionTransaction?`, `swapTransaction?`, `ledgerTransaction`, `zapInTransaction`, `cleanUpTransaction`, `estimation` |
+| `ZapInstructionsResponse` | `instructions`, `addressLookupTableAccounts` |
+| `RebalanceDlmmPositionResponse` | `instructions`, `addressLookupTableAccounts`, `estimation` |
+
+`instructions` is in execution order and can be split across transactions at any point:
+
+| Builder | Instruction order |
+| --- | --- |
+| Zap in (DAMM v2, DLMM, DLMM Pro) | Token account setup and SOL wrapping, the swaps, the ledger instructions, the zap-in instruction, then closing the ledger and unwrapping SOL. |
+| `rebalanceDlmmPosition` | Token account setup, bin array initialization, the position rebalance, the swap, the ledger instructions, the zap-in instruction, then closing the ledger and unwrapping SOL. |
+| Zap out | Token account setup, the zap-out instruction, then SOL unwrapping. |
+| `openDlmmProCrossedLimitOrder` | Token account setup and SOL wrapping, the crossed limit order instruction, then SOL unwrapping. |
+
+`addressLookupTableAccounts` holds the lookup tables used by the Jupiter swap instructions, each table once, and is empty when no Jupiter swap is involved. The instructions contain no compute budget instructions. See [Transaction Model](/developer-guides/zap/typescript-sdk/getting-started#transaction-model).
+
+| Measured compute units | Value |
+| --- | --- |
+| DLMM zap-in instruction of `rebalanceDlmmPosition` | About 462k. |
+| DLMM Pro zap-in instruction | Grows with the number of position ranges and the tick arrays it creates. See [Transaction Limits](/developer-guides/zap/program/instructions#transaction-limits). |
+| Crossed limit order instruction | About 105k when the swap is skipped, about 150k crossing three ticks in three tick arrays, about 200k crossing fifteen. |
 
 ## Zap-Out Methods
 
 | Method | Route source | Notes |
 | --- | --- | --- |
-| `zapOut` | Caller-supplied whitelisted payload | Lowest-level builder. Use only when you already know the downstream account order and amount offset. |
-| `zapOutThroughJupiter` | Jupiter V6 swap-instruction response | Builds ATAs, calculates reverse amount offset, forwards Jupiter accounts, and unwraps SOL when needed. |
+| `zapOut` | Caller-supplied whitelisted payload | Lowest-level builder. Use only when you already know the downstream account order. |
+| `zapOutThroughJupiter` | Jupiter V6 swap-instruction response | Builds ATAs, finds the amount offset for the Jupiter instruction variant, forwards Jupiter accounts, returns the Jupiter lookup tables, and unwraps SOL when needed. |
 | `zapOutThroughDammV2` | DAMM v2 pool state and `createDammV2SwapPayload` | Builds DAMM v2 remaining accounts and uses amount offset `8`. |
 | `zapOutThroughDlmm` | DLMM pair state and `createDlmmSwapPayload` | Builds DLMM remaining accounts, including transfer-hook slices when required, and uses amount offset `8`. |
+| `zapOutThroughDlmmPro` | DLMM Pro pool state and its `swap` instruction | `inputMint` and `outputMint` must be the two tokens of the pool. Builds the DLMM Pro swap accounts, including tick arrays and transfer-hook accounts. |
+
+The zap out swaps what the instructions before it add to the user's input token account. When the input token is SOL, leave it wrapped in that account. The DLMM Pro SDK closes the wrapped SOL account at the end of its withdrawal transactions, so take that close instruction out, for example with `filterOutCloseSplTokenAccountInstructions`.
+
+## Crossed Limit Order
+
+`openDlmmProCrossedLimitOrder(params)` builds [`dlmm_pro_crossed_limit_order`](/developer-guides/zap/program/instructions#dlmm-pro-crossed-limit-order) with the token account setup around it.
+
+| `OpenDlmmProCrossedLimitOrderParams` field | Type | Use |
+| --- | --- | --- |
+| `user` | `PublicKey` | Owner of the tokens and of the limit order. Also pays the rent. |
+| `pool` | `PublicKey` | DLMM Pro pool. |
+| `nftMint` | `PublicKey` | NFT mint of the limit order, a new keypair. It must sign the transaction, also when no order is placed. |
+| `isAskSide` | `boolean` | An ask sells token X at `tickId` or higher. A bid buys token X with token Y at `tickId` or lower. |
+| `amount` | `BN` | Input amount, token X for an ask and token Y for a bid, including the Token 2022 transfer fee. |
+| `tickId` | `number` | Tick of the order and price limit of the swap. Must be a multiple of the pool tick spacing. |
+| `feeLimit` | `DlmmProFeeLimit` | Optional fee bounds of the swap: `maxTransferFeeInputMintBps`, `maxTransferFeeOutputMintBps`, and `maxTradingFeeNumerator`. A `null` field, or leaving `feeLimit` out, sets no bound. |
+| `allowPartialFill` | `boolean` | Optional. When the swap stops short of `tickId`, `true` keeps what the swap filled and leaves the rest of `amount` with the user. `false`, the default, fails with `TickIdNotReached`. |
+| `maxTickArrays` | `number` | Optional. Most tick arrays the swap is given. A swap that needs more to reach `tickId` stops short of it. Defaults to `3`. |
+
+| Behavior | Detail |
+| --- | --- |
+| Token accounts | The method creates the user's token accounts when they are missing. When the input token is SOL it wraps `amount`, and when either token is SOL it unwraps the user's wrapped SOL account at the end. |
+| Lookup tables | `addressLookupTableAccounts` is empty. |
+| Result | Zap emits [`EvtDlmmProCrossedLimitOrder`](/developer-guides/zap/program/events). The limit order account, at `deriveLimitOrder(nftMint)` of `@meteora-ag/dlmm-pro-sdk`, exists only when an order was placed. |
 
 ## Estimator Functions
 
@@ -110,17 +178,28 @@ const zap = new Zap(connection, {
 | `estimateDlmmDirectSwap(params)` | Estimate whether and how much to swap when the input mint is token X or token Y. Compares DLMM and Jupiter routes. |
 | `estimateDlmmIndirectSwap(params)` | Estimate split amounts to swap an unrelated input token into token X and/or token Y through Jupiter. |
 | `estimateDlmmRebalanceSwap(params)` | Estimate the swap needed after removing liquidity from an existing DLMM position before zapping back in. |
+| `estimateDlmmProDirectSwap(params)` | Estimate whether and how much to swap when the input mint is token X or token Y of a DLMM Pro pool. Compares DLMM Pro and Jupiter routes, and returns the expected `currentTickId` and `multiplier`. |
+| `estimateDlmmProIndirectSwap(params)` | Estimate split amounts to swap an unrelated input token into token X and/or token Y of a DLMM Pro pool through Jupiter, with the expected `currentTickId` and `multiplier`. |
+| `getDlmmProZapInMultiplier({ ranges, tickCurrentId, sqrtPrice, amountX, amountY })` | Compute the multiplier `zap_in_dlmm_pro` sizes the deposit with for a pool price and the amounts that reach the pool. Returns `0` when a side the ranges take cannot fund any liquidity. |
+
+Every estimator takes `user`, the wallet the swap is built for, and returns `{ result, context }`. Pass `result` as the swap estimate of the matching parameter builder, and spread `context` into its params.
 
 ## Jupiter Helpers
 
 | Function | Use |
 | --- | --- |
-| `getJupiterQuote(inputMint, outputMint, amount, maxAccounts, slippageBps, dynamicSlippage, onlyDirectRoutes, restrictIntermediateTokens, forJitoBundle?, config?)` | Fetch a Jupiter quote. Returns `null` when the request fails or the endpoint rejects it. |
-| `getJupiterSwapInstruction(userPublicKey, quoteResponse, config?)` | Fetch Jupiter swap instructions for a quote. Throws when the request fails. |
-| `buildJupiterSwapTransaction(user, inputMint, outputMint, amount, maxAccounts, slippageBps, quote?, config?)` | Build a transaction containing the Jupiter swap instruction. Reuses a supplied quote when provided. |
+| `getJupiterQuote(params, config?)` | Fetch a Jupiter quote. `params` is `{ inputMint, outputMint, amount, user, queryParams? }`. Returns `null` when the request fails or the endpoint rejects it. |
+| `getJupiterSwapInstruction(userPublicKey, quoteResponse, config?)` | Return the Jupiter swap instructions for a quote. Under Jupiter API v2 they come from the quote itself, so the quote must be from `getJupiterQuote`. Throws when the request fails. |
+| `buildJupiterSwapTransaction(connection, user, inputMint, outputMint, amount, slippageBps, quote?, config?, jupiterQuoteOptions?)` | Return the Jupiter swap `instruction`, its `setupInstructions`, the `addressLookupTableAccounts` it uses, and the `quoteResponse`. Executes a supplied quote as is, and it must be a quote for `amount` by `user`. |
+
+| `GetJupiterQuoteParams` field | Use |
+| --- | --- |
+| `inputMint`, `outputMint`, `amount` | The swap to quote. |
+| `user` | Wallet the swap is built for. Sent as `taker` under Jupiter API v2, unused under v1. |
+| `queryParams` | Any other Jupiter query parameter, such as `slippageBps` or `maxAccounts`. The SDK forwards them to Jupiter as-is and sends nothing else, so Jupiter uses its own default for every parameter not given. They cannot override `inputMint`, `outputMint`, `amount`, or `taker`. |
 
 <Warning>
-`getJupiterQuote(..., maxAccounts, ..., onlyDirectRoutes, ...)` forwards those flags to Jupiter `/swap/v1/quote`. Direct zap-in estimators pass `onlyDirectRoutes=true` and `maxAccounts=50`. That is **not** equivalent to a Jupiter UI quote. Slippage on the quote does not mean the output is a fair market vs the input. Integrations must validate `outAmount` before signing. See [Jupiter customer support](https://developers.jup.ag/docs/resources/support#customer-support).
+`getJupiterQuote` forwards `queryParams` to Jupiter `GET /swap/v2/build`, or `/swap/v1/quote` under the deprecated v1. The zap-in helpers call it with their slippage argument as `slippageBps`, plus the Jupiter query parameters in `jupiterQuoteOptions`. With a low `maxAccounts` (the examples use `40` or `50`), the route is **not** equivalent to a Jupiter UI quote. Slippage on the quote does not mean the output is a fair market vs the input. Integrations must validate `outAmount` before signing. See [Jupiter customer support](https://developers.jup.ag/docs/resources/support#customer-support).
 </Warning>
 
 ## DAMM v2 Helpers
@@ -128,8 +207,8 @@ const zap = new Zap(connection, {
 | Function | Use |
 | --- | --- |
 | `getDammV2Pool(connection, poolAddress)` | Fetch a DAMM v2 pool state through `@meteora-ag/cp-amm-sdk`. |
-| `getDammV2RemainingAccounts(poolAddress, user, userInputTokenAccount, userTokenOutAccount, tokenAProgram, tokenBProgram, poolState)` | Build account metas for DAMM v2 `swap2` in zap-out flows. |
-| `createDammV2SwapPayload(amountIn, minimumSwapAmountOut)` | Serialize DAMM v2 `swap2` payload data for generic `zapOut`. |
+| `getDammV2RemainingAccounts(poolAddress, user, userInputTokenAccount, userTokenOutAccount, tokenAProgram, tokenBProgram, poolState)` | Build account metas for DAMM v2 `swap` in zap-out flows. |
+| `createDammV2SwapPayload(amountIn, minimumSwapAmountOut)` | Serialize DAMM v2 `swap` payload data for generic `zapOut`. |
 | `isSingleSidedA(poolState)` / `isSingleSidedB(poolState)` | Detect DAMM v2 single-sided pool boundary states. |
 
 ## DLMM Helpers
@@ -137,12 +216,24 @@ const zap = new Zap(connection, {
 | Function | Use |
 | --- | --- |
 | `getLbPairState(connection, lbPair)` | Fetch a DLMM pair state. |
-| `getDlmmRemainingAccounts(connection, lbPair, user, userInputTokenAccount, userTokenOutAccount, tokenXProgram, tokenYProgram, lbPairState)` | Build DLMM swap remaining accounts and `RemainingAccountInfo`. |
+| `getDlmmRemainingAccounts(connection, lbPair, user, userInputTokenAccount, userTokenOutAccount, tokenXProgram, tokenYProgram, lbPairState, swapForY?)` | Build DLMM swap remaining accounts and `RemainingAccountInfo`. `swapForY` sets the swap direction for the bin arrays and defaults to `true`. |
 | `createDlmmSwapPayload(amountIn, minimumSwapAmountOut, remainingAccountsInfo)` | Serialize DLMM `swap2` payload data for generic `zapOut`. |
 | `getBinArrayBitmapExtension(connection, binArray)` | Decode a bin array bitmap extension account when it exists. |
 | `getNextBinArrayIndexWithLiquidity(...)` | Scan DLMM bitmap state for the next bin array with liquidity. |
 | `toProgramStrategyType(strategy)` | Convert DLMM SDK strategy enum values into Zap IDL enum values. |
 | `convertAccountTypeToNumber(accountType)` | Encode DLMM remaining-account slice account types. |
+
+## DLMM Pro Helpers
+
+| Function | Use |
+| --- | --- |
+| `getDlmmProSwapInstruction(client, params)` | Return the DLMM Pro `swap` instruction alone, without the token account and SOL wrapping instructions the DLMM Pro SDK adds around it. |
+| `getDlmmProTickArraysForSwap(client, pool, poolState, swapForY, { tickIdLimit?, maxTickArrays? })` | Return the tick arrays a swap crosses, in swap direction. `tickIdLimit` ends the selection at the tick array that holds it. |
+| `getDlmmProZapInTickArrays(pool, tickSpacing, parameters)` | Return the tick arrays `zap_in_dlmm_pro` takes as remaining accounts. With `leftover`, it also returns every tick array either leftover range can need for a pool tick within `currentTickId ± maxTickSlippage`. |
+| `getDlmmProDepositTransferHookAccounts(connection, params)` | Return the transfer-hook remaining accounts and slices of a deposit. Returns no accounts and no slices when neither mint has a transfer hook. |
+| `getDlmmProSwapTransferHookAccounts(connection, params)` | Return the transfer-hook remaining accounts and slices of a swap, which deposits its input token and withdraws its output token. |
+
+`client` is a `DlmmProClient` of `@meteora-ag/dlmm-pro-sdk`.
 
 ## PDA, Token, And Utility Helpers
 
@@ -152,9 +243,10 @@ const zap = new Zap(connection, {
 | `deriveDammV2EventAuthority()` | Derive DAMM v2 event authority. |
 | `deriveDammV2PoolAuthority()` | Derive DAMM v2 pool authority. |
 | `deriveDlmmEventAuthority()` | Derive DLMM event authority. |
+| `deriveDlmmProEventAuthority()` | Derive DLMM Pro event authority. |
 | `getOrCreateATAInstruction(connection, tokenMint, owner, payer, allowOwnerOffCurve, tokenProgram)` | Return an ATA and an idempotent creation instruction. |
 | `getTokenProgramFromMint(connection, mint)` | Detect SPL Token versus Token 2022 from mint ownership, defaulting to SPL Token on lookup failure. |
-| `getTokenAccountBalance(connection, tokenAccount)` | Return a token-account balance string, or `"0"` when the account lookup fails. |
+| `getTokenAccountBalance(connection, tokenAccount, ata?)` | Return a token-account balance string. A missing account is `"0"`. A failed read throws. Pass `ata` (`mint`, `owner`, `tokenProgram`) when `tokenAccount` may not be initialized yet. |
 | `wrapSOLInstruction(from, to, amount, tokenProgram?)` | Build native SOL wrap instructions. |
 | `unwrapSOLInstruction(owner, receiver, allowOwnerOffCurve?)` | Build a wrapped SOL close-account instruction. |
 | `filterOutCloseSplTokenAccountInstructions(instructions)` | Remove SPL Token `CloseAccount` instructions from a list. |
@@ -167,13 +259,17 @@ const zap = new Zap(connection, {
 | --- | --- |
 | `AMOUNT_IN_DAMM_V2_OFFSET` | `8` |
 | `AMOUNT_IN_DLMM_OFFSET` | `8` |
-| `AMOUNT_IN_JUP_V6_REVERSE_OFFSET` | `19` |
-| `DAMM_V2_SWAP_DISCRIMINATOR` | DAMM v2 `swap2` discriminator. |
+| `AMOUNT_IN_DLMM_PRO_OFFSET` | `8` |
+| `AMOUNT_IN_JUP_V6_REVERSE_OFFSET` | `19`. Deprecated. Only correct for the Jupiter `route` and `shared_accounts_route` instructions. The SDK finds the offset for each instruction variant itself. |
+| `DAMM_V2_SWAP_DISCRIMINATOR` | DAMM v2 `swap` discriminator. |
 | `DLMM_SWAP_DISCRIMINATOR` | DLMM `swap2` discriminator. |
 | `DEFAULT_JUPITER_API_URL` | `https://api.jup.ag` |
+| `DEFAULT_JUPITER_API_VERSION` | `JupiterApiVersion.V2` |
+| `JupiterApiVersion` | `V1` (deprecated), `V2` |
 | `ZapInDammV2PoolSwapRoute` | `Jupiter`, `DammV2` |
 | `SwapExternalType` | `swapToA`, `swapToB`, `swapToBoth` |
 | `DlmmDirectSwapQuoteRoute` | `Jupiter`, `Dlmm` |
+| `DlmmProDirectSwapQuoteRoute` | `Jupiter`, `DlmmPro` |
 | `DlmmSwapType` | `XToY`, `YToX`, `NoSwap` |
 | `DlmmSingleSided` | `X`, `Y` |
 | `AccountsType` | Transfer-hook slice account types used for DLMM remaining accounts. |
@@ -182,12 +278,18 @@ const zap = new Zap(connection, {
 
 | Type | Use |
 | --- | --- |
-| `ZapConfig` | Optional Jupiter API URL and API key. |
+| `ZapConfig` | Optional Jupiter API URL, API key, and API version. |
+| `ZapInstructionsResponse`, `RebalanceDlmmPositionResponse` | Builder outputs. |
 | `ZapOutParameters` | IDL-derived payload fields for `zap_out`. |
 | `ZapOutParams` | Low-level generic zap-out builder input. |
-| `ZapOutThroughDammV2Params`, `ZapOutThroughDlmmParams`, `ZapOutThroughJupiterParams` | Route-specific zap-out builder inputs. |
+| `ZapOutThroughDammV2Params`, `ZapOutThroughDlmmParams`, `ZapOutThroughDlmmProParams`, `ZapOutThroughJupiterParams` | Route-specific zap-out builder inputs. |
 | `GetZapInDammV2DirectPoolParams`, `GetZapInDammV2IndirectPoolParams` | DAMM v2 zap-in parameter preparation inputs. |
 | `GetZapInDlmmDirectParams`, `GetZapInDlmmIndirectParams` | DLMM zap-in parameter preparation inputs. |
+| `GetZapInDlmmProDirectParams`, `GetZapInDlmmProIndirectParams` | DLMM Pro zap-in parameter preparation inputs. |
 | `EstimateDlmmDirectSwapParams`, `EstimateDlmmIndirectSwapParams`, `EstimateDlmmRebalanceSwapParams` | DLMM estimate inputs. |
-| `JupiterQuoteResponse`, `JupiterSwapInstructionResponse` | Jupiter API response shapes used by helpers. |
+| `EstimateDlmmProDirectSwapParams`, `EstimateDlmmProIndirectSwapParams` | DLMM Pro estimate inputs. |
+| `DlmmProZapInParameters`, `DlmmProPositionRangeParameters`, `DlmmProLeftoverParameters` | IDL-derived arguments of `zap_in_dlmm_pro`. |
+| `OpenDlmmProCrossedLimitOrderParams`, `DlmmProFeeLimit` | Crossed limit order builder input and the fee bounds of its swap. |
+| `GetJupiterQuoteParams`, `JupiterQueryParams` | Jupiter quote input and the query parameters forwarded to Jupiter. |
+| `JupiterQuoteResponse`, `JupiterSwapInstructions`, `JupiterBuildResponse` | Jupiter API response shapes used by helpers. `JupiterSwapInstructionResponse` is the deprecated v1 response. |
 | `ZapProgram`, `ZapTypes`, `ZapIdl` | Anchor program type, generated IDL type, and bundled IDL JSON. |
