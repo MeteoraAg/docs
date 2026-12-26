@@ -1,19 +1,19 @@
 ---
 title: "DLMM Dynamic Positions"
 sidebarTitle: "Dynamic Positions"
-description: "Resize and rebalance one position instead of opening new ones, and let another wallet manage it without giving it your tokens."
+description: "Position accounts that grow to 1,400 bins, rebalance in one instruction and give operators, fee owners and claimers separate rights."
 llmsDescription: "Explains DLMM Dynamic Positions, the PositionV2 account of the lb_clmm program. Covers why positions are not LP tokens or NFTs, what a position stores (pool, owner, bin range, per-bin liquidity shares, pending fees and rewards, claimed totals, operator, fee owner, lock release point), a worked share and fee example, what the owner, operator, fee owner and anyone else can do, permissionless fee claiming, adding, removing and closing, resizing up to 1,400 bins with at most 91 bins of new space per instruction, decreasing length, rebalancing and shrink modes, the 2^64 minimum liquidity per bin, locked liquidity, and default 70 bins compared with wider positions."
 ---
 
-One position can follow the market with you. Add bins when the price runs, drop empty ones, move liquidity to a new price and hand day-to-day management to another wallet while the tokens still come back to you.
+A DLMM position is an on-chain account (`PositionV2`) that holds liquidity across a continuous range of bins in one pool. It can change size after it is created: the owner can extend the range, remove empty bins or move all the liquidity to a new range in one instruction. The owner can also let another wallet manage the liquidity without letting it take the tokens.
 
-A position is an account on-chain (`PositionV2`) that belongs to one pool and one owner. It is not a fungible LP token or a position NFT.
+A position belongs to one owner. It is not a fungible LP token or a position NFT.
 
-## Your Share of Each Bin
+## Liquidity Shares
 
-A position covers a continuous range of bins and holds **liquidity shares** in them. Your shares in a bin set your part of its tokens and its fees.
+A position holds **liquidity shares** in each bin of its range. The shares set its part of the bin's tokens and fees.
 
-Say a bin holds 100 USDC and you add 25 USDC, with no one else joining. You own 20% of the bin. If swaps in that bin then pay 10 USDC of fees to liquidity providers, 2 USDC is yours to claim. Fees from bins outside your range are never yours.
+For example, a bin holds 100 USDC and you add 25 USDC. You now own 20% of the bin. When swaps in that bin pay 10 USDC of fees to liquidity providers, 2 USDC goes to your position. Bins outside your range earn you nothing.
 
 ```text
 lower bin ID                       upper bin ID
@@ -21,23 +21,30 @@ lower bin ID                       upper bin ID
                  active bin
 ```
 
-While the active bin is inside your range, your position earns trading fees. Outside the range, the position stays open and earns nothing until the price returns or you rebalance. On existing [liquidity mining pools](/core-products/dlmm/liquidity-mining), liquidity that trades use also earns rewards.
+The position earns trading fees while the active bin is inside its range. If the price leaves the range, the position stays open and earns nothing until the price returns or you rebalance. On existing [liquidity mining pools](/core-products/dlmm/liquidity-mining), liquidity that trades use also earns rewards.
 
-## What a Position Stores
+## Position Data
 
-| Stored | What It Is For |
+| Field | Purpose |
 | --- | --- |
 | Pool and owner | The DLMM pool it belongs to and the wallet that owns it |
 | Lower and upper bin ID | Where the position can place liquidity |
 | Liquidity shares per bin | Your proportional claim on each bin |
-| Pending fees in token X and Y, and pending rewards | What you can claim now |
+| Pending fees in token X and Y, and pending rewards | Amounts ready to claim |
 | Claimed totals | Fees and rewards already paid out |
 | Operator and fee owner | Who else can act, and where fees go |
 | `lock_release_point` | When locked liquidity can be withdrawn |
 
-Fees and rewards do not compound into your liquidity. They wait on the position until claimed. The pool's [Collect Fee Mode](/core-products/dlmm/collect-fee-mode) decides which token the fees arrive in.
+Fees and rewards are not added to the liquidity. They stay on the position until claimed. The pool's [Collect Fee Mode](/core-products/dlmm/collect-fee-mode) decides which token the fees arrive in.
 
-## Who Can Do What
+## Permissions
+
+Four roles can act on a position, each with its own rights:
+
+- The **owner** controls everything.
+- An **operator** is one extra address the owner names to manage liquidity. Everything it withdraws or claims is paid to the owner.
+- A **fee owner** can be set when a position is created for someone else, as in [launch pools](/core-products/dlmm/launch-pools#seeding-liquidity). Claimed fees then always go to the fee owner instead of the owner, and the fee owner can also send the claim.
+- **Anyone** can claim the fees for the owner when permissionless claiming is on. The owner switches it on per position, and it covers fee claims only.
 
 | Action | Owner | Operator | Anyone Else |
 | --- | --- | --- | --- |
@@ -49,29 +56,25 @@ Fees and rewards do not compound into your liquidity. They wait on the position 
 | Resize or rebalance | Yes | No | No |
 | Set the operator or permissionless claiming | Yes | No | No |
 
-- An **operator** is one extra address the owner names to manage liquidity.
-- A **fee owner** can be set when a position is created on someone's behalf, as in launch flows. Claimed fees then always go to the fee owner instead of the owner, and the fee owner can also send the claim.
-- **Permissionless claiming** is a switch the owner sets per position. It covers fee claims only.
+<Warning>An operator cannot send your tokens to itself, but it can add and remove liquidity and close the empty position without asking you. Name only an address you trust.</Warning>
 
-<Warning>Only name an operator you trust. An operator cannot send your tokens elsewhere, but it can add, remove and close on its own schedule.</Warning>
+## Resizing
 
-## Resize the Range
+A new position holds up to 70 bins and can grow to 1,400.
 
-A new position holds up to 70 bins. You can grow it to 1,400 without closing it.
-
-| Action | What It Does | Limit |
+| Action | Effect | Limit |
 | --- | --- | --- |
 | Increase length | Adds bins on the lower or upper side | One instruction adds at most 91 bins of new space beyond 70 |
 | Decrease length | Removes bins from one side | Only empty bins, and at least 1 bin stays |
-| Rebalance | Claims, removes, resizes and adds liquidity in one flow | Signed by the owner |
+| Rebalance | Withdraws, claims, resizes and deposits again in one instruction, moving only the net difference of each token | Signed by the owner |
 
 Growing a position from 70 to 1,400 bins with these instructions takes 15 increases. The added account space costs extra rent, which comes back when the position shrinks or closes.
 
 ### Shrink Modes
 
-A rebalance can drop empty bins at the edges of the range. You choose which sides.
+A rebalance can remove the empty bins at the edges of the range. The shrink mode sets which sides:
 
-| Shrink Mode | What It Does |
+| Shrink Mode | Effect |
 | --- | --- |
 | `ShrinkBoth` | Removes empty bins from both sides |
 | `NoShrinkLeft` | Keeps the lower side and shrinks only from the upper side |
@@ -82,43 +85,35 @@ A rebalance can drop empty bins at the edges of the range. You choose which side
 
 In each bin where it has liquidity, a position must hold at least `2^64` liquidity shares, the program's `MINIMUM_LIQUIDITY`. A deposit or a partial withdrawal that would leave fewer than that in a bin fails with `InvalidMinimumLiquidity`. Withdrawing your whole share of a bin always passes this rule.
 
-When a deposit goes into an empty bin, its shares equal its value, so `2^64` shares are worth one smallest unit of token Y. The rule only touches very small deposits, such as dust spread across many bins. In the app, this shows as "Bins are below the minimum liquidity": add more or narrow the range. See [Liquidity Shares](/core-products/dlmm/formulas#liquidity-shares).
+When a deposit goes into an empty bin, its shares equal its value, so `2^64` shares are worth one smallest unit of token Y. The rule only affects very small deposits, such as a few cents spread across many bins. The app shows "Bins are below the minimum liquidity" in that case. Deposit more or narrow the range. See [Liquidity Shares](/core-products/dlmm/formulas#liquidity-shares).
 
 ## Locks and Closing
 
 A position can carry a `lock_release_point`, a slot or time that follows the pool's activation type. Until then, liquidity cannot be removed. Fees can still be claimed.
 
-You can close a position once all its liquidity, fees and rewards are cleared. The rent comes back.
+A position can be closed once its liquidity, fees and rewards are all withdrawn. Closing returns the rent.
 
-## Choose a Width
-
-| | Up to 70 Bins | Up to 1,400 Bins |
-| --- | --- | --- |
-| Account | Default size | Extra space for each bin beyond 70 |
-| Setup | One position instruction | Added in steps of up to 91 bins |
-| Suits | Tight, active strategies | Volatile pairs, launches and long-running strategies |
-
-| You want | Do This |
-| --- | --- |
-| A stable pair | Start tight around the peg, and add bins if the pair leaves the band |
-| A volatile pair | Start wide, and shrink when volatility cools |
-| Launch liquidity | Cover a broad range with more liquidity near the expected zone, then rebalance once the price settles |
-| To buy or sell in steps | Use a wide set of bins, then drop the empty ones as the plan completes |
+## Range Width
 
 A wider range stays active across more prices, but the same money spread over more bins earns less on each swap.
 
-<Warning>Resizing adds flexibility, not guaranteed returns. Keep watching the price, your token mix and impermanent loss.</Warning>
+| Case | Approach |
+| --- | --- |
+| Stable pair | Start tight around the peg, and add bins if the pair leaves the band. |
+| Volatile pair | Start wide, and shrink when volatility falls. |
+| Token launch | Cover a broad range with more liquidity near the expected price, then rebalance once the price settles. |
+| Buying or selling in steps | Use a wide set of bins, then remove the empty ones as they fill. |
 
 ## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Manage a Position" icon="sliders" iconType="solid" href="/user-guides/how-to-use-dlmm/managing-positions">
+  <Card title="Manage Positions in the App" icon="sliders" iconType="solid" href="/user-guides/how-to-use-dlmm/managing-positions">
     Add, withdraw, rebalance and close in the app.
   </Card>
-  <Card title="Pick a Strategy" icon="chess" iconType="solid" href="/core-products/dlmm/strategies-and-use-cases">
+  <Card title="Strategies and Use Cases" icon="chess" iconType="solid" href="/core-products/dlmm/strategies-and-use-cases">
     Choose a shape and a range for your pair.
   </Card>
   <Card title="Position Instructions" icon="code" iconType="solid" href="/developer-guides/dlmm/program/instructions">
-    The instructions behind each action.
+    Arguments, accounts and rules for each action.
   </Card>
 </CardGroup>

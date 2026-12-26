@@ -1,17 +1,13 @@
 ---
 title: "DLMM Formulas"
 sidebarTitle: "Formulas"
-description: "Compute bin prices, fees, swap amounts and liquidity shares by hand, with a worked number for each step."
+description: "The formulas behind bin prices, swap amounts, trading fees, fee splits, liquidity shares and withdrawals, each with a worked example."
 llmsDescription: "DLMM formulas based on the lb_clmm program, with worked examples: units, Q64.64 bin prices and decimal adjustment, constant-sum bin liquidity, amount-in and amount-out swap formulas, base fee, variable fee, volatility accumulator, total fee cap, included and excluded fee amounts, collect fee mode, fee split between protocol, LPs, limit orders and referral host, liquidity shares, the 2^64 minimum liquidity, withdrawal amounts, pending fees and rewards with wrapping accumulators, composition fee for active-bin deposits, liquidity mining reward accounting (deprecated) and the price impact guard."
 ---
 
-Every price, fee and share in a DLMM pool can be computed from a few numbers on the pool account. This page gives each formula and a worked value.
-
-<Note>The program uses integer arithmetic with fixed-point values and explicit rounding. The formulas below show the rounding direction where it matters.</Note>
+The DLMM program computes prices, fees and shares with integer arithmetic on fixed-point values. The formulas below show the rounding direction where it matters. All inputs come from the pool, bin and position [accounts](/developer-guides/dlmm/program/accounts).
 
 ## Units
-
-DLMM uses a few important units:
 
 | Value | Program Meaning |
 |---|---|
@@ -24,7 +20,7 @@ DLMM uses a few important units:
 
 ## Bin Price
 
-Every DLMM pool has a **bin step**, measured in basis points. The bin step defines the percentage difference between one bin and the next.
+The **bin step** is the percentage difference between one bin and the next, in basis points.
 
 ```math
 P_i = \left(1 + \frac{\text{bin step}}{10{,}000}\right)^i
@@ -71,7 +67,7 @@ Where:
 
 **Example:** at a price of 150, a bin with 10 SOL and 500 USDC is worth `150 × 10 + 500 = 2,000` USDC.
 
-This fixed-price bin design is what creates zero price impact inside a single bin. Price changes when the available output liquidity in the active bin is consumed and the swap moves to another bin.
+Because the price of a bin is fixed, a swap that stays inside one bin has no price impact. The price changes when a swap consumes the output token of the active bin and moves to the next one.
 
 ## Swap Amounts
 
@@ -132,11 +128,9 @@ This value is stored in `1e9` precision.
 
 **Example:** a `base factor` of `10,000`, a bin step of `25` and a power factor of `0` give `10,000 × 25 × 10 = 2,500,000`, or `0.25%`.
 
-A larger bin step often pairs with a larger base fee, because each bin is a larger price move.
-
 ## Variable Fee
 
-The variable fee is DLMM's volatility-aware fee. In the program, it is calculated as:
+The variable fee grows with the square of recent bin movement:
 
 ```math
 \text{variable fee rate}
@@ -175,8 +169,6 @@ The volatility reference decays based on elapsed time:
 
 `last update` is the last swap that crossed a bin. When the filter period has passed, the index reference also moves to the current active bin.
 
-This lets fees rise while swaps move across bins and fall after quieter periods.
-
 **Example:** a public preset for bin step `25` has a base fee of `0.25%`, a variable fee control of `15,000` and a maximum volatility accumulator of `350,000`. Starting from a quiet market:
 
 | Bins Moved | Volatility Accumulator | Variable Fee | Total Fee |
@@ -188,8 +180,6 @@ This lets fees rise while swaps move across bins and fall after quieter periods.
 | 35 or more | 350,000 | about 1.148% | about 1.398% |
 
 ## Fee Amounts
-
-The program supports two common fee calculations.
 
 When the fee is part of the amount already provided by the trader:
 
@@ -235,12 +225,12 @@ Which form is used depends on whether the swap is exact in or exact out, the swa
 
 How a bin's **trading fee** is distributed depends on the pool's [function mode](/core-products/dlmm/what-is-dlmm#pool-function-modes):
 
-| Pool mode | Liquidity sources | Limit-order fee path |
+| Pool mode | Liquidity sources | Limit order fee split |
 |---|---|---|
-| Liquidity mining | MM positions only | No |
-| Limit order | MM positions and/or limit orders | Yes |
+| Liquidity mining | LP positions | No |
+| Limit order | LP positions, limit orders or both | Yes |
 
-Both modes use the same `protocol share` for MM liquidity and the same referral **host fee** rule. Limit order pools add an extra split when limit order liquidity contributes to the fill.
+Both modes use the same `protocol share` for LP positions and the same referral **host fee** rule. Limit order pools add a split when limit orders contribute to the fill. The program calls LP position liquidity **MM** (market making) liquidity, and the formulas below use that name.
 
 <Note>These rates apply to how the **trading fee** is shared among recipients. They are separate from the pool's base fee, variable fee and total fee cap.</Note>
 
@@ -248,7 +238,7 @@ In a bin where the trading fee takes the whole input, no input is left to swap a
 
 ### MM Protocol and LP Shares
 
-For any fill that comes from MM positions, the MM slice of the trading fee is split by the pool's `protocol share`:
+For any fill that comes from LP positions, the MM slice of the trading fee is split by the pool's `protocol share`:
 
 | Pool type | Protocol | LP |
 |---|---|---|
@@ -312,7 +302,7 @@ Liquidity mining pools do not support limit orders. Every swap fill is MM liquid
 
 ### Limit-Order Pools
 
-Limit order pools can fill from MM positions, limit orders or both in the same bin. The program first assigns the trading fee by **liquidity source**, then applies the recipient splits above.
+Limit order pools can fill from LP positions, limit orders or both in the same bin. The program first assigns the trading fee by **liquidity source**, then applies the recipient splits above.
 
 **By liquidity source** (rounding favors MM):
 
