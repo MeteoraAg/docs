@@ -60,7 +60,7 @@ import { DlmmPosition } from "/snippets/replica/dlmm.jsx";
 | --- | --- |
 | `player.jsx` | The player: steps, cursor, camera and captions |
 | `ui.jsx`, `icons.jsx`, `chart.jsx` | The header, buttons, inputs, icons and price chart that replicas share |
-| The rest | One or two replicas each |
+| The rest | One to three replicas each |
 
 A replica is a list of steps. Each step has a title, a caption and a list of actions: `cam`, `to`, `click`, `drag`, `set`, `type` and `wait`.
 

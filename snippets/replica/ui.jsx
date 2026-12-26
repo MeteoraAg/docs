@@ -130,26 +130,23 @@ export const Line = ({ id, label, children, hint }) => (
   </div>
 );
 
-export const Toast = ({ title, text }) => (
-  <div data-r="toast" className={`${tw("absolute left-[15px] bottom-[56px] z-50 flex w-[325px] items-start gap-2.5 rounded-xl border border-v2-border-primary bg-v2-base-1 px-3 py-2.5 shadow-lg")} replica-in`}>
-    <span className={tw("mt-[3px] shrink-0 text-v2-success-primary")}>{Icon({ n: "success" })}</span>
-    <div className={tw("min-w-0 flex-1")}>
-      <p className={tw("text-sm font-medium text-v2-text-primary")}>{title}</p>
-      <p className={tw("mt-0.5 text-xs text-v2-text-secondary")}>{text}</p>
-    </div>
-    <span className={tw("shrink-0 text-v2-text-secondary")}>{Icon({ n: "x" })}</span>
-  </div>
-);
-
-export const Dialog = ({ id = "dialog", width = 520, title, children }) => (
-  <div className={`${tw("absolute inset-0 z-40 flex items-center justify-center bg-black/80")} replica-in`}>
-    <div data-r={id} className={tw("flex flex-col overflow-hidden rounded-xl border border-v2-border-secondary bg-v2-base-0")} style={{ width }}>
-      <div className={tw("flex items-center justify-between border-b border-v2-border-secondary px-4 py-3")}>
-        <span className={tw("text-base font-semibold text-v2-text-primary")}>{title}</span>
-        <span className={tw("text-v2-text-secondary")}>{Icon({ n: "x", w: 20 })}</span>
+// tx adds the row that links to a confirmed transaction.
+export const Toast = ({ title, text, tx }) => (
+  <div data-r="toast" className={`${tw("absolute left-[15px] bottom-[56px] z-50 flex w-[325px] flex-col rounded-xl border border-v2-border-primary bg-v2-base-1 px-3 py-2.5 shadow-lg")} replica-in`}>
+    <div className={tw("flex items-start gap-2.5")}>
+      <span className={tw("mt-[3px] shrink-0 text-v2-success-primary")}>{Icon({ n: "success" })}</span>
+      <div className={tw("min-w-0 flex-1")}>
+        <p className={tw("text-sm font-medium text-v2-text-primary")}>{title}</p>
+        <p className={tw("mt-0.5 text-xs text-v2-text-secondary")}>{text}</p>
       </div>
-      {children}
+      <span className={tw("shrink-0 text-v2-text-secondary")}>{Icon({ n: "x" })}</span>
     </div>
+    {tx && (
+      <div className={tw("mt-3 flex items-center justify-between border-t border-v2-border-primary pt-3")}>
+        <span className={tw("truncate font-mono text-xs text-v2-text-tertiary")}>{tx}</span>
+        <span className={tw("inline-flex items-center gap-1 text-xs text-v2-text-secondary")}>View{Icon({ n: "external", w: 14 })}</span>
+      </div>
+    )}
   </div>
 );
 
@@ -213,6 +210,6 @@ export const App = ({ page, toast, dialog, balance = "24.16", children }) => (
       <div className={tw("flex items-center gap-1 border-l border-v2-border-tertiary px-3")}><span className={tw("text-v2-text-secondary")}>{Icon({ n: "gauge" })}</span><span className={tw("text-v2-text-secondary")}>Priority:</span><span className={tw("text-v2-text-primary")}>Ultra</span></div>
     </div>
     {dialog}
-    {toast && Toast({ title: toast[0], text: toast[1] })}
+    {toast && Toast({ title: toast[0], text: toast[1], tx: toast[2] })}
   </div>
 );

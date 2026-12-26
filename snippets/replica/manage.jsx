@@ -398,7 +398,7 @@ export const dlmmManageScene = {
         { set: { scroll: 230 }, wait: 600 }, { cam: "new-range", wait: 500 },
         { set: { scroll: 520 }, wait: 600 }, { cam: "breakdown", wait: 500 },
         { to: "rebalance", click: true, set: { busy: "Rebalancing..." }, wait: 600 },
-        { set: { busy: "", rebalanced: true, scroll: 0, toast: ["Position rebalanced successfully", "Your transaction has been confirmed"] } }, { cam: "summary", wait: 600 },
+        { set: { busy: "", rebalanced: true, scroll: 0, toast: ["Position rebalanced successfully", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "summary", wait: 600 },
       ],
     },
     {
@@ -409,7 +409,7 @@ export const dlmmManageScene = {
         { to: "side-USDC", click: true, set: { side: "quote" }, wait: 400 }, { to: "side-SOL", click: true, set: { side: "base" }, wait: 400 },
         { to: "side-SOL", click: true, set: { side: "" }, wait: 100 }, { to: "pct-50", click: true, set: { pct: 50 }, wait: 300 },
         { to: "withdraw", click: true, set: { busy: "Withdrawing" }, wait: 300 },
-        { set: { busy: "", half: true, scroll: 0, toast: ["Liquidity Removed", "Your transaction has been confirmed"] } }, { cam: "summary", wait: 600 },
+        { set: { busy: "", half: true, scroll: 0, toast: ["Liquidity Removed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "summary", wait: 600 },
       ],
     },
     {
@@ -420,7 +420,7 @@ export const dlmmManageScene = {
         { to: "pct-100", click: true, set: { pct: 100 }, wait: 100 }, { to: "zap-toggle", click: true, set: { zap: true }, wait: 200 },
         { cam: "zap", wait: 900 },
         { to: "zap-close", click: true, set: { busy: "Zapping Out" }, wait: 600 },
-        { set: { busy: "", panel: false, closed: true, toast: ["Position Zapped Out and Closed", "Your transaction has been confirmed"] }, wait: 200 }, { cam: "all", wait: 800 },
+        { set: { busy: "", panel: false, closed: true, toast: ["Position Zapped Out and Closed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 200 }, { cam: "all", wait: 800 },
       ],
     },
   ],

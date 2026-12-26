@@ -429,12 +429,12 @@ export const dlmmProPositionScene = {
     {
       title: "Create",
       caption: "Check the cost, then sign in your wallet. Your new position opens on the right.",
-      actions: [{ cam: "form", set: { scroll: 470 }, wait: 1100 }, { to: "submit", click: true, set: { busy: "Creating Position..." }, wait: 1200 }, { set: { busy: "", open: true, panel: "manage", sol: "", scroll: 0, toast: ["Position Created", "Your transaction has been confirmed"] } }, { cam: "all", wait: 1900 }],
+      actions: [{ cam: "form", set: { scroll: 470 }, wait: 1100 }, { to: "submit", click: true, set: { busy: "Creating Position..." }, wait: 1200 }, { set: { busy: "", open: true, panel: "manage", sol: "", scroll: 0, toast: ["Position Created", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "all", wait: 1900 }],
     },
     {
       title: "Claim",
       caption: "Fees build up while the price is inside your range. Claim them from the position row.",
-      actions: [{ set: { toast: null, fees: 1.84, pnl: 1.84 }, cam: "bottom", wait: 1400 }, { to: "claim", click: true, wait: 700 }, { set: { fees: 0, toast: ["Fees Claimed", "Your transaction has been confirmed"] }, wait: 2000 }],
+      actions: [{ set: { toast: null, fees: 1.84, pnl: 1.84 }, cam: "bottom", wait: 1400 }, { to: "claim", click: true, wait: 700 }, { set: { fees: 0, toast: ["Fees Claimed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 2000 }],
     },
     {
       title: "Manage",

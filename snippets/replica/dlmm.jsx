@@ -254,7 +254,7 @@ export const dlmmPositionScene = {
     {
       title: "Create",
       caption: "Check the cost, then sign in your wallet. Most of it comes back when you close the position.",
-      actions: [{ cam: "form", set: { scroll: 190 }, wait: 900 }, { cam: "submit-area", wait: 1300 }, { to: "submit", click: true, set: { busy: "Creating Position..." }, wait: 1300 }, { set: { busy: "", open: true, scroll: 0, sol: "", wallet: ["22.14", "1,120.14"], toast: ["Liquidity added", "Your transaction has been confirmed"] } }, { cam: "bottom", wait: 2000 }],
+      actions: [{ cam: "form", set: { scroll: 190 }, wait: 900 }, { cam: "submit-area", wait: 1300 }, { to: "submit", click: true, set: { busy: "Creating Position..." }, wait: 1300 }, { set: { busy: "", open: true, scroll: 0, sol: "", wallet: ["22.14", "1,120.14"], toast: ["Liquidity added", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "bottom", wait: 2000 }],
     },
     {
       title: "Claim",
@@ -264,7 +264,7 @@ export const dlmmPositionScene = {
     {
       title: "Zap Out",
       caption: "Zap Out closes the position and swaps everything into one token.",
-      actions: [{ set: { toast: null } }, { cam: "bottom", wait: 700 }, { to: "zap", click: true, wait: 900 }, { set: { open: false, wallet: ["26.15", "1,120.14"], toast: ["Position Zapped Out and Closed", "Your transaction has been confirmed"] }, wait: 1200 }, { cam: "all", wait: 1800 }],
+      actions: [{ set: { toast: null } }, { cam: "bottom", wait: 700 }, { to: "zap", click: true, wait: 900 }, { set: { open: false, wallet: ["26.15", "1,120.14"], toast: ["Position Zapped Out and Closed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 1200 }, { cam: "all", wait: 1800 }],
     },
   ],
   render: (s) => (

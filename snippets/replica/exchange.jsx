@@ -4,6 +4,11 @@ import { Replica } from "/snippets/replica/player.jsx";
 import { App, Button, Token, num, tw, usd } from "/snippets/replica/ui.jsx";
 
 const SOL = 59.93;
+const NOVA = 0.1617;
+// NOVA's price moves in the limit order scene. Percentages are against yesterday's close.
+const DAY_OPEN = NOVA / (1 - 0.0569);
+const moved = (s) => s.market !== NOVA;
+const dayChange = (s) => (s.token === "NOVA" && moved(s) ? (s.market / DAY_OPEN - 1) * 100 : -5.69);
 const AXIS_FONT = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
 
 // Icons the shared set does not have.
@@ -20,6 +25,9 @@ const DropletOff = () => (
 );
 const CopyIcon = () => <Line><rect x="3" y="8" width="13" height="13" rx="3" /><path d="M8 3h9a4 4 0 0 1 4 4v9" /></Line>;
 const GlobeIcon = () => <Line><circle cx="12" cy="12" r="10" /><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20" /></Line>;
+const CoinIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="#24C98D"><path d="M11.5 5.59812V5.25C11.5 3.6825 9.13562 2.5 6 2.5C2.86438 2.5 0.5 3.6825 0.5 5.25V7.75C0.5 9.05562 2.14062 10.0931 4.5 10.4038V10.75C4.5 12.3175 6.86438 13.5 10 13.5C13.1356 13.5 15.5 12.3175 15.5 10.75V8.25C15.5 6.95625 13.9113 5.9175 11.5 5.59812ZM3.5 9.17937C2.27562 8.8375 1.5 8.27437 1.5 7.75V6.87063C2.01 7.23187 2.69313 7.52313 3.5 7.71875V9.17937ZM8.5 7.71875C9.30688 7.52313 9.99 7.23187 10.5 6.87063V7.75C10.5 8.27437 9.72437 8.8375 8.5 9.17937V7.71875ZM7.5 12.1794C6.27563 11.8375 5.5 11.2744 5.5 10.75V10.4894C5.66437 10.4956 5.83063 10.5 6 10.5C6.2425 10.5 6.47937 10.4919 6.71187 10.4781C6.97016 10.5706 7.23325 10.649 7.5 10.7131V12.1794ZM7.5 9.39062C7.00338 9.46399 6.50201 9.50055 6 9.5C5.49799 9.50055 4.99662 9.46399 4.5 9.39062V7.90375C4.99736 7.96856 5.49843 8.00071 6 8C6.50157 8.00071 7.00264 7.96856 7.5 7.90375V9.39062ZM11.5 12.3906C10.5053 12.5365 9.49468 12.5365 8.5 12.3906V10.9C8.9972 10.9668 9.49833 11.0002 10 11C10.5016 11.0007 11.0026 10.9686 11.5 10.9038V12.3906ZM14.5 10.75C14.5 11.2744 13.7244 11.8375 12.5 12.1794V10.7188C13.3069 10.5231 13.99 10.2319 14.5 9.87062V10.75Z" /></svg>
+);
 const XLogo = () => <svg width="14" height="14" viewBox="0 0 16 14" fill="currentColor"><path d="M12.817 0h2.377L9.976 5.94 16.072 14h-4.784L7.543 9.103 3.255 14H.878l5.528-6.354L.568 0h4.903l3.384 4.474zm-.832 12.605h1.318L4.779 1.343H3.363z" /></svg>;
 const QuickCreateIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12.422 11.62h2.108l-2.795 3.379h-1.015l.914-2.413H9.703l1.271-3.379h2.54zM7.292 1a5.79 5.79 0 0 1 5.668 7H9.935l-1.697 4.51A5.79 5.79 0 1 1 7.292 1m-.579 5.213H4.396v1.159h2.317v2.316h1.159V7.372h2.316V6.213H7.872V3.896H6.713z" /></svg>
@@ -78,12 +86,12 @@ const Discovery = ({ s }) => (
                 {["SOL", "USDC", "MET", "ORBT", "NOVA", "LUMA"].includes(t) && <Verified />}
                 <Chip className={/[hm]$/.test(age) ? "bg-v2-warning-opacity2 text-v2-warning-primary" : undefined}>{age}</Chip>
               </div>
-              <span className={tw("flex h-4 items-center text-xxs font-medium leading-4 text-v2-text-secondary")}>{price}</span>
+              <span className={tw("flex h-4 items-center text-xxs font-medium leading-4 text-v2-text-secondary")}>{t === "NOVA" && moved(s) ? `$${s.market.toFixed(4)}` : price}</span>
             </div>
           </div>
           <div className={tw("ml-2 grid h-8 min-w-[72px] flex-shrink-0 grid-rows-2 content-center justify-items-end")}>
             <span className={tw("flex h-4 items-center text-xs font-medium leading-4 text-v2-text-primary")}>{cap}</span>
-            <span className={tw(`text-xxs leading-4 ${tone(change)}`)}>{signed(change)}</span>
+            <span className={tw(`text-xxs leading-4 ${tone(change)}`)}>{signed(t === "NOVA" && moved(s) ? (s.market / DAY_OPEN - 1) * 100 : change)}</span>
           </div>
         </div>
       ))}
@@ -91,14 +99,21 @@ const Discovery = ({ s }) => (
   </div>
 );
 
-const balances = (s) => {
-  const spent = (s.bought ? 0.5 : 0) + (s.placed ? 1 : 0);
-  return { sol: 24.16 - spent, usdc: 1240, nova: s.bought ? 185.31 : 0 };
-};
+// What each action moves.
+const BOUGHT = 185.31;
+const SOLD = 92.655;
+const SOL_BACK = 0.249675;
+const ORDER_NOVA = SOL / 0.154;
+const balances = (s) => ({
+  sol: 24.16 - (s.bought ? 0.5 : 0) - (s.placed ? 1 : 0) + (s.sold ? SOL_BACK : 0),
+  usdc: 1240,
+  nova: (s.bought ? BOUGHT : 0) - (s.sold ? SOLD : 0) + (s.withdrawn ? ORDER_NOVA * 1.001 : 0),
+});
+const exact = (n) => n.toLocaleString("en-US", { maximumFractionDigits: n > 200 ? 2 : 5 });
 
 const Holdings = ({ s }) => {
   const b = balances(s);
-  const rows = [["SOL", num(b.sol), b.sol * SOL], ["USDC", "1,240", b.usdc], ...(s.bought ? [["NOVA", "185.31", 29.96, "-0.13%"]] : [])];
+  const rows = [["SOL", num(b.sol), b.sol * SOL], ["USDC", "1,240", b.usdc], ...(b.nova ? [["NOVA", exact(b.nova), b.nova * s.market, s.withdrawn ? "-0.42%" : "-0.13%"]] : [])];
   return (
     <div data-r="holdings" className={tw("flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-v2-base-0")}>
       <div className={tw("flex shrink-0 items-center gap-4 border-b border-v2-border-tertiary px-3.5")}>
@@ -130,7 +145,8 @@ const INFO = {
 };
 
 const Header = ({ s }) => {
-  const i = INFO[s.token];
+  const live = s.token === "NOVA" && moved(s);
+  const i = live ? { ...INFO.NOVA, cap: `$${num((92.8 * s.market) / NOVA, 1)}M`, price: `$${s.market.toFixed(4)}` } : INFO[s.token];
   return (
     <div data-r="header" className={tw("relative mb-1 flex h-14 shrink-0 items-center gap-3 overflow-hidden rounded-lg bg-v2-base-0 py-2 pl-3 pr-[55px]")}>
       <Logo t={s.token} size={36} badge />
@@ -151,7 +167,7 @@ const Header = ({ s }) => {
         </div>
       </div>
       <div className={tw("flex min-w-0 flex-1 items-center justify-end gap-5")}>
-        {[["Market Cap", i.cap, "(-5.69%)"], ["Price", i.price], ["24h Vol", "$761.47K"], ["Liquidity", "$1.66M"], ["Total Fees Paid", "2.80K SOL"]].map(([label, value, change]) => (
+        {[["Market Cap", i.cap, `(${signed(dayChange(s))})`], ["Price", i.price], ["24h Vol", "$761.47K"], ["Liquidity", "$1.66M"], ["Total Fees Paid", "2.80K SOL"]].map(([label, value, change]) => (
           <div key={label} className={tw("flex shrink-0 flex-col")}>
             <span className={tw(`text-xs leading-5 text-v2-text-tertiary ${label === "Total Fees Paid" ? "underline decoration-dashed underline-offset-2" : ""}`)}>{label}</span>
             <div className={tw("flex -translate-y-px items-center gap-0.5 text-[13px] font-medium leading-5 text-v2-text-primary")}>{value}{change && <span className={tw("ml-0.5 text-xs font-medium leading-5 text-v2-danger-primary")}>{change}</span>}</div>
@@ -164,7 +180,9 @@ const Header = ({ s }) => {
 };
 
 // The token chart: a fixed walk through these points.
-const yOf = (p) => 32 + (0.174 - p) * 17750;
+// SCALE is pixels per dollar. The limit order scene zooms the axis out to fit lines below the market.
+const SCALE = 17750;
+const yOf = (p, k = SCALE) => 32 + (0.174 - p) * k;
 const PATH = [[0, 0.1555], [4, 0.152], [8, 0.1548], [14, 0.153], [18, 0.1546], [21, 0.163], [25, 0.167], [29, 0.17], [33, 0.165], [38, 0.1646], [43, 0.168], [47, 0.1726], [49, 0.166], [53, 0.162], [57, 0.1615], [61, 0.165], [64, 0.162], [69, 0.1598], [72, 0.1617]];
 const CANDLES = (() => {
   let seed = 11;
@@ -184,63 +202,85 @@ const CANDLES = (() => {
   });
 })();
 
-const Chart = ({ line }) => (
-  <div data-r="chart" className={tw("relative min-w-0 flex-1 overflow-hidden rounded-lg bg-v2-base--1")}>
-    <div className={tw("flex h-[35px] items-center gap-[11px] border-b border-v2-border-tertiary bg-v2-base-0 pl-4 pr-2 text-xsm font-medium leading-5 text-v2-text-secondary")}>
-      <span className={tw("flex items-center gap-0.5")}>1h<Icon n="caret" w={14} /></span>
-      <span className={tw("px-1")}><Icon n="fx" w={20} /></span>
-      <span className={tw("px-1")}><Icon n="candles" w={20} /></span>
-      <span className={tw("flex items-center gap-0.5 px-1")}><Icon n="flip" w={13} /><span className={tw("w-[38px]")}>Price</span></span>
-      <span className={tw("flex items-center gap-1 px-1.5")}><Icon n="usd" w={13} /><span className={tw("w-[28px]")}>USD</span></span>
-      <span className={tw("px-1")}><TagsIcon /></span>
-      <span className={tw("px-1.5")}><Icon n="gear" w={16} /></span>
-      <span className={tw("px-1.5")}><Icon n="fullscreen" w={16} /></span>
+const LINE_COLOR = "rgb(245, 75, 0)";
+
+const LimitLine = ({ id, price, k }) => (
+  <div className="replica-in">
+    <div className={`${tw("absolute left-0 h-px")} replica-move`} style={{ top: 35 + yOf(price, k), right: 74, backgroundColor: LINE_COLOR }} />
+    <div data-r={id} className={`${tw("absolute flex -translate-y-1/2 items-center rounded-[2px] px-[2px] text-v2-text-primary")} replica-move`} style={{ top: 35 + yOf(price, k), right: 76, backgroundColor: LINE_COLOR, fontSize: 12, lineHeight: "17px", fontFamily: AXIS_FONT }}>
+      <span className={tw("shrink-0 text-center")} style={{ width: 74 }}>Limit Price</span>
+      <span className={tw("ml-[2px] border-l border-[#202031] pl-[8px] pr-[3px] tabular-nums")}>{Number(price.toFixed(5))}</span>
     </div>
-    <svg width="577" height="505" viewBox="0 0 577 505">
-      <g stroke="#202031" strokeDasharray="4 4" opacity="0.7">
-        {[0.152, 0.156, 0.16, 0.164, 0.168, 0.172].map((p) => <line key={p} x1="0" x2="503" y1={yOf(p)} y2={yOf(p)} />)}
-        {[0, 1, 2, 3].map((i) => <line key={i} x1={32 + i * 144} x2={32 + i * 144} y1="0" y2="477" />)}
-      </g>
-      {CANDLES.map((c, i) => {
-        const x = 9 + i * 6;
-        const up = c.close >= c.open;
-        return (
-          <g key={i} fill={up ? "#24c98d" : "#ef4a66"}>
-            <rect x={x} y={476 - c.volume} width="4.6" height={c.volume} fill={up ? "#1a5f58" : "#85323e"} />
-            <rect x={x + 1.8} y={yOf(c.high)} width="1" height={yOf(c.low) - yOf(c.high)} />
-            <rect x={x} y={yOf(Math.max(c.open, c.close))} width="4.6" height={Math.max(1, Math.abs(yOf(c.open) - yOf(c.close)))} />
-          </g>
-        );
-      })}
-      <path d="M503.5 0V505M0 477.5H577" stroke="#202031" fill="none" />
-      <g fontFamily={AXIS_FONT} fontSize="12" fill="#6c6c89">
-        {Array.from({ length: 12 }, (_, i) => 0.152 + i * 0.002).map((p) => <text key={p} x="509" y={yOf(p) + 4}>{Number(p.toFixed(3))}</text>)}
-        {[24, 25, 26, 27].map((d, i) => <text key={d} x={32 + i * 144} y="494" textAnchor="middle" fontWeight="600">{d}</text>)}
-      </g>
-      {[[0.17322, "High", "#434360"], [0.151203, "Low", "#434360"], [0.1617, "", "#24c98d"]].map(([p, label, color]) => (
-        <g key={color + label} fontFamily={AXIS_FONT} fontSize="12" fill="#f9f9fb">
-          <line x1="0" x2="503" y1={yOf(p)} y2={yOf(p)} stroke={color} strokeDasharray="1 2" />
-          {label && <><rect x="468" y={yOf(p) - 8.5} width="34" height="17" rx="2" fill={color} /><text x="485" y={yOf(p) + 4} textAnchor="middle">{label}</text></>}
-          <rect x="504" y={yOf(p) - 8.5} width="64" height="17" rx="2" fill={color} />
-          <text x="510" y={yOf(p) + 4}>{p === 0.1617 ? "0.161700" : p}</text>
-        </g>
-      ))}
-      <g fontFamily={AXIS_FONT} fontSize="13" fill="#24c98d">
-        <text x="17" y="18"><tspan fill="#9595b2">O</tspan>0.161362 <tspan fill="#9595b2">H</tspan>0.162155 <tspan fill="#9595b2">L</tspan>0.161362 <tspan fill="#9595b2">C</tspan>0.161700 +0.000338 (+0.21%)</text>
-        <text x="17" y="45"><tspan fill="#9595b2">Volume</tspan> &nbsp;8.94 K</text>
-      </g>
-    </svg>
-    {line >= 0.151 && (
-      <div className="replica-in">
-        <div className={`${tw("absolute left-0 h-px")} replica-move`} style={{ top: 35 + yOf(line), right: 74, backgroundColor: "rgb(245, 75, 0)" }} />
-        <div data-r="limit-line" className={`${tw("absolute flex -translate-y-1/2 items-center rounded-[2px] px-[2px] text-v2-text-primary")} replica-move`} style={{ top: 35 + yOf(line), right: 76, backgroundColor: "rgb(245, 75, 0)", fontSize: 12, lineHeight: "17px", fontFamily: AXIS_FONT }}>
-          <span className={tw("shrink-0 text-center")} style={{ width: 74 }}>Limit Price</span>
-          <span className={tw("ml-[2px] border-l border-[#202031] pl-[8px] pr-[3px] tabular-nums")}>{Number(line.toFixed(5))}</span>
-        </div>
-      </div>
-    )}
   </div>
 );
+
+const Chart = ({ lines, market, k }) => {
+  const y = (p) => yOf(p, k);
+  // The last few candles walk to the current price.
+  const shift = market - NOVA;
+  const candles = shift
+    ? CANDLES.map((c, i) => {
+        const at = (n) => (n > 66 ? (shift * (n - 66)) / 6 : 0);
+        const [open, close] = [c.open + at(i - 1), c.close + at(i)];
+        return i > 66 ? { ...c, open, close, high: Math.max(open, close) + 0.0003, low: Math.min(open, close) - 0.0003 } : c;
+      })
+    : CANDLES;
+  const last = candles[72];
+  const shown = (p) => y(p) > 8 && y(p) < 450;
+  return (
+    <div data-r="chart" className={tw("relative min-w-0 flex-1 overflow-hidden rounded-lg bg-v2-base--1")}>
+      <div className={tw("flex h-[35px] items-center gap-[11px] border-b border-v2-border-tertiary bg-v2-base-0 pl-4 pr-2 text-xsm font-medium leading-5 text-v2-text-secondary")}>
+        <span className={tw("flex items-center gap-0.5")}>1h<Icon n="caret" w={14} /></span>
+        <span className={tw("px-1")}><Icon n="fx" w={20} /></span>
+        <span className={tw("px-1")}><Icon n="candles" w={20} /></span>
+        <span className={tw("flex items-center gap-0.5 px-1")}><Icon n="flip" w={13} /><span className={tw("w-[38px]")}>Price</span></span>
+        <span className={tw("flex items-center gap-1 px-1.5")}><Icon n="usd" w={13} /><span className={tw("w-[28px]")}>USD</span></span>
+        <span className={tw("px-1")}><TagsIcon /></span>
+        <span className={tw("px-1.5")}><Icon n="gear" w={16} /></span>
+        <span className={tw("px-1.5")}><Icon n="fullscreen" w={16} /></span>
+      </div>
+      <svg width="577" height="505" viewBox="0 0 577 505">
+        <g stroke="#202031" strokeDasharray="4 4" opacity="0.7">
+          {[0.144, 0.148, 0.152, 0.156, 0.16, 0.164, 0.168, 0.172].filter(shown).map((p) => <line key={p} x1="0" x2="503" y1={y(p)} y2={y(p)} />)}
+          {[0, 1, 2, 3].map((i) => <line key={i} x1={32 + i * 144} x2={32 + i * 144} y1="0" y2="477" />)}
+        </g>
+        {candles.map((c, i) => {
+          const x = 9 + i * 6;
+          const up = c.close >= c.open;
+          return (
+            <g key={i} fill={up ? "#24c98d" : "#ef4a66"}>
+              <rect x={x} y={476 - c.volume} width="4.6" height={c.volume} fill={up ? "#1a5f58" : "#85323e"} />
+              <rect x={x + 1.8} y={y(c.high)} width="1" height={y(c.low) - y(c.high)} />
+              <rect x={x} y={y(Math.max(c.open, c.close))} width="4.6" height={Math.max(1, Math.abs(y(c.open) - y(c.close)))} />
+            </g>
+          );
+        })}
+        <path d="M503.5 0V505M0 477.5H577" stroke="#202031" fill="none" />
+        <g fontFamily={AXIS_FONT} fontSize="12" fill="#6c6c89">
+          {Array.from({ length: 16 }, (_, i) => (144 + i * 2) / 1000).filter(shown).map((p) => <text key={p} x="509" y={y(p) + 4}>{Number(p.toFixed(3))}</text>)}
+          {[24, 25, 26, 27].map((d, i) => <text key={d} x={32 + i * 144} y="494" textAnchor="middle" fontWeight="600">{d}</text>)}
+        </g>
+        {[[0.17322, "High", "#434360"], [0.151203, "Low", "#434360"], [market, "", shift ? "#ef4a66" : "#24c98d"]].map(([p, label, color]) => (
+          <g key={color + label} fontFamily={AXIS_FONT} fontSize="12" fill="#f9f9fb">
+            <line x1="0" x2="503" y1={y(p)} y2={y(p)} stroke={color} strokeDasharray="1 2" />
+            {label && <><rect x="468" y={y(p) - 8.5} width="34" height="17" rx="2" fill={color} /><text x="485" y={y(p) + 4} textAnchor="middle">{label}</text></>}
+            <rect x="504" y={y(p) - 8.5} width="64" height="17" rx="2" fill={color} />
+            <text x="510" y={y(p) + 4}>{label ? p : p.toFixed(6)}</text>
+          </g>
+        ))}
+        <g fontFamily={AXIS_FONT} fontSize="13" fill={shift ? "#ef4a66" : "#24c98d"}>
+          {shift ? (
+            <text x="17" y="18"><tspan fill="#9595b2">O</tspan>{last.open.toFixed(6)} <tspan fill="#9595b2">H</tspan>{last.high.toFixed(6)} <tspan fill="#9595b2">L</tspan>{last.low.toFixed(6)} <tspan fill="#9595b2">C</tspan>{last.close.toFixed(6)} {(last.close - last.open).toFixed(6)} ({num((last.close / last.open - 1) * 100)}%)</text>
+          ) : (
+            <text x="17" y="18"><tspan fill="#9595b2">O</tspan>0.161362 <tspan fill="#9595b2">H</tspan>0.162155 <tspan fill="#9595b2">L</tspan>0.161362 <tspan fill="#9595b2">C</tspan>0.161700 +0.000338 (+0.21%)</text>
+          )}
+          <text x="17" y="45"><tspan fill="#9595b2">Volume</tspan> &nbsp;8.94 K</text>
+        </g>
+      </svg>
+      {lines.map((p, i) => p > 0 && yOf(p, k) < 470 && yOf(p, k) > 0 && <LimitLine key={i} id={i ? "limit-line-max" : "limit-line"} price={p} k={k} />)}
+    </div>
+  );
+};
 
 // price, size, total, depth
 const ASKS = [["0.1636", "20.13K", "3.29K", 65], ["0.1634", "18.4K", "3.01K", 59], ["0.1632", "20.44K", "3.34K", 66], ["0.1630", "8.6K", "1.4K", 28], ["0.1628", "13.51K", "2.2K", 44], ["0.1626", "6.32K", "1.03K", 20], ["0.1624", "31.12K", "5.05K", 100], ["0.1622", "14.22K", "2.31K", 46], ["0.1620", "8.47K", "1.37K", 27]];
@@ -251,12 +291,12 @@ const BOOK = {
   bid: { row: "bg-v2-success-opacity1", bar: "bg-v2-success-opacity2", price: "text-v2-success-primary" },
 };
 
-const Levels = ({ rows, side }) => (
+const Levels = ({ rows, side, shift }) => (
   <div className={tw("flex min-h-0 flex-1 flex-col gap-px")}>
     {rows.map(([price, size, total, depth]) => (
       <div key={price} className={tw(`relative grid min-h-6 grow basis-6 grid-cols-3 items-center gap-0.5 text-xs leading-4 ${BOOK[side].row}`)}>
         <span className={tw(`absolute inset-y-0 left-0 ${BOOK[side].bar}`)} style={{ width: `${depth}%` }} />
-        <span className={tw(`relative pl-3 pr-1.5 font-medium tabular-nums ${BOOK[side].price}`)}>{price}</span>
+        <span className={tw(`relative pl-3 pr-1.5 font-medium tabular-nums ${BOOK[side].price}`)}>{shift ? (Number(price) + shift).toFixed(4) : price}</span>
         <span className={tw("relative px-1.5 text-center tabular-nums text-v2-text-primary")}>{size}</span>
         <span className={tw("relative pl-1.5 pr-3 text-right tabular-nums text-v2-text-primary")}>{total}</span>
       </div>
@@ -271,7 +311,7 @@ const ViewIcon = ({ top, bottom, on }) => (
   </span>
 );
 
-const OrderBook = () => (
+const OrderBook = ({ market }) => (
   <div data-r="book" className={tw("flex shrink-0 flex-col overflow-hidden rounded-lg bg-v2-base-0 ml-1")} style={{ width: 259 }}>
     <div className={tw("flex h-[35px] shrink-0 items-center justify-between border-b border-v2-border-tertiary px-3")}>
       <div className={tw("flex items-center gap-0.5")}><ViewIcon top="bg-v2-danger-primary" bottom="bg-v2-success-primary" on /><ViewIcon top="bg-v2-danger-primary" bottom="bg-v2-danger-primary" /><ViewIcon top="bg-v2-success-primary" bottom="bg-v2-success-primary" /></div>
@@ -279,12 +319,12 @@ const OrderBook = () => (
     </div>
     <div className={tw("grid h-6 shrink-0 grid-cols-3 items-center gap-0.5 px-1.5 text-xs leading-4 text-v2-text-secondary")}><span className={tw("px-1.5")}>Price</span><span className={tw("px-1.5 text-center")}>Size</span><span className={tw("px-1.5 text-right")}>Total</span></div>
     <div className={tw("flex min-h-0 flex-1 flex-col gap-0.5")}>
-      <Levels rows={ASKS} side="ask" />
+      <Levels rows={ASKS} side="ask" shift={market - NOVA} />
       <div className={tw("flex h-8 shrink-0 items-center justify-between")}>
-        <span className={tw("pl-3 text-sm font-semibold leading-5 tabular-nums text-v2-text-primary")}>0.1617</span>
+        <span className={tw("pl-3 text-sm font-semibold leading-5 tabular-nums text-v2-text-primary")}>{market.toFixed(4)}</span>
         <span className={tw("flex items-center gap-0.5 px-1.5 text-xs font-medium text-v2-text-primary")}>0.0002<span className={tw("text-v2-text-secondary")}><Icon n="chevronDown" w={14} /></span></span>
       </div>
-      <Levels rows={BIDS} side="bid" />
+      <Levels rows={BIDS} side="bid" shift={market - NOVA} />
     </div>
   </div>
 );
@@ -298,22 +338,24 @@ const Value = ({ children, dim }) => <span className={tw(`h-5 text-[15px] font-s
 const Label = ({ children }) => <span className={tw("text-xsm font-medium leading-4 text-v2-text-primary")}>{children}</span>;
 
 const Amounts = ({ s, receive, detail, action }) => {
+  const sell = s.side === "Sell";
   const amount = parseFloat(s.amount) || 0;
+  const [pay, get] = sell ? [s.token, "SOL"] : ["SOL", s.token];
   return (
     <div className={tw("flex flex-col gap-4")}>
       <div data-r="pay" className={tw("flex flex-col gap-1.5")}>
-        <Label>Buy with</Label>
+        <Label>{sell ? "You sell" : "Buy with"}</Label>
         <Field>
           <div className={tw("flex items-center gap-2 px-3 py-1.5")}>
-            <TokenName t="SOL" caret />
-            <div className={tw("flex min-w-0 flex-1 flex-col items-end gap-0.5")}><Value dim={!amount}>{s.amount || "0.00"}</Value><Sub>{usd(amount * SOL)}</Sub></div>
+            <TokenName t={pay} caret={!sell} />
+            <div className={tw("flex min-w-0 flex-1 flex-col items-end gap-0.5")}><Value dim={!amount}>{s.amount || "0.00"}</Value><Sub>{usd(amount * (sell ? s.market : SOL))}</Sub></div>
           </div>
           <div className={tw("h-px bg-v2-border-secondary")} />
           <div className={tw("flex w-full items-center justify-between gap-3 px-3 py-1")}>
-            <span className={tw("flex items-center gap-1.5 text-xs font-medium text-v2-text-secondary")}><Icon n="wallet" w={12} />{num(balances(s).sol)}</span>
+            <span className={tw("flex items-center gap-1.5 text-xs font-medium text-v2-text-secondary")}><Icon n="wallet" w={12} />{sell ? exact(balances(s).nova) : num(balances(s).sol)}</span>
             <div className={tw("flex shrink-0 items-center gap-1")}>
-              {["0.1", "0.5", "1"].map((p) => <Preset key={p} id={`preset-${p}`}>{p}</Preset>)}
-              <span className={tw("flex size-5 items-center justify-center text-v2-text-tertiary")}><Icon n="pencil" w={12} /></span>
+              {(sell ? ["25%", "50%"] : ["0.1", "0.5", "1"]).map((p) => <Preset key={p} id={`preset-${p}`}>{p}</Preset>)}
+              <span className={tw(`flex size-5 items-center justify-center ${sell ? "ml-1 text-v2-text-secondary" : "text-v2-text-tertiary"}`)}><Icon n="pencil" w={12} /></span>
             </div>
           </div>
         </Field>
@@ -322,7 +364,7 @@ const Amounts = ({ s, receive, detail, action }) => {
         <div className={tw("flex items-center justify-between gap-2")}><Label>Est. Receive</Label>{action}</div>
         <Field>
           <div className={tw("flex items-center gap-2 px-3 py-1.5")}>
-            <TokenName t={s.token} />
+            <TokenName t={get} caret={sell} />
             <div className={tw("flex min-w-0 flex-1 flex-col items-end gap-0.5")}>
               {receive ? <><Value>{receive}</Value>{detail}</> : <span className={tw("flex h-[33px] items-center text-[15px] font-semibold text-v2-text-primary")}>-</span>}
             </div>
@@ -343,62 +385,115 @@ const Switch = ({ id, options, value, className, indicator = "bg-v2-gray-300", t
   </div>
 );
 
-const ActionButton = ({ id, off, children }) => (
-  <div data-r={id} className={tw(`inline-flex w-full shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-[0.625rem] text-sm font-semibold shadow-xs ${off ? "bg-v2-success-opacity1 text-v2-success-opacity3" : "bg-v2-success-primary text-v2-base--1"}`)}>{children}</div>
+const ActionButton = ({ id, off, sell, children }) => (
+  <div data-r={id} className={tw(`inline-flex w-full shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-[0.625rem] text-sm font-semibold shadow-xs ${sell ? `bg-v2-danger-primary text-v2-base--1 ${off ? "opacity-50" : ""}` : off ? "bg-v2-success-opacity1 text-v2-success-opacity3" : "bg-v2-success-primary text-v2-base--1"}`)}>{children}</div>
 );
 
 const Market = ({ s }) => {
+  const sell = s.side === "Sell";
   const ready = parseFloat(s.amount) > 0;
+  const side = sell ? "Sell" : "Buy";
   return (
     <div className={tw("flex flex-col gap-3")}>
       <Amounts
         s={s}
-        receive={ready && "185.31"}
-        detail={<Sub>$29.93<span className={tw("text-[10px] font-normal underline decoration-dashed underline-offset-2")}>(-0.13%)</span></Sub>}
-        action={<span className={tw("flex items-center gap-1 text-xs leading-4 text-v2-text-secondary")}><span className={tw("text-v2-text-tertiary")}>via</span><img src="/assets/replica/jupiter.svg" alt="" className={tw("size-3")} />Jupiter<Icon n="chevronDown" w={12} /></span>}
+        receive={ready && (sell ? String(SOL_BACK) : String(BOUGHT))}
+        detail={<Sub>{sell ? "$14.96" : "$29.93"}<span className={tw("text-[10px] font-normal underline decoration-dashed underline-offset-2")}>(-0.13%)</span></Sub>}
+        action={<span data-r="via" className={tw(`-my-1 -mr-1 flex items-center gap-1 rounded-md px-1 py-1 text-xs leading-4 ${s.route ? "bg-white/[0.06] text-v2-text-primary" : "text-v2-text-secondary"}`)}><span className={tw(s.route ? "text-v2-text-secondary" : "text-v2-text-tertiary")}>via</span><img src="/assets/replica/jupiter.svg" alt="" className={tw("size-3")} />Jupiter<span className={tw(s.route ? "rotate-180" : "text-v2-text-tertiary")}><Icon n="chevronDown" w={12} /></span></span>}
       />
-      <ActionButton id="buy" off={!ready || s.busy}>{s.busy ? <Spin /> : null}{ready ? "Buy" : "Enter an amount"}</ActionButton>
+      <ActionButton id={side.toLowerCase()} sell={sell} off={!ready || s.busy}>{s.busy ? <Spin /> : ready ? side : "Enter an amount"}</ActionButton>
     </div>
   );
 };
+
+// Jupiter's route for 0.5 SOL into NOVA.
+const RouteToken = ({ t }) => (
+  <span className={tw("inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-v2-border-secondary bg-v2-base-0 py-0.5 pl-0.5 pr-1.5")}><Logo t={t} size={14} /><span className={tw("text-xs font-medium leading-4 text-v2-text-primary")}>{t}</span></span>
+);
+const Hop = ({ t, pool }) => (
+  <div className={tw("flex max-w-[4.75rem] flex-col items-center gap-0.5")}><RouteToken t={t} /><span className={tw("whitespace-nowrap text-center text-[10px] leading-3 text-v2-text-tertiary")}>{pool}</span></div>
+);
+const Branch = ({ percent, hops }) => (
+  <div className={tw("relative flex min-w-0 items-start gap-1.5")}>
+    <span className={tw("absolute -left-3 top-3 h-px w-3 bg-v2-border-primary")} />
+    <span className={tw("mt-0.5 shrink-0 rounded-full bg-v2-success-opacity2 px-1.5 py-0.5 text-xxs font-medium leading-4 text-v2-success-primary")}>{percent}</span>
+    <div className={tw("flex min-w-0 flex-wrap items-start gap-x-1.5 gap-y-1")}>
+      {hops.map(([t, pool], i) => <div key={pool + t} className={tw("flex items-start gap-1.5")}>{i > 0 && <span className={tw("mt-2.5 h-px w-2 shrink-0 bg-v2-border-primary")} />}<Hop t={t} pool={pool} /></div>)}
+    </div>
+  </div>
+);
+const Route = () => (
+  <div data-r="route" className={`${tw("absolute right-[8px] z-[70] w-[18rem] overflow-hidden rounded-xl border border-v2-border-secondary bg-v2-base-1 p-3 shadow-lg")} replica-in`} style={{ top: 235 }}>
+    <div className={tw("flex min-w-0 flex-col gap-3")}>
+      <span className={tw("text-sm font-semibold leading-5 text-v2-text-primary")}>Route</span>
+      <div className={tw("flex min-w-0 items-center gap-2")}><RouteToken t="SOL" /><span className={tw("h-px min-w-0 flex-1 bg-v2-border-primary")} /><RouteToken t="NOVA" /></div>
+      <div className={tw("ml-3 flex flex-col gap-2.5 border-l border-v2-border-primary pl-3")}>
+        <Branch percent="82%" hops={[["NOVA", "Meteora DLMM"]]} />
+        <Branch percent="18%" hops={[["USDC", "Whirlpool"], ["NOVA", "Meteora DLMM"]]} />
+      </div>
+      <div className={tw("flex flex-col gap-2")}>
+        <div className={tw("flex items-center justify-between gap-3 text-xs leading-4")}><span className={tw("text-v2-text-secondary")}>Rate</span><span className={tw("font-medium text-v2-text-primary")}>1 SOL ≈ 370.62 NOVA</span></div>
+        <div className={tw("flex items-center justify-between gap-3 text-xs leading-4")}><span className={tw("text-v2-text-secondary")}>Price impact</span><span className={tw("font-medium text-v2-warning-primary")}>-0.13%</span></div>
+      </div>
+    </div>
+  </div>
+);
 
 const Row = ({ label, children }) => (
   <div className={tw("flex min-h-4 items-center justify-between gap-3 text-xs")}><span className={tw("text-v2-text-tertiary")}>{label}</span><span className={tw("flex items-center gap-1 text-right text-v2-text-primary")}>{children}</span></div>
 );
 
-const Limit = ({ s }) => {
+// A limit order spreads over one bin, or one for every 0.2% of its range.
+const orderOf = (s) => {
+  const range = s.priceMode === "Price Range";
   const amount = parseFloat(s.amount) || 0;
-  const price = parseFloat(s.price) || 0;
-  const ready = amount > 0 && price > 0 && !s.typing;
-  const received = ready ? (amount * SOL) / price : 0;
+  const low = parseFloat(s.price) || 0;
+  const high = range ? parseFloat(s.max) || 0 : low;
+  const ready = amount > 0 && low > 0 && high >= low && !s.typing;
+  const bins = ready ? (range ? Math.min(50, Math.floor(Math.log(high / low) / Math.log(1.002)) + 1) : 1) : 0;
+  const received = Array.from({ length: bins }, (_, i) => (amount * SOL) / bins / (low * 1.002 ** i)).reduce((a, b) => a + b, 0);
+  return { range, amount, low, high, ready, bins, received };
+};
+
+const PriceBox = ({ s, id, label, value }) => {
+  const price = parseFloat(value) || 0;
+  return (
+    <div className={tw("flex flex-col gap-1.5")}>
+      <span className={tw("text-xsm text-v2-text-primary")}>{label}</span>
+      <div data-r={id} className={tw(`flex items-stretch overflow-hidden rounded-lg border bg-v2-base-1 ${s.typing ? "border-v2-primary-500" : "border-v2-border-secondary"}`)}>
+        <div className={tw(`flex min-w-0 flex-1 items-center gap-1 p-2 text-xsm font-medium ${price ? "border-r border-v2-border-secondary" : ""}`)}><span className={tw("text-v2-text-tertiary")}>$</span><span className={tw(`h-4 ${value ? "text-v2-text-primary" : "text-v2-text-tertiary"}`)}>{value || "0.00"}</span></div>
+        {price > 0 && <div className={tw("flex items-center px-2 text-xsm text-v2-text-secondary")}>{signed((price / s.market - 1) * 100)}</div>}
+      </div>
+    </div>
+  );
+};
+
+const Limit = ({ s }) => {
+  const { range, low, high, ready, bins, received } = orderOf(s);
   const bonus = received * 0.001;
+  const binPrice = (p) => Number((p / SOL).toPrecision(4));
+  const limitPrice = (p) => `$${Number(p.toPrecision(3))}`;
   return (
     <div className={tw("flex flex-col gap-4")}>
       <Amounts
         s={s}
         receive={ready && num(received + bonus)}
-        detail={<Sub>{usd(received * 0.1617)}<span className={tw("text-v2-success-primary underline decoration-dashed underline-offset-2")}>(+~{usd(bonus * 0.1617)})</span></Sub>}
+        detail={<Sub>{usd(received * s.market)}<span className={tw("text-v2-success-primary underline decoration-dashed underline-offset-2")}>(+~{usd(bonus * s.market)})</span></Sub>}
       />
       <div data-r="price-area" className={tw("flex flex-col gap-4 border-t border-v2-border-secondary pt-4")}>
-        <Switch id="pricemode" options={["Single Price", "Price Range"]} value="Single Price" className="bg-v2-base--1 p-1 text-sm" />
+        <Switch id="pricemode" options={["Single Price", "Price Range"]} value={s.priceMode} className="bg-v2-base--1 p-1 text-sm" />
         <div className={tw("flex flex-col gap-2")}>
-          <div className={tw("flex flex-col gap-1.5")}>
-            <span className={tw("text-xsm text-v2-text-primary")}>Limit Order Price</span>
-            <div data-r="price" className={tw(`flex items-stretch overflow-hidden rounded-lg border bg-v2-base-1 ${s.typing ? "border-v2-primary-500" : "border-v2-border-secondary"}`)}>
-              <div className={tw("flex min-w-0 flex-1 items-center gap-1 border-r border-v2-border-secondary p-2 text-xsm font-medium")}><span className={tw("text-v2-text-tertiary")}>$</span><span className={tw("h-4 text-v2-text-primary")}>{s.price}</span></div>
-              <div className={tw("flex items-center px-2 text-xsm text-v2-text-secondary")}>{price > 0.01 ? signed((price / 0.1617 - 1) * 100) : "-"}</div>
-            </div>
-          </div>
-          <div className={tw("flex h-4 items-center gap-1.5 text-xsm")}><span className={tw("text-v2-text-tertiary")}>Market Price</span><span className={tw("text-v2-text-secondary")}>0.002698 SOL/{s.token}</span></div>
+          {range ? <><PriceBox s={s} id="price" label="Min Price" value={s.price} /><PriceBox s={s} id="price-max" label="Max Price" value={s.max} /></> : <PriceBox s={s} id="price" label="Limit Order Price" value={s.price} />}
+          <div className={tw("flex h-4 items-center gap-1.5 text-xsm")}><span className={tw("text-v2-text-tertiary")}>Market Price</span><span className={tw("text-v2-text-secondary")}>{Number((s.market / SOL).toPrecision(4))} SOL/{s.token}</span></div>
         </div>
       </div>
       <div className={tw("flex flex-col rounded-lg bg-v2-base--1")}><span className={tw("flex items-center justify-center gap-0.5 px-1.5 py-2 text-xsm text-v2-text-secondary")}>Show Bin Preview<Icon n="chevronDown" w={16} /></span></div>
       <div data-r="summary" className={tw("flex flex-col gap-1.5 px-1")}>
-        <span className={tw("text-sm leading-5 text-v2-text-primary")}>Summary</span>
-        <Row label="Bin Price">{ready ? <>{Number((price / SOL).toPrecision(4))}<span className={tw("text-v2-text-tertiary")}>SOL/{s.token}</span></> : "-"}</Row>
-        <Row label="Bins">{ready ? 1 : "-"}</Row>
+        <span className={tw("text-sm leading-5 text-white")}>Summary</span>
+        <Row label="Bin Price">{ready ? <>{range ? `${binPrice(low)} – ${binPrice(high)}` : binPrice(low)}<span className={tw("text-v2-text-tertiary")}>SOL/{s.token}</span></> : "-"}</Row>
+        <Row label="Bins">{ready ? bins : "-"}</Row>
         <Row label="Order">Buy {s.amount || "0"} SOL</Row>
-        <Row label="Limit Price">{ready ? `$${Number(price.toFixed(5))}` : "-"}</Row>
+        <Row label="Limit Price">{low > 0 && !s.typing && high >= low ? (range ? `${limitPrice(low)} – ${limitPrice(high)}` : limitPrice(low)) : "-"}</Row>
         <Row label="Pool">{ready ? <>7Qm4...x2Rd<Icon n="external" w={14} /></> : "-"}</Row>
       </div>
       <ActionButton id="submit" off={!ready || s.busy}>{s.busy ? <><Spin />Placing limit order...</> : "Place Buy Limit"}</ActionButton>
@@ -421,13 +516,14 @@ const G = "text-v2-success-primary";
 const R = "text-v2-danger-primary";
 
 const TradeColumn = ({ s }) => (
-  <div className={tw("flex shrink-0 flex-col gap-[4px] overflow-hidden")} style={{ width: 300 }}>
+  <div className={tw("relative flex shrink-0 flex-col gap-[4px] overflow-hidden")} style={{ width: 300 }}>
+    {s.route && <Route />}
     <div data-r="trade" className={tw("flex shrink-0 flex-col overflow-hidden rounded-lg bg-v2-base-0")}>
       <div className={tw("flex shrink-0 items-center gap-5 border-b border-v2-border-tertiary pl-4 pr-2")}>
         {["Market", "Limit"].map((m) => <span key={m} data-r={`mode-${m}`} className={tw(`-mb-px whitespace-nowrap border-b-2 pb-1.5 pt-2.5 text-sm font-semibold ${m === s.mode ? "border-v2-accent-500 text-v2-text-primary" : "border-transparent text-v2-text-tertiary"}`)}>{m}</span>)}
       </div>
       <div className={tw("flex flex-col gap-2 p-3")}>
-        <Switch id="side" options={["Buy", "Sell"]} value="Buy" className="-mx-1 h-9 bg-v2-base--1 p-0.5 text-[13px]" indicator="bg-v2-success-opacity1" text="text-v2-success-primary" />
+        <Switch id="side" options={["Buy", "Sell"]} value={s.side} className="-mx-1 h-9 bg-v2-base--1 p-0.5 text-[13px]" indicator={s.side === "Sell" ? "bg-v2-danger-opacity1" : "bg-v2-success-opacity1"} text={s.side === "Sell" ? "text-v2-danger-primary" : "text-v2-success-primary"} />
         {s.mode === "Market" ? <Market s={s} /> : <Limit s={s} />}
       </div>
     </div>
@@ -441,11 +537,11 @@ const TradeColumn = ({ s }) => (
     <div className={tw("flex shrink-0 flex-col overflow-hidden rounded-lg bg-v2-base-0")}>
       <div className={tw("flex flex-col gap-3 p-3")}>
         <span className={tw("text-sm font-medium leading-5 text-v2-text-primary")}>About {s.token}</span>
-        <Stats items={[["Top 10 H.", "31.61%", R], ["Dev H.", "0.00%", G], ["Insiders H.", "0.00%", G], ["Bundler H.", "0.12%", G], ["Snipers", "0.00%", G], ["Pro Traders", "0.04%"], ["Holders", "8.4K"], ["Freeze Auth", "No", G], ["Total Supply", "573.9M"], ["FDV", INFO[s.token].cap], ["Launchpad", <><img src="/assets/replica/met.svg" alt="" className={tw("size-4")} /><span className={tw("truncate")}>Meteora DBC</span></>], ["DEX Paid", <><img src="/assets/replica/dex-paid.svg" alt="" className={tw("h-3.5 w-auto")} />Paid</>, G]]} />
+        <Stats items={[["Top 10 H.", "31.61%", R], ["Dev H.", "0.00%", G], ["Insiders H.", "0.00%", G], ["Bundler H.", "0.12%", G], ["Snipers", "0.00%", G], ["Pro Traders", "0.04%"], ["Holders", "8.4K"], ["Freeze Auth", "No", G], ["Total Supply", "573.9M"], ["FDV", s.token === "NOVA" && moved(s) ? `$${num((92.8 * s.market) / NOVA, 1)}M` : INFO[s.token].cap], ["Launchpad", <><img src="/assets/replica/met.svg" alt="" className={tw("size-4")} /><span className={tw("truncate")}>Meteora DBC</span></>], ["DEX Paid", <><img src="/assets/replica/dex-paid.svg" alt="" className={tw("h-3.5 w-auto")} />Paid</>, G]]} />
       </div>
       <div className={tw("mx-3 h-px bg-v2-border-tertiary")} />
       <div className={tw("flex gap-0.5 p-3")}>
-        {[["1m", -0.01], ["5m", 0.01], ["1h", 0.33], ["24h", -5.69]].map(([p, change], i) => (
+        {[["1m", -0.01], ["5m", 0.01], ["1h", 0.33], ["24h", dayChange(s)]].map(([p, change], i) => (
           <span key={p} className={tw(`flex flex-1 flex-col items-center rounded-md border px-1 py-1 ${i ? "border-v2-base-0" : "border-v2-border-secondary bg-v2-base-1"}`)}>
             <span className={tw(`text-xs leading-4 ${i ? "text-v2-text-tertiary" : "text-v2-text-primary"}`)}>{p}</span>
             <span className={tw(`text-xsm leading-4 ${tone(change)}`)}>{signed(change)}</span>
@@ -509,61 +605,97 @@ const NoPositions = () => (
   </>
 );
 
-const Pill = ({ children }) => <span className={tw("rounded-full bg-v2-text-secondary/8 px-1.5 py-0.5 text-[11px] font-medium leading-3 text-v2-text-secondary")}>{children}</span>;
-const Pnl = () => <span className={tw("flex items-center gap-1 text-xs font-medium leading-4 text-v2-text-primary")}><span className={tw("border-b border-dashed border-title/20")}>$0.00</span><Pill>0.00%</Pill></span>;
+const Pill = ({ children, tone: color = "bg-v2-text-secondary/8 text-v2-text-secondary" }) => <span className={tw(`rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-3 ${color}`)}>{children}</span>;
+const Pnl = ({ usdValue = 0, percent = 0 }) => {
+  const sign = usdValue > 0 ? "+" : usdValue < 0 ? "-" : "";
+  const [border, text, pill] = usdValue > 0 ? ["border-v2-success-primary/30", "text-v2-success-primary", "bg-v2-success-opacity1 text-v2-success-primary"] : usdValue < 0 ? ["border-v2-danger-primary/30", "text-v2-danger-primary", "bg-v2-danger-opacity1 text-v2-danger-primary"] : ["border-title/20", "text-v2-text-primary"];
+  return <span className={tw("flex items-center gap-1 text-xs font-medium leading-4")}><span className={tw(`border-b border-dashed ${border} ${text}`)}>{sign}{usd(Math.abs(usdValue))}</span><Pill tone={pill}>{sign}{num(Math.abs(percent))}%</Pill></span>;
+};
 const Cell = ({ children, className = "px-2.5" }) => <div className={tw(`flex flex-col items-start justify-center gap-1 text-xs ${className}`)}>{children}</div>;
 const CancelIcon = ({ id }) => <span data-r={id} className={tw("flex size-7 items-center justify-center rounded-md bg-v2-gray-300")}><img src="/assets/replica/slash-circle.svg" alt="" className={tw("size-4")} /></span>;
+const WithdrawIcon = ({ id, busy }) => <span data-r={id} className={tw("flex size-7 items-center justify-center rounded-md bg-v2-success-opacity3 text-v2-success-primary")}>{busy ? <Spin /> : <CoinIcon />}</span>;
 
-const Orders = ({ s }) => (
-  <>
-    <div className={tw("flex h-12 items-center justify-between gap-2 py-2 pl-3 pr-3")}>
-      <div className={tw("flex gap-0.5 rounded-[4px] bg-v2-base--1 p-1")}>
-        <span className={tw("flex min-h-[20px] w-[24px] items-center justify-center opacity-70")}><Token t="SOL" size={14} /></span>
-        <span className={tw("flex min-h-[20px] w-[24px] items-center justify-center rounded-[3px] bg-v2-base-2 text-v2-text-primary")}><Icon n="usd" w={14} /></span>
+// One bin: SOL still to fill under NOVA already bought, with a line on the bin being filled.
+const Progress = ({ fill }) => (
+  <span className={tw("relative block h-[14px] w-[90px]")}>
+    <span className={tw("absolute inset-x-0 bottom-[1.5px] h-px bg-v2-border-primary")} />
+    <span className={tw("absolute left-[41px] top-[2px] flex h-[9px] w-[8px] flex-col")}><span style={{ height: `${fill}%`, background: "#5C3AD4" }} /><span style={{ height: `${100 - fill}%`, background: "#06AED4" }} /></span>
+    <span className={tw("absolute inset-y-0 w-[1.5px] bg-v2-success-primary")} style={{ left: fill < 100 ? 44 : 4 }} />
+  </span>
+);
+
+const Orders = ({ s }) => {
+  const open = s.placed && !s.withdrawn;
+  const full = s.fill >= 100;
+  // The order deposits 1 SOL at $0.1540 and earns a 0.10% bonus on what has filled.
+  const filled = (ORDER_NOVA * s.fill) / 100;
+  const value = filled * s.market + SOL * (1 - s.fill / 100);
+  const bonus = filled * 0.001;
+  const profit = s.fill ? Math.round((value + bonus * s.market - SOL) * 100) / 100 : 0;
+  const pnl = <Pnl usdValue={profit} percent={(profit / SOL) * 100} />;
+  return (
+    <>
+      <div className={tw("flex h-12 items-center justify-between gap-2 py-2 pl-3 pr-3")}>
+        <div className={tw("flex gap-0.5 rounded-[4px] bg-v2-base--1 p-1")}>
+          <span className={tw("flex min-h-[20px] w-[24px] items-center justify-center opacity-70")}><Token t="SOL" size={14} /></span>
+          <span className={tw("flex min-h-[20px] w-[24px] items-center justify-center rounded-[3px] bg-v2-base-2 text-v2-text-primary")}><Icon n="usd" w={14} /></span>
+        </div>
+        {open && <span className={tw(`inline-flex items-center rounded-md border px-3 py-0.5 text-xsm leading-6 ${full ? "border-v2-success-primary text-v2-success-primary" : "border-v2-border-secondary text-v2-text-secondary"}`)}>{full ? "Withdraw all" : "Cancel all"}</span>}
       </div>
-      {s.placed && <span className={tw("inline-flex items-center rounded-md border border-v2-border-secondary px-3 py-0.5 text-xsm leading-6 text-v2-text-secondary")}>Cancel all</span>}
-    </div>
-    {!s.placed ? (
-      <div className={tw("flex flex-col items-center gap-3 py-4")}><span className={tw("text-v2-text-tertiary")}><DropletOff /></span><span className={tw("text-sm font-medium text-v2-text-tertiary")}>No Limit Order Found</span><Button size="sm">Create Limit Order</Button></div>
-    ) : (
-      <>
-        <div className={tw("grid h-9 items-center border-b border-v2-border-tertiary bg-v2-base--1 text-xs leading-4 text-v2-text-secondary")} style={ORDER_COLS}>
-          {["Pool / Order", "PnL", "Limit Price", "Value and Progress", "Bonus"].map((h) => <span key={h} className={tw(`px-2.5 ${["PnL", "Value and Progress", "Bonus"].includes(h) ? "underline decoration-dashed underline-offset-2" : ""}`)}>{h}</span>)}
-          <span className={tw("px-2.5 text-right whitespace-nowrap")}>Quick Actions</span>
-        </div>
-        <div data-r="pool-row" className={`${tw(`grid h-14 items-center border-b border-v2-border-tertiary ${s.open ? "bg-v2-base-1" : ""}`)} replica-in`} style={ORDER_COLS}>
-          <div className={tw("flex items-center gap-2 px-2.5 py-3")}>
-            <div className={tw("flex shrink-0 items-center gap-1")}><Logo t={s.token} /><Logo t="SOL" /></div>
-            <div className={tw("flex flex-col")}><span className={tw("text-xsm font-medium leading-4 text-v2-text-primary")}>{s.token}-SOL</span><span className={tw("whitespace-nowrap text-xxs leading-4 text-v2-text-secondary")}>Fee 0.20% · Bin 20</span></div>
+      {!open ? (
+        <div className={tw("flex flex-col items-center gap-3 py-4")}><span className={tw("text-v2-text-tertiary")}><DropletOff /></span><span className={tw("text-sm font-medium text-v2-text-tertiary")}>No Limit Order Found</span><Button size="sm">Create Limit Order</Button></div>
+      ) : (
+        <>
+          <div className={tw("grid h-9 items-center border-b border-v2-border-tertiary bg-v2-base--1 text-xs leading-4 text-v2-text-secondary")} style={ORDER_COLS}>
+            {["Pool / Order", "PnL", "Limit Price", "Value and Progress", "Bonus"].map((h) => <span key={h} className={tw(`px-2.5 ${["PnL", "Value and Progress", "Bonus"].includes(h) ? "underline decoration-dashed underline-offset-2" : ""}`)}>{h}</span>)}
+            <span className={tw("px-2.5 text-right whitespace-nowrap")}>Quick Actions</span>
           </div>
-          <Cell><Pnl /></Cell>
-          <Cell className="px-2.5 !gap-0"><span className={tw("text-v2-text-primary")}>0.00257</span><span className={tw("flex items-center gap-1 text-v2-text-tertiary")}>SOL/{s.token}<Icon n="swap" w={14} /></span></Cell>
-          <Cell className="px-2.5 !gap-0"><span className={tw("font-medium text-v2-text-primary")}>$59.93</span><span className={tw("text-v2-text-tertiary")}><span className={tw("font-medium")}>0</span>/1 Filled</span></Cell>
-          <Cell><span className={tw("font-medium text-v2-text-primary")}>$0.00</span></Cell>
-          <div className={tw("flex items-center justify-end gap-1 px-2.5")}><CancelIcon /><span className={tw(`text-v2-text-tertiary ${s.open ? "rotate-180" : ""}`)}><Icon n="chevronDown" w={18} /></span></div>
-        </div>
-        {s.open && (
-          <div data-r="order" className={`${tw("grid items-center border-b border-v2-border-tertiary")} replica-in`} style={ORDER_COLS}>
-            <div className={tw("flex flex-col items-start gap-1.5 py-3 pl-8 pr-2.5")}>
-              <span className={tw("flex items-center gap-1 text-xsm font-medium")}><span className={tw("text-v2-success-primary")}>Buy {s.token}</span><span className={tw("text-v2-text-primary")}>with SOL</span><span className={tw("text-v2-text-tertiary")}><Icon n="external" w={14} /></span></span>
-              <span className={tw("flex items-center gap-1 whitespace-nowrap text-xs text-v2-text-primary")}><Token t="SOL" size={16} />1<ArrowRight /><Logo t={s.token} size={16} />389.16</span>
+          <div data-r="pool-row" className={`${tw(`grid h-14 items-center border-b border-v2-border-tertiary ${s.open ? "bg-v2-base-1" : ""}`)} replica-in`} style={ORDER_COLS}>
+            <div className={tw("flex items-center gap-2 px-2.5 py-3")}>
+              <div className={tw("flex shrink-0 items-center gap-1")}><Logo t={s.token} /><Logo t="SOL" /></div>
+              <div className={tw("flex flex-col")}><span className={tw("text-xsm font-medium leading-4 text-v2-text-primary")}>{s.token}-SOL</span><span className={tw("whitespace-nowrap text-xxs leading-4 text-v2-text-secondary")}>Fee 0.20% · Bin 20</span></div>
             </div>
-            <Cell><Pnl /><span className={tw("border-b border-dashed border-v2-text-tertiary/60 text-[11px] leading-4 text-v2-text-secondary")}>a few seconds ago</span></Cell>
-            <Cell><span className={tw("text-v2-text-primary")}>0.00257</span><span className={tw("rounded-full border border-v2-border-secondary bg-v2-base--1 px-1.5 text-xxs font-medium text-v2-danger-primary")}>-4.76%</span></Cell>
-            <Cell><span className={tw("font-medium text-v2-text-primary")}>$59.93</span><span className={tw("flex items-center gap-1.5")}><span className={tw("min-w-[3.25rem] font-medium text-v2-text-tertiary")}>0%</span><span className={tw("h-1.5 w-[90px] rounded-full bg-v2-gray-300")} /></span></Cell>
-            <Cell><span className={tw("font-medium text-v2-text-primary")}>$0.00</span></Cell>
-            <div className={tw("flex items-center justify-end gap-1 px-2.5")}><CancelIcon id="cancel" /><span className={tw("w-[18px]")} /></div>
+            <Cell>{pnl}</Cell>
+            <Cell className="px-2.5 !gap-0"><span className={tw("text-v2-text-primary")}>0.00257</span><span className={tw("flex items-center gap-1 text-v2-text-tertiary")}>SOL/{s.token}<Icon n="swap" w={14} /></span></Cell>
+            <Cell className="px-2.5 !gap-0"><span className={tw("font-medium text-v2-text-primary")}>{usd(value)}</span><span className={tw(full ? "font-medium text-v2-success-primary" : "text-v2-text-tertiary")}><span className={tw("font-medium")}>{full ? 1 : 0}</span>/1 Filled</span></Cell>
+            <Cell><span className={tw("font-medium text-v2-text-primary")}>{usd(bonus * s.market)}</span></Cell>
+            <div className={tw("flex items-center justify-end gap-1 px-2.5")}>{full ? <WithdrawIcon /> : <CancelIcon />}<span className={tw(`text-v2-text-tertiary ${s.open ? "rotate-180" : ""}`)}><Icon n="chevronDown" w={18} /></span></div>
           </div>
-        )}
-      </>
-    )}
-  </>
+          {s.open && (
+            <div data-r="order" className={`${tw("grid items-center border-b border-v2-border-tertiary")} replica-in`} style={ORDER_COLS}>
+              <div className={tw("flex flex-col items-start gap-1.5 py-3 pl-8 pr-2.5")}>
+                <span className={tw("flex items-center gap-1 text-xsm font-medium")}><span className={tw("text-v2-success-primary")}>Buy {s.token}</span><span className={tw("text-v2-text-primary")}>with SOL</span><span className={tw("text-v2-text-tertiary")}><Icon n="external" w={14} /></span></span>
+                <span className={tw("flex items-center gap-1 whitespace-nowrap text-xs text-v2-text-primary")}><Token t="SOL" size={16} />1<ArrowRight /><Logo t={s.token} size={16} />{num(ORDER_NOVA)}</span>
+              </div>
+              <Cell>{pnl}<span className={tw("border-b border-dashed border-v2-text-tertiary/60 text-[11px] leading-4 text-v2-text-secondary")}>{s.fill ? "3 hours ago" : "a few seconds ago"}</span></Cell>
+              <Cell><span className={tw("text-v2-text-primary")}>0.00257</span>{!full && <span className={tw(`rounded-full border border-v2-border-secondary bg-v2-base--1 px-1.5 text-xxs font-medium ${moved(s) ? "text-v2-text-secondary" : "text-v2-danger-primary"}`)}>{moved(s) ? "0.00%" : "-4.76%"}</span>}</Cell>
+              <Cell><span className={tw("font-medium text-v2-text-primary")}>{usd(value)}</span><span className={tw("flex items-center gap-1.5")}><span className={tw(`min-w-[3.25rem] font-medium ${full ? "text-v2-success-primary" : "text-v2-text-tertiary"}`)}>{s.fill ? `${num(s.fill)}%` : "0%"}</span>{s.fill ? <Progress fill={s.fill} /> : <span className={tw("h-1.5 w-[90px] rounded-full bg-v2-gray-300")} />}</span></Cell>
+              <Cell>{s.fill ? <><span className={tw("flex items-center gap-1.5 font-medium text-v2-text-primary")}><Logo t={s.token} size={16} />{Number(bonus.toFixed(4))}</span><span className={tw("font-medium text-v2-text-tertiary")}>{usd(bonus * s.market)}</span></> : <span className={tw("font-medium text-v2-text-primary")}>$0.00</span>}</Cell>
+              <div className={tw("flex items-center justify-end gap-1 px-2.5")}>{full ? <WithdrawIcon id="withdraw" busy={s.busy === "withdraw"} /> : <CancelIcon id="cancel" />}<span className={tw("w-[18px]")} /></div>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+};
+
+// The notification for actions on a single order.
+const Notice = ({ done }) => (
+  <div data-r="notice" className={`${tw("absolute left-[15px] bottom-[56px] z-50 flex w-[325px] flex-col rounded-lg border border-v2-border-primary bg-v2-base-1 px-3.5 py-2.5 shadow-lg")} replica-in`}>
+    <div className={tw("mb-1 text-base font-medium text-v2-text-primary")}>{done ? "Transactions Completed" : "Confirming Transaction"}</div>
+    <div className={tw("mb-0.5 text-xs text-v2-text-secondary")}>Submitting transaction...</div>
+    <div className={tw("mt-1 flex items-start gap-3 text-xs text-v2-text-secondary")}>
+      {done ? <><span className={tw("text-v2-success-primary")}><Icon n="success" w={14} /></span><span className={tw("flex flex-col gap-1")}><span>Limit order withdrawn</span><span className={tw("underline")}>View transaction</span></span></> : <><Spin /><span>Withdrawing limit order</span></>}
+    </div>
+    <span className={tw("absolute right-0 top-0 p-4 text-v2-text-secondary")}><Icon n="x" /></span>
+  </div>
 );
 
 const Handle = ({ className }) => <span className={tw(`absolute z-20 flex items-center justify-center rounded-full border border-v2-border-secondary bg-v2-base-2 px-[2px] py-[10px] text-v2-text-secondary ${className}`)}><Icon n="chevronRight" w={6} h={10} /></span>;
 
 const Page = ({ s }) => (
-  <App page="Exchange" toast={s.toast} balance={num(balances(s).sol)}>
+  <App page="Exchange" toast={s.toast} dialog={s.notice && <Notice done={s.notice === "done"} />} balance={num(balances(s).sol)}>
     <div className={tw("relative flex h-full pl-[6px] pr-[6px] pb-[6px]")}>
       <div className={tw("flex h-full w-[280px] shrink-0 flex-col gap-1 mr-1")}>
         <Discovery s={s} />
@@ -574,8 +706,8 @@ const Page = ({ s }) => (
         <div className={tw("min-h-0 flex-1 overflow-hidden")}>
           <div className="replica-move" style={{ transform: `translateY(-${s.scroll}px)` }}>
             <div className={tw("mb-1 flex h-[540px]")}>
-              <Chart line={s.mode === "Limit" && !s.placed ? parseFloat(s.price) : 0} />
-              <OrderBook />
+              <Chart lines={s.mode === "Limit" ? [s.price, s.priceMode === "Price Range" ? s.max : 0].map(Number) : []} market={s.market} k={s.scale} />
+              <OrderBook market={s.market} />
             </div>
             <div data-r="bottom" className={tw("flex h-[380px] flex-col overflow-hidden rounded-lg bg-v2-base-0")}>
               <div className={tw("flex h-[38px] shrink-0 items-center gap-5 border-b border-v2-border-tertiary pl-3 pr-2")}>
@@ -595,7 +727,7 @@ const Page = ({ s }) => (
   </App>
 );
 
-const START = { cat: "Trending", token: "MET", mode: "Market", amount: "", price: "", typing: false, busy: "", bought: false, placed: false, tab: "Pools", open: false, scroll: 0, toast: null };
+const START = { cat: "Trending", token: "MET", mode: "Market", side: "Buy", amount: "", priceMode: "Single Price", price: "", max: "", typing: false, busy: "", route: false, bought: false, sold: false, placed: false, fill: 0, withdrawn: false, market: NOVA, scale: SCALE, tab: "Pools", open: false, scroll: 0, toast: null, notice: "" };
 
 export const exchangeScene = {
   label: "Finding, buying and placing a limit order on the Exchange page",
@@ -613,8 +745,8 @@ export const exchangeScene = {
     },
     {
       title: "Buy",
-      caption: "Tap a preset amount, check Est. Receive and press Buy. The token shows up in your Holdings.",
-      actions: [{ cam: "trade", wait: 500 }, { to: "preset-0.5", click: true, set: { amount: "0.5" }, wait: 1300 }, { to: "buy", click: true, set: { busy: "buy" }, wait: 900 }, { set: { busy: "", bought: true, amount: "", toast: ["Bought NOVA", "Swapped 0.5 SOL for 185.31 NOVA"] }, wait: 900 }, { cam: "holdings", wait: 1600 }],
+      caption: "Select a preset amount, check Est. Receive and select Buy. The token shows up in your Holdings.",
+      actions: [{ cam: "trade", wait: 500 }, { to: "preset-0.5", click: true, set: { amount: "0.5" }, wait: 1300 }, { to: "buy", click: true, set: { busy: "swap" }, wait: 900 }, { set: { busy: "", bought: true, amount: "", toast: ["Bought NOVA", "Swapped 0.5 SOL for 185.31 NOVA", "5Kd8mQzR...vT3nWx7b"] }, wait: 900 }, { cam: "holdings", wait: 1600 }],
     },
     {
       title: "Limit",
@@ -624,7 +756,7 @@ export const exchangeScene = {
     {
       title: "Place",
       caption: "The new price shows on the chart. Check the summary, then place the order and approve it in your wallet.",
-      actions: [{ cam: "chart", wait: 1200 }, { cam: "summary", wait: 700 }, { to: "submit", click: true, set: { busy: "limit" }, wait: 700 }, { set: { busy: "", placed: true, amount: "", price: "", toast: ["Limit order placed", "Your transaction has been confirmed"] }, wait: 800 }],
+      actions: [{ cam: "chart", wait: 1200 }, { cam: "summary", wait: 700 }, { to: "submit", click: true, set: { busy: "limit" }, wait: 700 }, { set: { busy: "", placed: true, amount: "", toast: ["Limit order placed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 800 }],
     },
     {
       title: "Track",
@@ -636,3 +768,78 @@ export const exchangeScene = {
 };
 
 export const Exchange = () => <Replica scene={exchangeScene} />;
+
+export const exchangeSwapScene = {
+  label: "Swapping tokens on the Exchange",
+  initial: START,
+  steps: [
+    {
+      title: "Pick",
+      caption: "Choose a token in Token Discovery. The chart and the trade panel switch to it.",
+      actions: [{ cam: "all", wait: 900 }, { cam: "discovery", wait: 700 }, { to: "row-NOVA", click: true, set: { token: "NOVA" }, wait: 900 }, { cam: "all", wait: 1500 }],
+    },
+    {
+      title: "Buy",
+      caption: "Stay on Market and Buy, then enter an amount or select a preset.",
+      actions: [{ cam: "trade", wait: 1200 }, { to: "preset-0.5", click: true, set: { amount: "0.5" }, wait: 2600 }],
+    },
+    {
+      title: "Check",
+      caption: "Read Est. Receive and the percentage beside it, then select Jupiter to see the route.",
+      actions: [{ cam: "receive", wait: 1800 }, { to: "via", click: true, set: { route: true }, wait: 300 }, { cam: "route", wait: 3200 }],
+    },
+    {
+      title: "Swap",
+      caption: "Select Buy and approve it in your wallet. NOVA shows up in your Holdings.",
+      actions: [{ set: { route: false }, cam: "trade", wait: 300 }, { to: "buy", click: true, set: { busy: "swap" }, wait: 900 }, { set: { busy: "", bought: true, amount: "", toast: ["Bought NOVA", "Swapped 0.5 SOL for 185.31 NOVA", "5Kd8mQzR...vT3nWx7b"] }, wait: 600 }, { cam: "toast", wait: 1200 }, { cam: "holdings", wait: 1200 }],
+    },
+    {
+      title: "Sell",
+      caption: "Going the other way? Switch to Sell, choose 50% and select Sell. The SOL lands in your wallet.",
+      actions: [{ cam: "trade", set: { toast: null }, wait: 200 }, { to: "side-Sell", click: true, set: { side: "Sell" }, wait: 500 }, { to: "preset-50%", click: true, set: { amount: String(SOLD) }, wait: 900 }, { to: "sell", click: true, set: { busy: "swap" }, wait: 700 }, { set: { busy: "", sold: true, amount: "", toast: ["Sold NOVA", "Swapped 92.66 NOVA for 0.25 SOL", "5Kd8mQzR...vT3nWx7b"] }, wait: 500 }, { cam: "holdings", wait: 1200 }],
+    },
+  ],
+  render: (s) => <Page s={s} />,
+};
+
+export const ExchangeSwap = () => <Replica scene={exchangeSwapScene} />;
+
+export const exchangeLimitScene = {
+  label: "Placing, tracking and withdrawing a limit order on the Exchange",
+  initial: { ...START, token: "NOVA", scale: 14000 },
+  steps: [
+    {
+      title: "Open",
+      caption: "Select Limit and the 1 SOL preset. The price starts 10% below the market.",
+      actions: [{ cam: "all", wait: 900 }, { cam: "trade", wait: 300 }, { to: "mode-Limit", click: true, set: { mode: "Limit" }, wait: 700 }, { to: "preset-1", click: true, set: { amount: "1", price: "0.14553" }, wait: 900 }, { cam: "price-area", wait: 1500 }],
+    },
+    {
+      title: "Price",
+      caption: "Type the price you want to pay. The line on the chart follows.",
+      actions: [{ cam: "price-area", wait: 300 }, { to: "price", click: true, set: { price: "", typing: true }, wait: 200 }, { type: ["price", "0.1540"], wait: 300 }, { set: { typing: false }, wait: 1000 }, { cam: "chart", wait: 2600 }],
+    },
+    {
+      title: "Range",
+      caption: "Price Range spreads the order between two prices. The summary shows how many bins it uses.",
+      actions: [{ cam: "price-area", wait: 200 }, { to: "pricemode-Price Range", click: true, set: { priceMode: "Price Range", price: "0.1463", max: "0.154" }, wait: 1500 }, { cam: "chart", wait: 1600 }, { cam: "summary", wait: 1900 }],
+    },
+    {
+      title: "Place",
+      caption: "Go back to Single Price at $0.1540, check the summary and place the order.",
+      actions: [{ cam: "price-area", wait: 100 }, { to: "pricemode-Single Price", click: true, set: { priceMode: "Single Price" }, wait: 200 }, { to: "price", click: true, set: { price: "", typing: true }, wait: 100 }, { type: ["price", "0.1540"] }, { set: { typing: false }, wait: 300 }, { cam: "summary", wait: 800 }, { to: "submit", click: true, set: { busy: "limit" }, wait: 600 }, { set: { busy: "", placed: true, amount: "", toast: ["Limit order placed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 700 }],
+    },
+    {
+      title: "Track",
+      caption: "When the market reaches your price the order starts filling. Open its pool in Orders to follow it.",
+      actions: [{ set: { toast: null, mode: "Market", price: "", max: "", market: 0.154, fill: 45, scroll: 190 }, wait: 100 }, { cam: "bottom", wait: 700 }, { to: "bt-Orders", click: true, set: { tab: "Orders" }, wait: 700 }, { to: "pool-row", click: true, set: { open: true }, wait: 900 }, { cam: "order", wait: 2600 }],
+    },
+    {
+      title: "Withdraw",
+      caption: "At 100% filled, Cancel becomes Withdraw. Select it to move your tokens and bonus to your wallet.",
+      actions: [{ cam: "bottom", set: { market: 0.1532, fill: 100 }, wait: 1300 }, { to: "withdraw", click: true, set: { busy: "withdraw", notice: "pending" }, wait: 900 }, { set: { busy: "", withdrawn: true, open: false, notice: "done" }, wait: 300 }, { cam: "notice", wait: 1500 }, { cam: "holdings", set: { notice: "" }, wait: 1100 }],
+    },
+  ],
+  render: (s) => <Page s={s} />,
+};
+
+export const ExchangeLimit = () => <Replica scene={exchangeLimitScene} />;
