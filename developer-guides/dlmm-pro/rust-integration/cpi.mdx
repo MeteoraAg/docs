@@ -842,26 +842,40 @@ Call `refresh_fees_and_rewards` for the slots that hold liquidity before `claim_
 Plan the accounts off-chain and have your client pass them to your program. The TypeScript SDK builds a correct instruction. Print its account metas and mirror them in the accounts your program forwards. The SDK may add token account instructions around the swap, so the snippet picks the instruction that targets the DLMM Pro program. The first 17 accounts of a swap are the fixed accounts in IDL order, and the rest are the remaining accounts: hook accounts, then tick arrays.
 
 ```typescript
-import { Connection, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { DLMM_PRO_PROGRAM_ID, DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import {
+  address,
+  createNoopSigner,
+  createSolanaRpc,
+  isSignerRole,
+  isWritableRole,
+} from "@solana/kit";
+import {
+  DLMM_PRO_PROGRAM_ADDRESS,
+  DlmmProClient,
+} from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection("https://api.devnet.solana.com");
-const client = new DlmmProClient(connection);
+const client = new DlmmProClient(
+  createSolanaRpc("https://api.devnet.solana.com"),
+);
 
 // Replace with a pool and a wallet that holds the input token.
-const pool = new PublicKey("11111111111111111111111111111111");
-const user = new PublicKey("11111111111111111111111111111111");
+const pool = address("11111111111111111111111111111111");
+const user = createNoopSigner(address("11111111111111111111111111111111"));
 
-const inputAmount = new BN(1_000_000);
+const inputAmount = 1_000_000n;
 const poolState = await client.state.fetchPool(pool);
 const { quote, tickArrays, tickArrayBitmapExtension } =
-  await client.pool.quoteExactIn({ pool, inputAmount, swapForY: true, swapper: user });
-if (!quote.amountLeft.isZero()) {
+  await client.pool.quoteExactIn({
+    pool,
+    inputAmount,
+    swapForY: true,
+    swapper: user.address,
+  });
+if (quote.amountLeft !== 0n) {
   throw new Error("Not enough liquidity in the loaded tick arrays");
 }
 
-const { tx } = await client.pool.swap({
+const { instructions } = await client.pool.swap({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
@@ -871,20 +885,25 @@ const { tx } = await client.pool.swap({
   tickArrayBitmapExtension,
   parameters: {
     inputAmount,
-    minimumOutputAmount: quote.transferFeeExcludedOutAmount.muln(9_950).divn(10_000),
+    minimumOutputAmount:
+      (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n,
   },
 });
 
 // The builder may add token account instructions around the swap. Pick the
 // instruction that targets DLMM Pro.
-const swap = tx.instructions.find((ix) => ix.programId.equals(DLMM_PRO_PROGRAM_ID));
-if (!swap) throw new Error("no DLMM Pro instruction");
+const swap = instructions.find(
+  (ix) => ix.programAddress === DLMM_PRO_PROGRAM_ADDRESS,
+);
+if (!swap?.accounts) throw new Error("no DLMM Pro instruction");
 
 const FIXED_ACCOUNTS = 17;
-swap.keys.forEach((meta, i) => {
-  const role = i < FIXED_ACCOUNTS ? "fixed" : "remaining";
-  const flags = `${meta.isSigner ? "signer" : "-"} ${meta.isWritable ? "writable" : "readonly"}`;
-  console.log(`${String(i).padStart(2)} ${role.padEnd(9)} ${meta.pubkey.toBase58()} ${flags}`);
+swap.accounts.forEach((meta, i) => {
+  const kind = i < FIXED_ACCOUNTS ? "fixed" : "remaining";
+  const flags = `${isSignerRole(meta.role) ? "signer" : "-"} ${isWritableRole(meta.role) ? "writable" : "readonly"}`;
+  console.log(
+    `${String(i).padStart(2)} ${kind.padEnd(9)} ${meta.address} ${flags}`,
+  );
 });
 ```
 

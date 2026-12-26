@@ -9,21 +9,29 @@ These examples are based on the current `ts-client` source in the DLMM SDK repos
 
 ## Setup
 
+The examples use `send(instructions, feePayer)`, the helper from [Getting Started](/developer-guides/dlmm/typescript-sdk/getting-started#send-your-first-transaction), which signs with every signer on the instructions and sends.
+
 ```typescript
 import DLMM, { StrategyType } from "@meteora-ag/dlmm";
-import { Connection, Keypair, PublicKey, sendAndConfirmTransaction } from "@solana/web3.js";
-import BN from "bn.js";
+import {
+  address,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  generateKeyPairSigner,
+} from "@solana/kit";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const user = Keypair.fromSecretKey(/* your signer bytes */);
-const lbPair = new PublicKey("...");
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const user = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(process.env.PRIVATE_KEY!)),
+);
+const lbPair = address("...");
 
-const pool = await DLMM.create(connection, lbPair, {
+const pool = await DLMM.create(rpc, lbPair, {
   cluster: "mainnet-beta",
 });
 ```
 
-Use `cluster: "devnet"` for devnet. The SDK defaults to the public DLMM program ID; only pass a custom `programId` when Meteora has provided a compatible deployment or test harness.
+Use `cluster: "devnet"` for devnet. The SDK defaults to the public DLMM program ID; only pass a custom `programAddress` when Meteora has provided a compatible deployment or test harness.
 
 ## Quote And Swap
 
@@ -37,33 +45,34 @@ The swap flow is:
 
 ```typescript
 const swapYtoX = true;
-const inAmount = new BN(5_000_000);
-const slippageBps = new BN(50);
+const inAmount = 5_000_000n;
+const slippageBps = 50;
 
-const binArrays = await pool.getBinArrayForSwap(swapYtoX, 4);
+const swapForY = !swapYtoX;
+const binArrays = await pool.getBinArrayForSwap(swapForY, 4);
 const quote = pool.swapQuote(
   inAmount,
-  swapYtoX,
+  swapForY,
   slippageBps,
   binArrays,
   false,
 );
 
 const [inToken, outToken] = swapYtoX
-  ? [pool.tokenY.mint.address, pool.tokenX.mint.address]
-  : [pool.tokenX.mint.address, pool.tokenY.mint.address];
+  ? [pool.tokenY.publicKey, pool.tokenX.publicKey]
+  : [pool.tokenX.publicKey, pool.tokenY.publicKey];
 
-const tx = await pool.swap({
+const { instructions } = await pool.swap({
   inToken,
   outToken,
   inAmount: quote.consumedInAmount,
   minOutAmount: quote.minOutAmount,
   lbPair: pool.pubkey,
-  user: user.publicKey,
+  user,
   binArraysPubkey: quote.binArraysPubkey,
 });
 
-const signature = await sendAndConfirmTransaction(connection, tx, [user]);
+await send(instructions, user);
 ```
 
 <Tip>
@@ -76,16 +85,16 @@ For most LP flows, initialize the position and add liquidity in one transaction.
 
 ```typescript
 const activeBin = await pool.getActiveBin();
-const position = Keypair.generate();
+const position = await generateKeyPairSigner();
 
 const minBinId = activeBin.binId - 10;
 const maxBinId = activeBin.binId + 10;
 
-const tx = await pool.initializePositionAndAddLiquidityByStrategy({
-  positionPubKey: position.publicKey,
-  user: user.publicKey,
-  totalXAmount: new BN(1_000_000),
-  totalYAmount: new BN(1_000_000),
+const createPosition = await pool.initializePositionAndAddLiquidityByStrategy({
+  positionPubKey: position,
+  user,
+  totalXAmount: 1_000_000n,
+  totalYAmount: 1_000_000n,
   strategy: {
     minBinId,
     maxBinId,
@@ -93,10 +102,7 @@ const tx = await pool.initializePositionAndAddLiquidityByStrategy({
   },
 });
 
-const signature = await sendAndConfirmTransaction(connection, tx, [
-  user,
-  position,
-]);
+await send(createPosition.instructions, user);
 ```
 
 Use `StrategyType.Spot`, `StrategyType.BidAsk`, or `StrategyType.Curve` depending on the distribution you want. The product-level behavior of these strategies is covered in [DLMM Strategies and Use Cases](/core-products/dlmm/strategies-and-use-cases).
@@ -104,11 +110,11 @@ Use `StrategyType.Spot`, `StrategyType.BidAsk`, or `StrategyType.Curve` dependin
 ## Add Liquidity To An Existing Position
 
 ```typescript
-const tx = await pool.addLiquidityByStrategy({
-  positionPubKey: position.publicKey,
-  user: user.publicKey,
-  totalXAmount: new BN(500_000),
-  totalYAmount: new BN(500_000),
+const addLiquidity = await pool.addLiquidityByStrategy({
+  positionPubKey: position.address,
+  user,
+  totalXAmount: 500_000n,
+  totalYAmount: 500_000n,
   strategy: {
     minBinId,
     maxBinId,
@@ -116,7 +122,7 @@ const tx = await pool.addLiquidityByStrategy({
   },
 });
 
-await sendAndConfirmTransaction(connection, tx, [user]);
+await send(addLiquidity.instructions, user);
 ```
 
 For large ranges, use `addLiquidityByStrategyChunkable` or the multiple-position helpers documented in the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
@@ -124,35 +130,33 @@ For large ranges, use `addLiquidityByStrategyChunkable` or the multiple-position
 ## Fetch User Positions
 
 ```typescript
-const { userPositions } = await pool.getPositionsByUserAndLbPair(
-  user.publicKey,
-);
+const { userPositions } = await pool.getPositionsByUserAndLbPair(user.address);
 
-for (const position of userPositions) {
-  console.log(position.publicKey.toBase58());
-  console.log(position.positionData.lowerBinId);
-  console.log(position.positionData.upperBinId);
+for (const userPosition of userPositions) {
+  console.log(userPosition.publicKey);
+  console.log(userPosition.positionData.lowerBinId);
+  console.log(userPosition.positionData.upperBinId);
 }
 ```
 
-Use `DLMM.getAllLbPairPositionsByUser(connection, user, opt)` when you need all DLMM positions for a wallet across pools.
+Use `DLMM.getAllLbPairPositionsByUser(rpc, user.address, opt)` when you need all DLMM positions for a wallet across pools.
 
 ## Remove Liquidity, Claim, And Close
 
-`removeLiquidity` returns one or more transactions because wide positions may need chunking.
+`removeLiquidity` returns one or more instruction groups because wide positions may need chunking. Send each group as its own transaction.
 
 ```typescript
-const txs = await pool.removeLiquidity({
-  position: position.publicKey,
-  user: user.publicKey,
+const removals = await pool.removeLiquidity({
+  position: position.address,
+  user,
   fromBinId: minBinId,
   toBinId: maxBinId,
-  bps: new BN(10_000),
+  bps: 10_000,
   shouldClaimAndClose: true,
 });
 
-for (const tx of txs) {
-  await sendAndConfirmTransaction(connection, tx, [user]);
+for (const { instructions } of removals) {
+  await send(instructions, user);
 }
 ```
 
@@ -161,13 +165,15 @@ for (const tx of txs) {
 ## Claim Fees And Rewards
 
 ```typescript
-const txs = await pool.claimAllRewardsByPosition({
-  owner: user.publicKey,
-  position: position.publicKey,
+const claimPosition = await pool.getPosition(position.address);
+
+const claims = await pool.claimAllRewardsByPosition({
+  owner: user,
+  position: claimPosition,
 });
 
-for (const tx of txs) {
-  await sendAndConfirmTransaction(connection, tx, [user]);
+for (const { instructions } of claims) {
+  await send(instructions, user);
 }
 ```
 
@@ -178,19 +184,19 @@ Use `claimSwapFee`, `claimAllSwapFee`, `claimLMReward`, `claimAllLMRewards`, `cl
 Limit orders deposit token X on the ask side and token Y on the bid side. The SDK creates missing bin arrays, initializes bitmap extension accounts when needed, wraps SOL when needed, and builds the `place_limit_order` instruction.
 
 ```typescript
-const limitOrder = Keypair.generate();
+const limitOrder = await generateKeyPairSigner();
 await pool.refetchStates();
 
 const activeId = pool.lbPair.activeId;
 const isAskSide = true;
 const binIds = [activeId + 1, activeId + 20];
-const amountPerBin = new BN(1_000_000);
+const amountPerBin = 1_000_000n;
 
-const tx = await pool.placeLimitOrder({
-  owner: user.publicKey,
-  sender: user.publicKey,
-  payer: user.publicKey,
-  limitOrder: limitOrder.publicKey,
+const placeOrder = await pool.placeLimitOrder({
+  owner: user.address,
+  sender: user,
+  payer: user,
+  limitOrder,
   params: {
     isAskSide,
     relativeBin: null,
@@ -198,7 +204,7 @@ const tx = await pool.placeLimitOrder({
   },
 });
 
-await sendAndConfirmTransaction(connection, tx, [user, limitOrder]);
+await send(placeOrder.instructions, user);
 ```
 
 Before placing a limit order into existing bins, check whether the bins already contain pending limit order liquidity on the opposite side:
@@ -213,60 +219,58 @@ const { bins } = await pool.getBinsBetweenLowerAndUpperBound(
 Cancel by reading non-empty order bins and passing those bin IDs:
 
 ```typescript
-const { limitOrderData } = await pool.getLimitOrder(limitOrder.publicKey);
+const { limitOrderData } = await pool.getLimitOrder(limitOrder.address);
 const binIdsToCancel = limitOrderData.limitOrderBinData
   .filter((bin) => !bin.empty)
   .map((bin) => bin.binId);
 
-const cancelTx = await pool.cancelLimitOrder({
-  limitOrderPubkey: limitOrder.publicKey,
-  owner: user.publicKey,
-  rentReceiver: user.publicKey,
+const cancelOrder = await pool.cancelLimitOrder({
+  limitOrderPubkey: limitOrder.address,
+  owner: user,
+  rentReceiver: user.address,
   binIds: binIdsToCancel,
 });
 
-await sendAndConfirmTransaction(connection, cancelTx, [user]);
+await send(cancelOrder.instructions, user);
 ```
 
 ## Create A Permissionless V2 Pool
 
-Use `createLbPair2` for new permissionless pools. It reads `PresetParameter2`, supports SPL Token and Token-2022, and derives the pool PDA from the preset and token pair.
+Use `createLbPair2` for new permissionless pools. It reads `PresetParameter2`, supports SPL Token and Token 2022, and derives the pool PDA from the preset and token pair.
 
 ```typescript
-import { NATIVE_MINT } from "@solana/spl-token";
-import DLMM from "@meteora-ag/dlmm";
-import { PublicKey, sendAndConfirmTransaction } from "@solana/web3.js";
-import BN from "bn.js";
+import DLMM, { NATIVE_MINT } from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
 
-const tokenX = new PublicKey("...");
+const tokenX = address("...");
 const tokenY = NATIVE_MINT;
-const presetParameter2 = new PublicKey("...");
+const presetAddress = address("...");
 
-const presetState = await DLMM.getAllPresetParameters(connection, {
+const presets = await DLMM.getAllPresetParameters(rpc, {
   cluster: "devnet",
 });
 
-const binStep = presetState.presetParameter2.find((preset) =>
-  preset.publicKey.equals(presetParameter2),
+const binStep = presets.presetParameter2.find(
+  (preset) => preset.publicKey === presetAddress,
 )?.account.binStep;
 
 if (!binStep) {
   throw new Error("PresetParameter2 not found");
 }
 
-const activeId = new BN(DLMM.getBinIdFromPrice(0.000008, binStep, true));
+const initialBinId = DLMM.getBinIdFromPrice(0.000008, binStep, true);
 
-const tx = await DLMM.createLbPair2(
-  connection,
-  user.publicKey,
+const createPool = await DLMM.createLbPair2(
+  rpc,
+  user,
   tokenX,
   tokenY,
-  presetParameter2,
-  activeId,
+  presetAddress,
+  initialBinId,
   { cluster: "devnet" },
 );
 
-await sendAndConfirmTransaction(connection, tx, [user]);
+await send(createPool.instructions, user);
 ```
 
 From program release 0.13.1, pool creation fails with `Deprecated` when the preset's `concreteFunctionType` is `ConcreteFunctionType.LiquidityMining`, so pick a `PresetParameter2` whose `concreteFunctionType` is `ConcreteFunctionType.LimitOrder`.

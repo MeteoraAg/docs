@@ -2,7 +2,7 @@
 title: "DLMM Pro Program Events"
 sidebarTitle: "Events"
 description: "Events emitted by the DLMM Pro program, with fields and types for pool, swap, position, limit order and reward flows, and how to decode them from a transaction."
-llmsDescription: "Reference for the 33 events in the DLMM Pro IDL (release 0.2.0). Explains Anchor event CPI delivery through inner instructions, the two events emitted as program logs (EvtClaimProtocolFee and EvtInitializeBitmapExtension), the event authority account, per-family field tables for pool and config (including EvtSetCircuitBreaker), EvtSwap and EvtPoolUpdate, tick array and oracle, position, limit order and reward events, nested parameter types, the 8-byte event discriminator of every event, a Meaning for every field of every event and nested type, the instruction or instructions that emit each event, an Indexing Notes section (price and liquidity reconstruction, state changes that emit no event, swap attribution, fee fields, limit order fills, log truncation), and a TypeScript example that decodes events with Anchor's BorshCoder events decoder and EventParser using DlmmProIDL and DlmmProTypes from @meteora-ag/dlmm-pro-sdk."
+llmsDescription: "Reference for the 33 events in the DLMM Pro IDL (release 0.2.0). Explains Anchor event CPI delivery through inner instructions, the two events emitted as program logs (EvtClaimProtocolFee and EvtInitializeBitmapExtension), the event authority account, per-family field tables for pool and config (including EvtSetCircuitBreaker), EvtSwap and EvtPoolUpdate, tick array and oracle, position, limit order and reward events, nested parameter types, the 8-byte event discriminator of every event, a Meaning for every field of every event and nested type, the instruction or instructions that emit each event, an Indexing Notes section (price and liquidity reconstruction, state changes that emit no event, swap attribution, fee fields, limit order fills, log truncation), and a TypeScript example that decodes events with identifyDlmmProEvent and the generated event decoders of @meteora-ag/dlmm-pro-sdk."
 ---
 
 The program emits 33 events, defined in the IDL (`DlmmProIDL`). Use this page to build indexers, analytics and monitoring from transaction data.
@@ -57,52 +57,85 @@ Tick arrays created inside `open_position`, `expand_position` or `open_limit_ord
 
 ## Reading Events
 
-The example decodes both kinds from one transaction. It uses the exported `DlmmProIDL` and `DlmmProTypes` with `@coral-xyz/anchor` 0.32.
+The example decodes both kinds from one transaction with the event decoders the SDK exports.
 
 ```typescript
-import { Connection } from "@solana/web3.js";
-import { EventParser, Program, utils } from "@coral-xyz/anchor";
-import { DlmmProIDL, type DlmmProTypes } from "@meteora-ag/dlmm-pro-sdk";
+import {
+  createSolanaRpc,
+  getBase58Encoder,
+  getBase64Encoder,
+  signature as toSignature,
+  type ReadonlyUint8Array,
+  type Signature,
+} from "@solana/kit";
+import * as sdk from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
-const program = new Program<DlmmProTypes>(DlmmProIDL as DlmmProTypes, {
-  connection,
-});
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
 
 // First 8 bytes of every Anchor event CPI instruction
-const EVENT_IX_TAG = Buffer.from("e445a52e51cb9a1d", "hex");
+const EVENT_IX_TAG = "e445a52e51cb9a1d";
 
-async function readEvents(signature: string) {
-  const tx = await connection.getParsedTransaction(signature, {
-    commitment: "confirmed",
-    maxSupportedTransactionVersion: 0,
-  });
+// The event's discriminator starts at `offset`, its fields follow
+function decodeEvent(data: ReadonlyUint8Array, offset: number) {
+  const bytes = data.slice(offset);
+  const name = sdk.DlmmProEvent[sdk.identifyDlmmProEvent(bytes)]!;
+  const decoders = sdk as unknown as Record<
+    string,
+    () => { decode(bytes: ReadonlyUint8Array): unknown }
+  >;
+  const getDecoder = decoders[`get${name}EventDecoder`]!;
+  return { name, data: getDecoder().decode(bytes) };
+}
+
+async function readEvents(signature: Signature) {
+  const tx = await rpc
+    .getTransaction(signature, {
+      commitment: "confirmed",
+      encoding: "json",
+      maxSupportedTransactionVersion: 1,
+    })
+    .send();
   if (!tx?.meta) throw new Error(`Transaction ${signature} not found`);
 
-  const events: { name: string; data: any }[] = [];
+  const keys = [
+    ...tx.transaction.message.accountKeys,
+    ...(tx.meta.loadedAddresses?.writable ?? []),
+    ...(tx.meta.loadedAddresses?.readonly ?? []),
+  ];
+  const events: ReturnType<typeof decodeEvent>[] = [];
 
   // Event CPI: inner instructions that call the program itself
   for (const inner of tx.meta.innerInstructions ?? []) {
     for (const ix of inner.instructions) {
-      if (!("data" in ix) || !ix.programId.equals(program.programId)) continue;
-      const data = utils.bytes.bs58.decode(ix.data);
-      if (!data.subarray(0, 8).equals(EVENT_IX_TAG)) continue;
-      const event = program.coder.events.decode(
-        utils.bytes.base64.encode(data.subarray(8)),
-      );
-      if (event) events.push(event);
+      if (keys[ix.programIdIndex] !== sdk.DLMM_PRO_PROGRAM_ADDRESS) continue;
+      const data = getBase58Encoder().encode(ix.data);
+      const tag = Buffer.from(data.slice(0, 8)).toString("hex");
+      if (tag === EVENT_IX_TAG) events.push(decodeEvent(data, 8));
     }
   }
 
-  // Log events: "Program data:" lines
-  const parser = new EventParser(program.programId, program.coder);
-  events.push(...parser.parseLogs(tx.meta.logMessages ?? []));
+  // Log events: "Program data:" lines written while DLMM Pro is executing
+  const stack: string[] = [];
+  for (const line of tx.meta.logMessages ?? []) {
+    const invoke = /^Program (\w+) invoke \[\d+\]$/.exec(line);
+    if (invoke) stack.push(invoke[1]!);
+    else if (/^Program \w+ (success|failed)/.test(line)) stack.pop();
+    else if (
+      line.startsWith("Program data: ") &&
+      stack.at(-1) === sdk.DLMM_PRO_PROGRAM_ADDRESS
+    ) {
+      const data = getBase64Encoder().encode(line.slice("Program data: ".length));
+      events.push(decodeEvent(data, 0));
+    }
+  }
 
   return events;
 }
+
+console.log(await readEvents(toSignature(process.env.SIGNATURE!)));
 ```
 
-Each decoded event has `name` and `data`. Event and field names are camel case in the TypeScript coder (`evtSwap`, `currentSqrtPrice`) and as in the IDL in the tables below.
+Each decoded event has `name` and `data`. Field names are camel case in TypeScript (`preSqrtPrice`) and as in the IDL in the tables below.
 
 ## Pool and Config Events
 

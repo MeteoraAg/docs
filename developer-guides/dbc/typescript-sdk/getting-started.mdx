@@ -2,10 +2,14 @@
 title: "DBC TS SDK Getting Started"
 sidebarTitle: "Getting Started"
 description: "Learn how to install @meteora-ag/dynamic-bonding-curve-sdk, initialize the DBC client, read standard and transfer-hook pool state, quote swaps, and test the SDK."
-llmsDescription: "Explains the first steps for building with the DBC TypeScript SDK. Covers installing @meteora-ag/dynamic-bonding-curve-sdk, initializing DynamicBondingCurveClient, using the public dynamic_bonding_curve program ID, fetching PoolConfig and VirtualPool state including transfer-hook account variants, quoting swaps with swapQuote and swapQuote2, choosing service areas, running SDK checks, local validator fixtures, and devnet faucet resources."
+llmsDescription: "Explains the first steps for building with the DBC TypeScript SDK. Covers installing @meteora-ag/dynamic-bonding-curve-sdk 3 with @solana/kit, initializing DynamicBondingCurveClient with a Kit RPC, sending the first swap transaction, using the public dynamic_bonding_curve program ID, fetching PoolConfig and VirtualPool state including transfer-hook account variants, quoting swaps with swapQuote2, choosing service areas, running SDK checks, local validator fixtures, and devnet faucet resources."
 ---
 
-This guide shows how to install and initialize `@meteora-ag/dynamic-bonding-curve-sdk` `2.0.0` or later. That package matches program `0.2.2`, including Token 2022 transfer fees on the base and quote mints.
+This guide shows how to install and initialize `@meteora-ag/dynamic-bonding-curve-sdk` `3.0.0` or later. That package matches program `0.2.2`, including Token 2022 transfer fees on the base and quote mints.
+
+<Note>
+  The SDK is built on [`@solana/kit`](https://github.com/anza-xyz/kit), which is a peer dependency. Projects on `@solana/web3.js` can stay on `2.0.1`.
+</Note>
 
 Before you begin, here are the main resources:
 
@@ -20,52 +24,162 @@ Before you begin, here are the main resources:
 
 ## Installation
 
-Install the SDK and its Solana dependencies:
+Install the SDK and `@solana/kit`:
 
 <Tabs>
   <Tab title="npm">
     ```bash
-    npm install @meteora-ag/dynamic-bonding-curve-sdk @solana/web3.js @solana/spl-token bn.js
+    npm install @meteora-ag/dynamic-bonding-curve-sdk @solana/kit
     ```
   </Tab>
   <Tab title="pnpm">
     ```bash
-    pnpm install @meteora-ag/dynamic-bonding-curve-sdk @solana/web3.js @solana/spl-token bn.js
+    pnpm install @meteora-ag/dynamic-bonding-curve-sdk @solana/kit
     ```
   </Tab>
   <Tab title="yarn">
     ```bash
-    yarn add @meteora-ag/dynamic-bonding-curve-sdk @solana/web3.js @solana/spl-token bn.js
+    yarn add @meteora-ag/dynamic-bonding-curve-sdk @solana/kit
     ```
   </Tab>
   <Tab title="bun">
     ```bash
-    bun add @meteora-ag/dynamic-bonding-curve-sdk @solana/web3.js @solana/spl-token bn.js
+    bun add @meteora-ag/dynamic-bonding-curve-sdk @solana/kit
     ```
   </Tab>
 </Tabs>
 
 ## Initialization
 
-Create a client from a Solana connection and commitment:
+Create a client from a Kit RPC:
 
 ```typescript
-import { Connection } from "@solana/web3.js";
+import { createSolanaRpc } from "@solana/kit";
 import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const client = new DynamicBondingCurveClient(connection, "confirmed");
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const client = new DynamicBondingCurveClient(rpc);
 ```
 
-`commitment` defaults to `confirmed` when you omit it. Curve, fee, and transfer-fee math is a separate import:
+Reads use the default commitment of the RPC, which is `confirmed` for `createSolanaRpc`. Curve, fee, and transfer-fee math is a separate import:
 
 ```typescript
-import { getSwapResult } from "@meteora-ag/dynamic-bonding-curve-sdk/math";
+import { getFeeMode } from "@meteora-ag/dynamic-bonding-curve-sdk/math";
 ```
+
+## Read a Pool
+
+State methods return `null` when the account does not exist. `getPool` and `getPoolConfig` read both standard and transfer-hook accounts.
+
+```typescript
+import { address } from "@solana/kit";
+
+const pool = address("POOL_ADDRESS");
+const virtualPool = await client.state.getPool(pool);
+if (!virtualPool) {
+  throw new Error("Pool not found");
+}
+
+const config = await client.state.getPoolConfig(virtualPool.poolState.config);
+if (!config) {
+  throw new Error("Config not found");
+}
+
+console.log({
+  baseMint: virtualPool.poolState.baseMint,
+  quoteReserve: virtualPool.poolState.quoteReserve,
+  migrationQuoteThreshold: config.migrationQuoteThreshold,
+});
+```
+
+## Send Your First Swap
+
+Builders return `{ instructions }`. Your app sets the fee payer and the blockhash, signs and sends. This helper does that for every builder, with a compute unit limit taken from a simulation.
+
+```typescript
+import {
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  estimateResourceLimitsFactory,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from "@solana/kit";
+
+const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
+const sendAndConfirm = sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions });
+const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
+
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const { computeUnitLimit } = await estimateResourceLimits(message);
+  const transaction = await signTransactionMessageWithSigners(
+    setTransactionMessageComputeUnitLimit(
+      Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
+      message,
+    ),
+  );
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+}
+```
+
+Quote the swap, then build and send it. This buys base with `0.1 SOL` on a standard pool with an SPL Token quote mint.
+
+```typescript
+import { readFileSync } from "node:fs";
+import { createKeyPairSignerFromBytes } from "@solana/kit";
+import {
+  getCurrentPoint,
+  SwapMode,
+} from "@meteora-ag/dynamic-bonding-curve-sdk";
+
+const payer = await createKeyPairSignerFromBytes(
+  new Uint8Array(JSON.parse(readFileSync("keypair.json", "utf-8"))),
+);
+const amountIn = 100_000_000n;
+
+const quote = client.pool.swapQuote2({
+  virtualPool,
+  config,
+  swapBaseForQuote: false,
+  swapMode: SwapMode.ExactIn,
+  amountIn,
+  slippageBps: 100,
+  currentPoint: await getCurrentPoint(rpc, config.activationType),
+});
+
+const { instructions } = await client.pool.swap2({
+  owner: payer,
+  pool,
+  swapBaseForQuote: false,
+  swapMode: SwapMode.ExactIn,
+  amountIn,
+  minimumAmountOut: quote.minimumAmountOut,
+  referralTokenAccount: null,
+});
+
+await send(instructions, payer);
+```
+
+For a Token 2022 quote mint or a base mint with a transfer fee, add the fields from `getSwapQuoteTransferFees` to the quote, as in [Quote and Swap](/developer-guides/dbc/typescript-sdk/examples#quote-and-swap).
 
 ## Program ID
 
-The SDK defaults to the public DBC program ID on both mainnet and devnet:
+The SDK uses the public DBC program ID on both mainnet and devnet:
 
 ```text
 dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
@@ -80,7 +194,7 @@ dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
     iconType="solid"
     href="/developer-guides/dbc/typescript-sdk/examples"
   >
-    Explore full transaction flows, including pool initialization, swaps, liquidity, and more.
+    Explore full transaction flows, including pool initialization, swaps, fee claims, migration, and more.
   </Card>
   <Card
     title="SDK Reference"
@@ -100,7 +214,7 @@ dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
   </Card>
 </CardGroup>
 
-## Testing The SDK
+## Testing the SDK
 
 The local package scripts use `pnpm` in the repository root and package scripts in `packages/dynamic-bonding-curve`.
 
