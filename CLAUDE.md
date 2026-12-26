@@ -80,7 +80,7 @@ Use these terms consistently:
 
 ### Code patterns
 
-The DLMM, DLMM Pro, DAMM v2 and DBC SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Met Lock, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
+The DLMM, DLMM Pro, DAMM v2, DBC and Met Lock SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
 
 ```typescript
 import { createSolanaRpc } from "@solana/kit";
@@ -111,7 +111,7 @@ Use production hosts only. `.github/scripts/sources.mjs` lists every documented 
 Do not edit these by hand. The scripts in `.github/scripts` write them, and the README explains how to run them.
 
 - `api-reference/*/openapi.json` and the endpoint table in each API's `overview.mdx`
-- The SDK reference pages of DLMM Pro, DAMM v2, DBC, Dynamic Fee Sharing and Zap
+- The SDK reference pages of DLMM Pro, DAMM v2, DBC, Met Lock, Dynamic Fee Sharing and Zap
 - The version table in `developer-guides/index.mdx`
 
 ### App replicas
