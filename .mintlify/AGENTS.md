@@ -23,7 +23,7 @@ Never edit these by hand. `.github/workflows/sync.yml` writes them.
 - Do not describe how an older release behaved, except where an integrator has to handle both releases.
 - Do not say that a program release is live on mainnet unless the source says so. Leave the date for the reviewer.
 - Do not document admin or operator actions in a changelog.
-- Describe DLMM, DLMM Pro, Alpha Vault, Presale Vault and Zap from the published IDL and SDK only. Never cite program source files, line numbers or commits.
+- You can read the SDK repositories, not the program repositories. Describe every program from its published IDL and SDK only. Never cite program source files, line numbers or commits.
 
 ## Style
 

@@ -93,13 +93,14 @@ Each file in `.mintlify/automations` is one automation. They open pull requests 
 
 | Automation | Runs when | Updates |
 | --- | --- | --- |
-| `sdk-releases` | An SDK repository changes | Changelogs, SDK guides, examples and program pages |
-| `program-releases` | An open-source program repository changes | Changelogs, program pages and product pages |
+| `sdk-releases` | An SDK repository changes | Changelogs, SDK guides, examples and program pages, from the IDL in the SDK |
 | `invent` | `meteora-invent` changes | Invent and Agent Skill pages |
 | `audits` | `audits` changes | Audit pages |
 | `weekly-check` | Every Monday | The product that has gone longest without an update |
 
-To create them, install the Mintlify GitHub App on every repository the file names, then run:
+The Mintlify GitHub App gets access to this repository and the ones a file names. Do not give it access to a program repository.
+
+To create an automation, run:
 
 ```bash
 mint login
