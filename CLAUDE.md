@@ -112,7 +112,7 @@ Do not edit these by hand. The scripts in `.github/scripts` write them, and the 
 
 ### App replicas
 
-User guides show the app with `<AppReplica scene="..." />` from `/snippets/app-replica.jsx`. Prefer a scene to a screenshot. Class names for a state start with `is-`, because Mintlify rewrites very short class names.
+User guides show the app with animated replicas from `/snippets/replica`, such as `<DlmmPosition />`. Prefer a replica to a screenshot. Match the live app exactly: its wording, spacing and colors. Wrap every class name in `tw()`, because Mintlify rewrites plain Tailwind names, then run `npm run build` in `.github/replica` and commit `app-replica.css`.
 
 ## Frontmatter requirements for pages
 

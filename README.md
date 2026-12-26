@@ -30,8 +30,9 @@ The last command compares commits, so commit first.
 | `developer-guides` | Programs, SDKs and changelogs |
 | `api-reference` | REST APIs |
 | `invent`, `agents`, `protocol`, `resources` | Meteora Invent, agent tools, MET and audits |
-| `snippets/app-replica.jsx`, `app-replica.css` | The app replicas |
+| `snippets/replica`, `assets/replica`, `app-replica.css` | The app replicas |
 | `.github/scripts` | The scripts that generate pages |
+| `.github/replica` | The build for the app replica styles |
 | `.mintlify` | Rules and automations for the Mintlify agent |
 
 ## Generated Pages
@@ -47,13 +48,31 @@ To add an API or an SDK, add it to `.github/scripts/sources.mjs`. To fix a gener
 
 ## App Replicas
 
-```mdx
-import { AppReplica } from "/snippets/app-replica.jsx";
+Each file in `snippets/replica` holds the replicas for one area of the app, and a guide imports the one it needs:
 
-<AppReplica scene="dlmm-position" />
+```mdx
+import { DlmmPosition } from "/snippets/replica/dlmm.jsx";
+
+<DlmmPosition />
 ```
 
-Each scene in `snippets/app-replica.jsx` is a list of steps, and each step has a caption and a list of actions: `cam`, `to`, `click`, `drag`, `set`, `type` and `wait`. When the app changes, update the scene and check it at desktop and phone width.
+| File | Contents |
+| --- | --- |
+| `player.jsx` | The player: steps, cursor, camera and captions |
+| `ui.jsx`, `icons.jsx`, `chart.jsx` | The header, buttons, inputs, icons and price chart that replicas share |
+| The rest | One or two replicas each |
+
+A replica is a list of steps. Each step has a title, a caption and a list of actions: `cam`, `to`, `click`, `drag`, `set`, `type` and `wait`.
+
+Replicas use the app's own class names and color tokens, wrapped in `tw()`. After you change a class name, rebuild the stylesheet and commit it:
+
+```bash
+cd .github/replica
+npm ci
+npm run build
+```
+
+When the app changes, update the replica and compare it with the live page at desktop and phone width.
 
 ## Mintlify Automations
 
