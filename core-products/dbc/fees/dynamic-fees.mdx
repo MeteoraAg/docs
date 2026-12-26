@@ -1,96 +1,75 @@
 ---
 title: "DBC Dynamic Fees"
 sidebarTitle: "Dynamic Fees"
-description: "Learn how DBC dynamic fees add a volatility-responsive fee layer on top of the selected base fee mode."
-llmsDescription: "Explains DBC dynamic fees, including total trading fee, volatility accumulator, volatility reference, bin step, filter period, decay period, reduction factor, max volatility accumulator, variable fee control, and how dynamic fees support volatile launches."
+description: "Add a fee that rises when the price moves fast and falls back when trading calms, without raising your base fee."
+llmsDescription: "Explains DBC dynamic fees with worked values for a 1 percent base fee, including total trading fee, volatility accumulator, volatility reference, bin step, filter period, decay period, reduction factor, max volatility accumulator, variable fee control, which price moves a swap is charged for, the formula, parameter limits and the SDK helper defaults that cap the dynamic fee at 20 percent of the base fee."
 ---
 
-DBC dynamic fees are an optional fee layer that responds to recent price movement.
+A dynamic fee charges traders more during sharp price moves. Partner and creator earn more while the pool is busiest, and the fee goes away again when the market calms down.
 
-When the launch becomes more volatile, the dynamic fee can increase. When activity calms down, the dynamic fee decays. This lets a launch price volatility without permanently raising the base fee.
+## See It Move
 
-## How Dynamic Fees Fit With Base Fees
+A launch settles at a 1% base fee and uses the SDK's default dynamic fee for it:
 
-Every DBC pool has a base fee mode. Dynamic fees sit on top of that base fee.
+| Price move being measured | Dynamic fee | Total fee | Fee on a 10 SOL buy |
+| --- | --- | --- | --- |
+| None | 0% | 1% | 0.1 SOL |
+| 2% | 0.004% | 1.004% | 0.1004 SOL |
+| 5% | 0.023% | 1.023% | 0.1023 SOL |
+| 10% | 0.091% | 1.091% | 0.1091 SOL |
+| 15% or more | 0.2% | 1.2% | 0.12 SOL |
 
-```math
-\text{Total Trading Fee} = \text{Base Fee} + \text{Dynamic Fee}
-```
-
-If dynamic fees are disabled, the dynamic fee is zero.
+The fee grows with the square of the move, so small moves cost almost nothing extra.
 
 ## How It Works
 
-DBC tracks recent price movement with a volatility accumulator.
+The pool keeps a **volatility accumulator** that measures how far the price has moved from a reference price. A swap pays the dynamic fee for the level that earlier swaps left, and its own price move counts for the next one.
 
-When swaps move price, the accumulator can increase. As time passes, the volatility reference can decay. The final dynamic fee is calculated from that volatility measurement and the dynamic fee settings.
+What the next swap does to the reference depends on the time since the price last moved:
 
-| Setting | Product Meaning |
+| Time since the last price move | What happens |
 | --- | --- |
-| Bin step | Price sensitivity used to measure movement. |
-| Filter period | A short window that smooths very high-frequency updates. |
-| Decay period | The time window after which volatility can decay or reset. |
-| Reduction factor | Controls how much the volatility reference decays. |
-| Max volatility accumulator | Caps the volatility measurement. |
-| Variable fee control | Controls how strongly volatility affects the fee. |
+| Under the filter period | The reference stays, so quick trades add up. |
+| Between the filter and decay periods | The reference price resets, and part of the measured volatility carries over, set by the reduction factor. |
+| The decay period or longer | The reference price resets and the volatility starts from zero. |
 
-## Dynamic Fee Formula
+Times are in seconds, whatever the config's activation type.
+
+The dynamic fee is added to the base fee, and the total is capped at 99%. A pool with the dynamic fee off charges the base fee alone.
+
+## Settings
+
+| Setting | What it does | Limit | SDK default |
+| --- | --- | --- | --- |
+| `bin_step` | The unit of price movement | Must be `1` (1 basis point) | `1` |
+| `filter_period` | Window in which trades add up | Below `decay_period` | 10 seconds |
+| `decay_period` | Time after which volatility resets | Above `filter_period` | 120 seconds |
+| `reduction_factor` | Share of volatility carried over between the two, in basis points | Up to `10,000` | `5,000` |
+| `max_volatility_accumulator` | Cap on the measured volatility | Up to `16,777,215` | The level of a 15% move |
+| `variable_fee_control` | How strongly volatility raises the fee | Up to `16,777,215` | Set from the base fee |
+
+With the SDK curve builders you only turn it on with `dynamicFeeEnabled`. They size it so the maximum dynamic fee is up to 20% of the schedule's ending fee, reached at a 15% price move. Custom values follow the limits above.
+
+## The Math
 
 ```math
-\text{Dynamic Fee} =
+\text{Dynamic Fee Numerator} =
 \left\lceil
-\frac{(\text{Volatility Accumulator} \times \text{Bin Step})^2 \times \text{Variable Fee Control}}{100000000000}
+\frac{(\text{Volatility Accumulator} \times \text{Bin Step})^2 \times \text{Variable Fee Control}}{100{,}000{,}000{,}000}
 \right\rceil
 ```
 
-In product terms:
+```math
+\text{Total Fee Numerator} = \min(\text{Base Fee Numerator} + \text{Dynamic Fee Numerator},\ 990{,}000{,}000)
+```
 
-- More recent price movement can increase the fee.
-- The fee is capped by configuration so it does not grow without bound.
-- The fee can cool down as volatility decays.
-- The total trading fee is still capped at `99%` after the base fee and dynamic fee are added.
-
-## Why Use Dynamic Fees
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Volatility Response" icon="wave-pulse" iconType="solid">
-    Fees can increase when price movement becomes more intense.
+  <Card title="Pick the Base Fee" icon="chart-line" iconType="solid" href="/core-products/dbc/fees/fee-scheduler">
+    Choose a fixed or falling fee to build on.
   </Card>
-  <Card title="Launch Protection" icon="shield" iconType="solid">
-    Dynamic fees can add extra cost during sudden demand spikes.
-  </Card>
-  <Card title="LP Compensation" icon="hand-holding-dollar" iconType="solid">
-    Fee capture can increase during moments when the pool is taking more price risk.
-  </Card>
-  <Card title="Works With Base Modes" icon="layer-group" iconType="solid">
-    Dynamic fees can be paired with fixed fees or schedulers. Rate limiter mode is deprecated for new configs.
+  <Card title="See Who Earns It" icon="handshake" iconType="solid" href="/core-products/dbc/fees/overview#follow-the-fee">
+    Follow a fee to each recipient.
   </Card>
 </CardGroup>
-
-## Product Examples
-
-<AccordionGroup>
-  <Accordion title="Fixed Fee + Dynamic Fee">
-    The launch keeps a simple default fee, but the fee can rise during volatile bursts.
-  </Accordion>
-  <Accordion title="Time Scheduler + Dynamic Fee">
-    The launch starts with high time-based fees and adds volatility response on top.
-  </Accordion>
-  <Accordion title="Existing Rate Limiter + Dynamic Fee">
-    Existing rate-limiter pools can still add volatility response on top of buy-size-sensitive fees. New configs cannot select rate limiter mode.
-  </Accordion>
-</AccordionGroup>
-
-## SDK Helper Behavior
-
-When using DBC SDK curve-building helpers with dynamic fees enabled, the helper-generated dynamic fee is designed around a maximum dynamic fee of up to 20% of the base fee.
-
-Example:
-
-| Fee Layer | Example |
-| --- | --- |
-| Base fee | 1.00% |
-| Max dynamic fee from helper | Up to 0.20% |
-| Total fee | Up to 1.20% |
-
-This is a helper-level product convention for common launch configurations. Custom configurations still need to respect the program's dynamic fee validation rules, including the default 1 bps bin step, filter period below decay period, reduction factor at most `10000`, and volatility parameter caps.

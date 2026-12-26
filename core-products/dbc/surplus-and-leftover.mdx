@@ -1,33 +1,32 @@
 ---
 title: "DBC Surplus and Leftover"
 sidebarTitle: "Surplus and Leftover"
-description: "Learn how DBC handles surplus quote tokens and leftover base tokens after a bonding curve completes or migrates."
-llmsDescription: "Explains DBC surplus and leftover handling, including quote reserve above migration threshold, surplus split between protocol, partner, and creator, creator trading fee percentage split, one-time surplus claims after curve completion, fixed-supply leftover base tokens, leftover receiver, leftover formula, one-time leftover withdrawal after migrated pool creation, and the leftover_receiver signature required when the leftover charges a Token 2022 transfer fee."
+description: "Find out who receives the extra quote tokens and the unused supply of a completed launch, and when each claim opens."
+llmsDescription: "Explains DBC surplus and leftover handling with worked amounts, including quote reserve above migration threshold, why surplus is normally tiny, surplus split between protocol, partner and creator, creator trading fee percentage split, one-time surplus claims after curve completion, quote transfer fee on claims, burned base tokens at migration for dynamic and fixed supply, fixed-supply leftover base tokens, leftover receiver, leftover formula, one-time leftover withdrawal after migrated pool creation and the leftover_receiver signature required when the leftover charges a Token 2022 transfer fee."
 ---
 
-DBC surplus and leftover are the two cleanup amounts that can remain in a virtual pool after a launch reaches the end of its bonding-curve flow.
+A finished launch can leave two amounts behind in the pool. **Surplus** is quote token above the raise target, and it is shared. **Leftover** is unused supply of a fixed supply token, and it goes to one address.
 
-| Amount | Token Side | When It Can Exist | Receiver Path |
+| Amount | Token | When it exists | Who receives it |
 | --- | --- | --- | --- |
-| Surplus | Quote token | The final swap leaves quote reserve above the migration threshold. | Protocol, partner, and creator surplus claims. |
-| Leftover | Base token | A fixed-supply launch has unused base tokens after migration accounting. | Configured `leftover_receiver`. |
+| Surplus | Quote token | The quote reserve ends above the migration threshold | Protocol, partner and creator |
+| Leftover | Base token | A fixed supply launch has unused tokens after migration | The configured `leftover_receiver` |
 
 ## Surplus
 
-Surplus is the extra quote token amount collected above the migration threshold.
+Curve buys stop at the graduation price, so the quote reserve ends at the threshold or a hair above it. Expect surplus to be tiny, usually the remainder of rounding across many swaps. A pool that completed before release 0.1.7 can hold more, because its last buy could go past the target.
 
-The migration threshold defines how much quote reserve is needed to complete the curve. In active markets, the swap that completes the curve may push the quote reserve above that threshold. The extra amount is surplus.
+The split works the same at any size. Take 1,000 lamports of surplus and a creator trading fee percentage of 50:
+
+| Recipient | Share | Lamports |
+| --- | --- | --- |
+| Protocol | 20% | 200 |
+| Partner | 80%, minus the creator's part | 400 |
+| Creator | 50% of the 80% | 400 |
 
 ```math
-\text{Total Surplus} =
-\text{Quote Reserve} - \text{Migration Quote Threshold}
+\text{Total Surplus} = \text{Quote Reserve} - \text{Migration Quote Threshold}
 ```
-
-Surplus exists only when the quote reserve is greater than the migration threshold.
-
-## Surplus Split
-
-DBC splits surplus into protocol surplus and partner or creator surplus.
 
 ```math
 \text{Partner and Creator Surplus} = \left\lfloor\text{Total Surplus} \times 80\%\right\rfloor
@@ -37,93 +36,64 @@ DBC splits surplus into protocol surplus and partner or creator surplus.
 \text{Protocol Surplus} = \text{Total Surplus} - \text{Partner and Creator Surplus}
 ```
 
-The partner and creator share is then split using the same creator trading fee percentage configured for the launch.
-
 ```math
-\text{Creator Surplus} =
-\text{Partner and Creator Surplus} \times \text{Creator Trading Fee Percentage}
+\text{Creator Surplus} = \left\lfloor\text{Partner and Creator Surplus} \times \text{Creator Trading Fee Percentage}\right\rfloor
 ```
 
 ```math
-\text{Partner Surplus} =
-\text{Partner and Creator Surplus} - \text{Creator Surplus}
+\text{Partner Surplus} = \text{Partner and Creator Surplus} - \text{Creator Surplus}
 ```
 
-For example, if the migration quote threshold is 100 SOL and the final quote reserve is 105 SOL, the total surplus is 5 SOL. With a 25% creator trading fee percentage, the split is:
+### Claim It
 
-| Recipient | Amount |
+Surplus can be claimed as soon as the curve is complete. You do not have to wait for migration. The pool records each withdrawal, so each of the three claims happens once.
+
+| Claimant | How |
 | --- | --- |
-| Partner and creator surplus share | 4 SOL |
-| Protocol surplus share | 1 SOL |
-| Creator surplus | 1 SOL |
-| Partner surplus | 3 SOL |
+| Partner | The config `fee_claimer` claims the partner share with `partner_withdraw_surplus`. |
+| Creator | The pool creator claims the creator share with `creator_withdraw_surplus`. |
+| Protocol | The protocol share is collected with the protocol fee claim. |
 
-## Claiming Surplus
-
-Surplus can be claimed after the curve is complete. It is not a post-migration-only claim. The virtual pool tracks whether each surplus recipient has already withdrawn, so each claim can happen only once.
-
-| Claimant | Program Behavior |
-| --- | --- |
-| Partner | Claims the partner share of the partner and creator surplus allocation. |
-| Creator | Claims the creator share of the partner and creator surplus allocation. |
-| Protocol | Claims the protocol surplus share through protocol fee claiming. |
-
-<Note>
-  Surplus is different from trading fees and migration fees. It comes from extra quote reserve above the migration threshold.
-</Note>
-
-Surplus, trading-fee, and migration-fee claims transfer the recorded quote amount. If the quote mint charges a transfer fee, the destination token account receives less than that amount. The claim event reports the amount transferred from the vault.
+Surplus, trading fee and migration fee claims send the recorded quote amount. If the quote mint charges a transfer fee, the destination token account receives less than that amount. The claim event reports the amount transferred from the vault.
 
 ## Leftover
 
-Leftover is the unused base token amount from a fixed-supply launch after the token has migrated.
+Migration first burns unused tokens. What happens to the rest depends on the supply model:
 
-It exists because fixed-supply launches predefine the total token amount before trading begins. Not every token in that initial supply is necessarily sold through the bonding curve or needed for the migrated DAMM pool. The unused amount is called leftover.
+| Supply model | At migration | Leftover |
+| --- | --- | --- |
+| Dynamic supply | All unused tokens are burned. | None |
+| Fixed supply | Tokens are burned up to the difference between `pre_migration_token_supply` and `post_migration_token_supply`. | What remains |
 
-| Supply Model | Leftover Behavior |
-| --- | --- |
-| Dynamic supply | Usually no leftover. The launch mints the supply needed for the curve and migration flow. |
-| Fixed supply | Leftover may exist because the launch starts from a predefined supply. |
+For example, a launch with a fixed supply of 1 billion, equal before and after migration, sells about 800 million on the curve and needs 200 million for migration. A `leftover` of 10,000 set in the SDK curve builder leaves about 10,000 tokens for the receiver.
 
-For fixed-supply launches, the config includes:
+A fixed supply config stores:
 
-- `pre_migration_token_supply`: the fixed supply available before migration.
-- `post_migration_token_supply`: the supply expected after migration.
-- `leftover_receiver`: the address that receives unused base tokens.
-
-## Leftover Formula
+- `pre_migration_token_supply`: the supply minted before trading.
+- `post_migration_token_supply`: the lowest supply that burning can leave.
+- `leftover_receiver`: the address that receives unused tokens.
 
 ```math
 \text{Leftover} =
-\text{Remaining Base Vault Amount}
-- \text{Protocol and Trading Base Fees}
+\text{Base Vault Balance}
+- \text{Unclaimed Base Trading and Protocol Fees}
 - \text{Protocol Migration Base Fee}
 ```
 
-In product terms, leftover is the part of the fixed launch supply that remains in the virtual pool after migration accounting and after base-token fee balances are reserved.
+### Withdraw It
 
-This is more precise than simply subtracting tokens sold from the initial supply. The program withdraws leftover from the base vault only after excluding claimable base fees and protocol migration base fees.
+- Leftover can be withdrawn only after migration, when the pool's migration progress is `CreatedPool`.
+- It can be withdrawn once, and it always goes to the token account of `leftover_receiver`.
+- Anyone can send `withdraw_leftover` when the transfer fee on the leftover is zero.
+- When the base mint charges a non-zero transfer fee on that withdrawal, `leftover_receiver` must sign. The receiver gets the amount after the fee. The SDK's `withdrawLeftover` takes that signer in `leftoverReceiver`.
 
-## Withdrawing Leftover
+## Next Steps
 
-Leftover can be withdrawn only after the DBC pool has migrated and the graduated pool has been created. In program terms, the virtual pool migration progress must be `CreatedPool`.
-
-This matters because the program must first know how many base tokens were sold, how many were needed for migration, and how many remain in the virtual pool after fee and migration accounting.
-
-Leftover can only be withdrawn once, and it is sent to the configured `leftover_receiver`.
-
-`withdraw_leftover` is permissionless when the transfer fee on the leftover is zero. When the base mint charges a non-zero transfer fee on that withdrawal, `leftover_receiver` must sign. The SDK's `withdrawLeftover` adds that signer in the same case. The receiver's token account gets the amount after the transfer fee.
-
-## Example
-
-Imagine a fixed-supply launch sets aside 1 billion tokens for the DBC flow.
-
-- 650 million tokens are sold through the bonding curve.
-- 300 million tokens are needed for the migrated pool and post-migration allocations.
-- 50 million tokens remain unused.
-
-The 50 million unused tokens are leftover and can be withdrawn to the configured leftover receiver after migration.
-
-<Note>
-  For dynamic-supply launches, teams usually focus on the curve supply and migrated pool supply rather than leftover recovery.
-</Note>
+<CardGroup cols={2}>
+  <Card title="Follow the Migration" icon="graduation-cap" iconType="solid" href="/core-products/dbc/migration-and-liquidity">
+    See what moves to DAMM v2 before leftover is counted.
+  </Card>
+  <Card title="Send the Claims" icon="code" iconType="solid" href="/developer-guides/dbc/typescript-sdk/examples">
+    Withdraw surplus and leftover from TypeScript.
+  </Card>
+</CardGroup>

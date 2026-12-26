@@ -1,50 +1,99 @@
 ---
 title: "DBC Migration and Liquidity"
 sidebarTitle: "Migration and Liquidity"
-description: "Learn how DBC migrates a completed bonding curve into DAMM v2 liquidity, including liquidity ownership, locks, vesting, and protocol migration fees."
-llmsDescription: "Explains DBC migration and liquidity behavior, including curve completion, transfer-hook revocation on completion, migration progress states, DAMM v2 migration, token-badge quote mint graduation through CreatePoolWithoutMintValidation, version 1 transfer-fee migration that deposits transfer-fee-excluded amounts in compounding mode and scales the smaller-fee side so the deposited price stays at or below the post-fee budget ratio, protocol migration fee from the undeposited side, split_position2 so each mint pays its transfer fee once, legacy configs rejecting a non-zero quote transfer fee, locked vesting step, migrated liquidity ownership, DAMM v2 position NFT creation and ownership transfer, unlocked liquidity, permanently locked liquidity, vesting liquidity, 10 percent day-one locked liquidity requirement, two-year vesting duration cap, leftover handling, protocol liquidity migration fee, and the mainnet migration keeper."
+description: "Follow 61.22 SOL from a completed curve into DAMM v2, position by position, with the locks, vesting and fees applied."
+llmsDescription: "Explains DBC migration and liquidity behavior with a worked example of the migration fee, the 0.2 percent protocol liquidity migration fee and the split of liquidity between partner and creator positions, including curve completion, transfer-hook revocation on completion, migration progress states and who can advance them, team token vesting through Jupiter Lock, DAMM v2 migration, fixed and customizable migrated pool fees, token-badge quote mint graduation through CreatePoolWithoutMintValidation, version 1 transfer-fee migration that deposits transfer-fee-excluded amounts in compounding mode and scales the smaller-fee side, protocol migration fee from the undeposited side, split_position2 so each mint pays its transfer fee once, legacy configs rejecting a non-zero quote transfer fee, DAMM v2 position NFT ownership, unlocked, permanently locked and vesting liquidity, 10 percent day-one locked liquidity requirement, two-year vesting duration cap, burned and leftover tokens and the mainnet migration keeper."
 ---
 
-DBC migration is the handoff from launch trading to long-term Meteora liquidity.
+When buyers have paid in the target amount, curve trading stops and the launch moves into a DAMM v2 pool. The partner and the creator receive positions in that pool, locked and vested the way the config says.
 
-During the bonding curve phase, traders buy and sell against a DBC virtual pool. When the quote reserve reaches the configured migration threshold, normal curve trading stops and the pool becomes eligible to create a DAMM pool.
+## See Where the Raise Goes
 
-```text
-Virtual pool trading -> Curve complete -> Migration steps -> DAMM pool live
+Take a launch that raises 61.22 SOL at a final price of 0.0000003 SOL per token, with a 2% migration fee and a fixed 1% DAMM v2 pool:
+
+| Step | SOL | Tokens |
+| --- | --- | --- |
+| Raised on the curve | 61.224 | |
+| Migration fee, 2%, shared by partner and creator | 1.224 | |
+| Protocol liquidity migration fee, 0.2% of the rest | 0.12 | 400,000 |
+| Deposited into DAMM v2 | 59.88 | 199.6 million |
+
+The config splits that liquidity as below. Token amounts are at the opening price and change as the price moves.
+
+| Part | Share | SOL | Tokens | When it can be withdrawn |
+| --- | --- | --- | --- | --- |
+| Partner unlocked | 30% | 17.964 | 59.88 million | At once |
+| Partner permanently locked | 10% | 5.988 | 19.96 million | Never |
+| Creator unlocked | 30% | 17.964 | 59.88 million | At once |
+| Creator permanently locked | 10% | 5.988 | 19.96 million | Never |
+| Creator vesting | 20% | 11.976 | 39.92 million | A tenth every 30 days |
+
+The creator ends up with one position holding 60% of the liquidity and the partner with another holding 40%. Both earn fees on everything they hold, locked parts included.
+
+## How It Works
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  pre["PreBondingCurve<br/>curve trading"] -- "team vesting configured" --> post["PostBondingCurve<br/>curve complete"]
+  pre -- "no team vesting" --> locked["LockedVesting<br/>ready to migrate"]
+  post -- "create_locker" --> locked
+  locked -- "migration_damm_v2" --> created["CreatedPool<br/>DAMM v2 pool live"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class locked accent
+  class created violet
 ```
 
-For Token 2022 transfer-hook pools, curve completion also revokes the base mint's transfer-hook program id and transfer-hook authority. DBC does this before DAMM v2 migration so the graduated mint can use DAMM v2 without relying on transfer-hook remaining accounts.
-
-## Migration Progress
-
-The program tracks migration as a sequence of states.
-
-| State | Product Meaning |
+| State | Meaning |
 | --- | --- |
-| PreBondingCurve | The pool is still trading on the DBC curve. |
-| PostBondingCurve | The curve is complete, and migration can continue. |
-| LockedVesting | Required vesting or locker setup has been completed, and the DAMM pool can be created. |
-| CreatedPool | The migrated DAMM pool has been created. |
+| `PreBondingCurve` | The pool is still trading on the curve. |
+| `PostBondingCurve` | The curve is complete and the team token locker still has to be created. |
+| `LockedVesting` | The pool is ready for the DAMM v2 pool. Any required locker setup is done. |
+| `CreatedPool` | The DAMM v2 pool exists. |
 
-Some launches move from curve completion directly into the migration-ready state. Others need the locker step first, especially when base-token locked vesting is configured.
+The swap that brings the quote reserve to the migration threshold completes the curve. Anyone can then send `create_locker` and `migration_damm_v2`. On mainnet, a [keeper](#mainnet-migration-keeper) does this for eligible pools.
 
-## Migration Targets
+For Token 2022 transfer hook pools, completing the curve also revokes the base mint's transfer hook program and transfer hook authority. The token reaches DAMM v2 without a hook.
 
-New DBC configs and new pools must use DAMM v2.
+## The DAMM v2 Pool
 
-| Migration Target | Product Behavior |
+New configs and new pools graduate to DAMM v2. DAMM v1 is deprecated. Use DAMM v2 instead.
+
+The new pool covers the full price range and is open for trading as soon as it is created. Its fee setup comes from the config:
+
+| Migration fee option | Pool fees |
 | --- | --- |
-| DAMM v2 | Creates a configurable migrated pool with position NFTs, advanced fee settings, compounding options, and vesting support. This is the required target for new launches. |
+| A fixed option: 0.25%, 0.3%, 1%, 2%, 4% or 6% | Taken from a DAMM v2 config that Meteora provides for that fee |
+| `Customizable` | Your own base fee from 0.1% to 10%, collect fee mode, optional dynamic fee, compounding share and market cap scheduler |
 
-DAMM v2 is the path for Token 2022 launches, transfer-hook launches, and quote mints that needed a DBC token badge.
+On the standard path, the pool opens at `migration_sqrt_price`, the price the curve reached. The [transfer fee path](#transfer-fee-migration) can open below it.
 
-Transfer-hook launches use DAMM v2. The hook is active only during the DBC bonding-curve phase and is revoked when the curve completes.
+A DBC token badge is valid only inside DBC. The DAMM v2 configs that DBC uses have the `CreatePoolWithoutMintValidation` permission, so a quote mint that DAMM v2 does not accept permissionlessly can still graduate.
 
-A DBC token badge is valid only inside DBC. DAMM v2 configs used by DBC include the `CreatePoolWithoutMintValidation` permission so a quote mint that is not permissionless-supported by DAMM v2 can still migrate.
+## Liquidity Ownership
+
+The config gives the partner (`fee_claimer`) and the pool creator up to three kinds of liquidity each:
+
+| Liquidity type | What the holder gets |
+| --- | --- |
+| Unlocked | Liquidity to manage under the DAMM v2 pool rules |
+| Permanently locked | Liquidity that stays in the pool for good and keeps earning |
+| Vesting | Liquidity that unlocks over time on the configured schedule, counted from migration |
+
+Migration creates the pool, creates the position NFTs, applies the permanent and vesting locks and hands each NFT to its owner. The six shares add up to 100%.
 
 <Warning>
-  DAMM v1 migration is deprecated. Use DAMM v2 instead.
+  At least 10% of the liquidity must still be locked one day after migration. A vesting schedule lasts at most two years.
 </Warning>
+
+## Unused Tokens
+
+Migration burns the tokens that the launch did not use. A dynamic supply launch burns all of them. A fixed supply launch burns down to its supply after migration, and what remains is [leftover](/core-products/dbc/surplus-and-leftover#leftover) that goes to the configured receiver.
+
+## Protocol Liquidity Migration Fee
+
+DBC takes a fixed 0.2% of the migration liquidity, in both tokens. It reduces what reaches the DAMM v2 pool and becomes claimable by the protocol. It is separate from the migration fee that the partner and creator share.
 
 ## Transfer Fee Migration
 
@@ -53,75 +102,26 @@ A DBC token badge is valid only inside DBC. DAMM v2 configs used by DBC include 
 - The config has a base transfer fee (`transfer_fee_flag` is `1`).
 - The quote mint has a non-zero transfer fee or a live transfer fee config authority.
 
-That path always migrates in compounding mode. It deposits the transfer-fee-excluded amount of each mint. The side whose fee takes the larger fraction of its budget is deposited at that post-fee amount. The other side is scaled by the same ratio: base rounds up, quote rounds down, so the deposited price stays at or below the ratio of the two post-fee budgets. The liquidity that reaches DAMM v2 is lower by the larger of the two fees.
+That path always migrates in compounding mode. It deposits what is left of each token after its transfer fee, and scales the other side so that the opening price stays at or below the curve's final price.
 
-The part of the scaled side that is not deposited stays in the DBC vault and is added to `protocol_migration_base_fee_amount` or `protocol_migration_quote_fee_amount`. Claim it with `claim_protocol_fee2`.
+For example, put a 1% transfer fee on the base token of the launch above, with none on SOL:
 
-Each mint is transferred once. The full migrated liquidity is deposited into the first DAMM v2 position. The second position is taken from the first with `split_position2`, which moves liquidity without another token transfer. Each mint therefore pays its transfer fee once.
+| | SOL | Tokens |
+| --- | --- | --- |
+| Available after the protocol liquidity migration fee | 59.88 | 199.6 million |
+| Received by the DAMM v2 pool | 59.2812 | 197.604 million |
+| Kept in the DBC vault for the protocol | 0.5988 | |
 
-Config creation checks that the sqrt price from those fee-excluded amounts is within 1% of `migration_sqrt_price`: `abs(migration_sqrt_price - derived_sqrt_price) * 100 <= max(migration_sqrt_price, derived_sqrt_price)`. A miss returns `InvalidCurve`. The quote fee in that check is the current epoch. `migration_damm_v2` does not run it again.
+The rules in full:
 
-A higher quote fee at migration deposits less, can move the price outside that 1% band, and adds more of the undeposited side to the protocol migration fee. A scaled amount of zero returns `AmountIsZero`. The badge does not record the fee. A `TransferFeeConfig` added later, including through the mint close authority, sends migration down this path, which then requires the transfer-fee config restrictions.
+- The side whose fee takes the larger fraction of its budget is deposited at its post-fee amount. The other side is scaled by the same ratio. Scaled base rounds up and scaled quote rounds down, so the deposited price stays at or below the ratio of the two post-fee budgets. The liquidity that reaches DAMM v2 is lower by the larger of the two fees.
+- The part of the scaled side that is not deposited stays in the DBC vault and is added to `protocol_migration_base_fee_amount` or `protocol_migration_quote_fee_amount`. The protocol claims it with `claim_protocol_fee2`.
+- Each mint is transferred once. The full liquidity goes into the first DAMM v2 position, and the second is taken from it with `split_position2`, which moves liquidity without another token transfer. Each mint therefore pays its transfer fee once.
+- Config creation checks that the square-root price from the post-fee amounts is within 1% of `migration_sqrt_price`: `abs(migration_sqrt_price - derived_sqrt_price) * 100 <= max(migration_sqrt_price, derived_sqrt_price)`. A miss returns `InvalidCurve`. The quote fee in that check is the one of the current epoch. `migration_damm_v2` does not run the check again.
+- A higher quote fee at migration deposits less, can move the price outside that 1% band and adds more of the undeposited side to the protocol migration fee. A scaled amount of zero returns `AmountIsZero`.
+- A token badge does not record the fee. A `TransferFeeConfig` added to the quote mint later, including through the mint close authority, sends migration down this path, which then requires the [transfer fee config restrictions](/core-products/dbc/token-2022-support#config-restrictions).
 
-A legacy config (`version` `0`) uses the original migration path, which does not account for transfer fees. `migration_damm_v2` rejects it when the quote mint's current transfer fee is non-zero (`QuoteMintHasNonZeroTransferFee`).
-
-## What Migrates
-
-At migration, DBC uses:
-
-- The configured quote threshold from the bonding phase.
-- The base token amount allocated for the migrated pool.
-- The migration price discovered by the curve.
-- The configured partner and creator liquidity distribution.
-
-On the standard migration path, the pool is opened at `migration_sqrt_price`. The transfer-fee path can open below that price when one side loses a larger fraction of its budget to its fee.
-
-## Liquidity Ownership
-
-DBC can split migrated liquidity between partner and creator buckets.
-
-Each bucket can include:
-
-| Liquidity Type | Product Meaning |
-| --- | --- |
-| Unlocked liquidity | The recipient can manage it according to the migrated pool rules. |
-| Permanently locked liquidity | Liquidity remains locked while still supporting the pool. |
-| Vesting liquidity | Liquidity unlocks over time according to the configured schedule. |
-
-The full distribution across partner unlocked liquidity, partner permanent locked liquidity, partner vesting liquidity, creator unlocked liquidity, creator permanent locked liquidity, and creator vesting liquidity must add up to 100%.
-
-<Warning>
-  DBC requires at least 10% of liquidity to remain locked at day 1 after migration. Vesting lock durations are capped at 2 years.
-</Warning>
-
-## DAMM v2 Liquidity
-
-For DAMM v2 migration, DBC creates position NFTs for the migrated liquidity.
-
-The migration flow:
-
-1. Creates the DAMM v2 pool.
-2. Creates migrated liquidity positions.
-3. Applies configured permanent locks or vesting locks.
-4. Transfers position ownership to the partner or creator owner.
-
-This means DAMM v2 migration is not just a pool creation step. It also finalizes who controls the migrated positions and how much of that liquidity is locked.
-
-## Protocol Liquidity Migration Fee
-
-DBC applies a fixed 0.2% protocol liquidity migration fee during migration.
-
-This fee is tracked as protocol migration base and quote amounts. In product terms, it reduces the amount of base and quote liquidity that enters the migrated pool and becomes part of protocol-claimable balances.
-
-<Note>
-  This protocol liquidity migration fee is separate from the configurable partner and creator migration fee.
-</Note>
-
-## Leftover After Migration
-
-For fixed-supply launches, some base tokens may remain in the virtual pool after migration accounting. Those unused tokens are called leftover and can be withdrawn to the configured leftover receiver after the migrated pool reaches the created state.
-
-Leftover is covered in more detail in [DBC Surplus and Leftover](/core-products/dbc/surplus-and-leftover).
+A legacy config (`version` `0`) uses the original migration path, which does not account for transfer fees. `migration_damm_v2` rejects it with `QuoteMintHasNonZeroTransferFee` when the quote mint's current transfer fee is non-zero.
 
 ## Mainnet Migration Keeper
 
@@ -146,8 +146,22 @@ The keeper migrates eligible pools when the bonding curve is complete and the qu
 
 The keeper also migrates Stock Token quote pairs when the threshold is at least 750 USD equivalent in the quote token.
 
-The keeper also migrates a completed pool when the quote token is Jupiter Verified, has a Jupiter Organic Score greater than 50, and the token's notional value is greater than 750 USD.
+The keeper also migrates a completed pool when the quote token is Jupiter Verified, has a Jupiter Organic Score greater than 50 and the token's notional value is greater than 750 USD.
 
 <Note>
   The migration keeper runs on mainnet. For testing or manual flows, use the [manual migrator](https://migrator.meteora.ag/), which supports mainnet and devnet.
 </Note>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Collect What Remains" icon="coins" iconType="solid" href="/core-products/dbc/surplus-and-leftover">
+    Claim surplus and leftover after the curve completes.
+  </Card>
+  <Card title="Check Who Can Claim" icon="key" iconType="solid" href="/core-products/dbc/accounts-and-permissions#claims-by-lifecycle-stage">
+    Every claim, its signer and the stage it opens.
+  </Card>
+  <Card title="Manage Your Position" icon="droplet" iconType="solid" href="/core-products/damm-v2/nft-positions">
+    Work with the DAMM v2 position you receive.
+  </Card>
+</CardGroup>

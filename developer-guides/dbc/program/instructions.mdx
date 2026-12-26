@@ -1,11 +1,11 @@
 ---
 title: "DBC Program Instructions"
 sidebarTitle: "Instructions"
-description: "Explore DBC dynamic_bonding_curve instructions for partners, creators, transfer-hook pools, swaps, migration, fee claims, operators, and state transitions."
-llmsDescription: "Explains the DBC program instruction surface for the public Meteora dynamic_bonding_curve program. Covers partner config and metadata instructions, transfer-hook config instructions, SPL Token and Token 2022 pool creation, transfer-hook pool creation, swap and swap2 modes, swap2_with_transfer_hook, migration to DAMM v1 and DAMM v2, locker and leftover flows, partner and creator fee claims, operator instructions, TypeScript SDK method mappings, event-CPI accounts, sysvar remaining-account requirements, transfer-hook remaining accounts, and raw account planning."
+description: "Look up the arguments, accounts, checks and errors of every DBC instruction you can call."
+llmsDescription: "DBC program instruction reference for dynamic-bonding-curve 0.2.2. Has task tables with SDK method mappings for partner, creator, swap, migration and operator instructions, token badge and transfer hook remaining accounts, and an instruction reference with arguments, accounts, remaining accounts, checks, effects and errors for create_config2 with every ConfigParameters and TransferFeeParameters field, create_config, create_config_with_transfer_hook, partner and pool metadata, the three pool initializers, swap, swap2 and swap2_with_transfer_hook, fee and pool creation fee claims, surplus and migration fee withdrawals, transfer_pool_creator, create_locker, withdraw_leftover, migration_damm_v2 and the DAMM v1 instructions."
 ---
 
-The `dynamic-bonding-curve` IDL exposes many instructions. Integrators can choose to either use the TypeScript SDK for transaction construction or build through CPI.
+Every action on a DBC pool is one of these instructions. Find yours in the tables below, then read its section in the [Instruction Reference](#instruction-reference). Most integrators call them through the [TypeScript SDK](/developer-guides/dbc/typescript-sdk/getting-started), and on-chain programs through [CPI](/developer-guides/dbc/rust-integration/cpi).
 
 ## Partner Instructions
 
@@ -18,9 +18,9 @@ The `dynamic-bonding-curve` IDL exposes many instructions. Integrators can choos
 | `claim_trading_fee` | `max_amount_a`, `max_amount_b` | `client.partner.claimPartnerTradingFee`, `claimPartnerTradingFeeToReceiver` | Claim partner trading fees from a standard virtual pool. |
 | `claim_trading_fee2` | `max_amount_a`, `max_amount_b`, `TransferHookAccountsInfo` | `client.partner.claimPartnerTradingFee2` | Claim partner trading fees from a transfer-hook pool. |
 | `claim_partner_pool_creation_fee` | None | `client.partner.claimPartnerPoolCreationFee` | Claim the partner share of pool creation fees. |
-| `partner_withdraw_surplus` | None | `client.partner.partnerWithdrawSurplus` | Withdraw partner quote surplus after migration when allowed. |
+| `partner_withdraw_surplus` | None | `client.partner.partnerWithdrawSurplus` | Withdraw the partner's quote surplus once the curve is complete. |
 
-## Creator And Pool Instructions
+## Creator and Pool Instructions
 
 | Instruction | Args | SDK path | Purpose |
 | --- | --- | --- | --- |
@@ -30,14 +30,14 @@ The `dynamic-bonding-curve` IDL exposes many instructions. Integrators can choos
 | `create_virtual_pool_metadata` | `CreateVirtualPoolMetadataParameters` | `client.creator.createPoolMetadata` | Create optional metadata for a virtual pool. |
 | `claim_creator_trading_fee` | `max_base_amount`, `max_quote_amount` | `client.creator.claimCreatorTradingFee`, `claimCreatorTradingFeeToReceiver` | Claim creator trading fees from a standard virtual pool. |
 | `claim_creator_trading_fee2` | `max_base_amount`, `max_quote_amount`, `TransferHookAccountsInfo` | `client.creator.claimCreatorTradingFee2` | Claim creator trading fees from a transfer-hook pool. |
-| `creator_withdraw_surplus` | None | `client.creator.creatorWithdrawSurplus` | Withdraw creator surplus after migration when allowed. |
+| `creator_withdraw_surplus` | None | `client.creator.creatorWithdrawSurplus` | Withdraw the creator's quote surplus once the curve is complete. |
 | `transfer_pool_creator` | None | `client.creator.transferPoolCreator` | Transfer creator rights and creator fee claim authority to a new address. |
 
 ## Swap Instructions
 
 | Instruction | Args | Modes | Notes |
 | --- | --- | --- | --- |
-| `swap` | `SwapParameters` | Exact in | Legacy exact-in swap path for standard pools. It emits both `EvtSwap` and `EvtSwap2`. |
+| `swap` | `SwapParameters` | Exact in | Legacy exact-in swap path for standard pools. It emits `EvtSwap`, `EvtSwap2` and `EvtSwap3`, as `swap2` does. |
 | `swap2` | `SwapParameters2` | Exact in, partial fill, exact out | Preferred for standard-pool trading integrations because the args map directly to `SwapMode`. |
 | `swap2_with_transfer_hook` | `SwapParameters2`, `TransferHookAccountsInfo` | Exact in, partial fill, exact out | Transfer-hook pool swap path. SDK: `client.pool.swap2WithTransferHook`. |
 
@@ -100,6 +100,394 @@ The DAMM v1 instructions and `MigrationOption::MeteoraDamm` are deprecated. Use 
 DAMM v2 migration uses a DAMM v2 config with `CreatePoolWithoutMintValidation` so a DBC-badged quote mint can still graduate.
 
 On a version `1` config with a base transfer fee, or a quote mint with a non-zero transfer fee or a live transfer fee config authority, `migration_damm_v2` deposits transfer-fee-excluded amounts and scales the smaller-fee side to hold the migration price. A legacy config (`version` `0`) still fails `migration_damm_v2` when the quote mint's current transfer fee is non-zero.
+
+## Instruction Reference
+
+Accounts are listed in instruction order. Instructions that emit events also take `event_authority` (PDA `["__event_authority"]`) and `program` as their last two accounts, shown as "event accounts". "W" means writable and "S" means signer.
+
+### create_config2
+
+Creates a config: the rules every pool launched with it follows. The SDK method is `client.partner.createConfig2`.
+
+#### Arguments
+
+| Name | Type | Meaning and limits |
+| --- | --- | --- |
+| `config_parameters` | `ConfigParameters` | The config. See the tables below. |
+| `transfer_fee_parameters` | `Option<TransferFeeParameters>` | Base mint transfer fee. `None` for no fee. |
+
+Curve and tokens:
+
+| `config_parameters` field | Type | Meaning and limits |
+| --- | --- | --- |
+| `sqrt_start_price` | `u128` | Starting square root price, Q64.64. At least `4295048016` and below `79226673521066979257578248091`. |
+| `curve` | `Vec<LiquidityDistributionParameters>` | 1 to 16 points of `sqrt_price` and `liquidity`, ascending in price, each with liquidity above zero. |
+| `migration_quote_threshold` | `u64` | Quote atoms raised that complete the curve. Above zero. |
+| `token_type` | `u8` | `0` SPL Token, `1` Token 2022. |
+| `token_decimal` | `u8` | 6 to 9. |
+| `token_update_authority` | `u8` | `TokenAuthorityOption`. `3` and `4` (mint authority) are for transfer hook configs only. |
+| `token_supply` | `Option<TokenSupplyParams>` | `None` for dynamic supply. `Some` fixes the supply with `pre_migration_token_supply` and `post_migration_token_supply`: post is at most pre, both cover what the curve needs including a 25% swap buffer, and `leftover_receiver` must be set. |
+| `locked_vesting` | `LockedVestingParams` | Base token vesting for the creator after migration: `amount_per_period`, `cliff_duration_from_migration_time`, `frequency`, `number_of_period`, `cliff_unlock_amount`. All zero for none. When set, `frequency` and the total are above zero. |
+
+Fees:
+
+| `config_parameters` field | Type | Meaning and limits |
+| --- | --- | --- |
+| `pool_fees.base_fee` | `BaseFeeParameters` | `cliff_fee_numerator` (denominator `1_000_000_000`), `first_factor` (number of periods), `second_factor` (period frequency), `third_factor` (reduction factor) and `base_fee_mode`. Mode `0` subtracts the factor each period, `1` multiplies by `1 - factor / 10000` each period. Fees stay between 25 and 9900 bps. The three factors are all zero or all non-zero. Mode `2` (rate limiter) is rejected. |
+| `pool_fees.dynamic_fee` | `Option<DynamicFeeParameters>` | `None` for no volatility fee. `bin_step` is `1` and `bin_step_u128` is `1844674407370955`. `filter_period` is below `decay_period`. `reduction_factor` is at most `10000`. `variable_fee_control` and `max_volatility_accumulator` fit 24 bits. |
+| `collect_fee_mode` | `u8` | `0` quote token, `1` output token. |
+| `activation_type` | `u8` | `0` slot, `1` timestamp. |
+| `creator_trading_fee_percentage` | `u8` | 0 to 100. Creator share of the trading fee left after the protocol share. |
+| `enable_first_swap_with_min_fee` | `bool` | Lets the swap bundled with pool creation pay the minimum base fee. |
+| `pool_creation_fee` | `u64` | Lamports. `0`, or `1_000_000` to `100_000_000_000`. |
+
+Migration:
+
+| `config_parameters` field | Type | Meaning and limits |
+| --- | --- | --- |
+| `migration_option` | `u8` | `1` DAMM v2. `0` (DAMM v1) is rejected. |
+| `migration_fee_option` | `u8` | `0` to `5` for a fixed DAMM v2 fee of 25, 30, 100, 200, 400 or 600 bps, `6` for customizable. |
+| `migration_fee` | `MigrationFee` | `fee_percentage` of the quote threshold, at most `99`. `creator_fee_percentage`, 0 to 100, is `0` when the fee is `0`. |
+| `partner_liquidity_percentage`, `creator_liquidity_percentage` | `u8` | Migrated liquidity each side can withdraw. |
+| `partner_permanent_locked_liquidity_percentage`, `creator_permanent_locked_liquidity_percentage` | `u8` | Migrated liquidity locked forever for each side. |
+| `partner_liquidity_vesting_info`, `creator_liquidity_vesting_info` | `LiquidityVestingInfoParams` | `vesting_percentage`, `bps_per_period`, `number_of_periods`, `cliff_duration_from_migration_time`, `frequency`. At most two years. |
+| `migrated_pool_fee` | `MigratedPoolFee` | `pool_fee_bps` (10 to 1000), `collect_fee_mode` and `dynamic_fee` of the DAMM v2 pool. Set for option `6` only, otherwise all zero. |
+| `compounding_fee_bps` | `u16` | Up to `10000`, only when the migrated collect fee mode is compounding. Otherwise `0`. |
+| `migrated_pool_base_fee_mode` | `u8` | DAMM v2 base fee mode. |
+| `migrated_pool_market_cap_fee_scheduler_params` | `MigratedPoolMarketCapFeeSchedulerParams` | `number_of_period`, `sqrt_price_step_bps`, `scheduler_expiration_duration`, `reduction_factor`. All zero for the time scheduler modes. |
+| `padding` | `[u8; 2]` | Reserved. |
+
+The six liquidity percentages (four above plus both `vesting_percentage` values) total exactly `100`. At least 1000 bps of migrated liquidity must still be locked one day after migration.
+
+| `transfer_fee_parameters` field | Type | Meaning and limits |
+| --- | --- | --- |
+| `transfer_fee_basis_points` | `u16` | 0 to 1000. |
+| `withheld_authority` | `u8` | Who withdraws withheld fees: `0` partner, `1` creator. |
+| `migrated_transfer_fee_authority_option` | `u8` | Fee config authority at migration: `0` immutable, `1` revoke after scheduling a zero fee, `2` creator, `3` partner. `0` bps cannot be combined with `0` or `1`. |
+
+When the base mint has a transfer fee, or the quote mint has a transfer fee or a live fee config authority, the config needs a constant token supply (pre equals post), no locked vesting, `MigrationFeeOption` `6` and compounding mode on the migrated pool. A base transfer fee needs `token_type` `1`.
+
+#### Accounts
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `config` | Yes | Yes | New account for the config. |
+| `fee_claimer` | No | No | Partner authority. Must not be the default key when the partner holds a Token 2022 update authority or transfer fee authority. |
+| `leftover_receiver` | No | No | Receives leftover base tokens. |
+| `quote_mint` | No | No | Quote mint. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. |
+| event accounts | No | No | |
+
+#### Remaining Accounts
+
+The quote mint's [token badge](#token-badge-remaining-accounts) at index `0`, when the mint is not permissionless.
+
+#### Checks and Effects
+
+A quote mint is permissionless when it is an SPL Token mint, or a Token 2022 mint whose only extensions are metadata pointer, token metadata and a transfer fee config that is zero and has no authority. The Token 2022 native mint is rejected. Emits `EvtCreateConfig3` and `EvtCreateConfigV2`.
+
+Errors: `InvalidQuoteMint`, `InvalidTokenBadge`, `InvalidCurve`, `NotEnoughLiquidity`, `InvalidFeePercentage`, `InvalidTokenSupply`, `InvalidLeftoverAddress`, `InvalidMigrationLockedLiquidity`, `InvalidMigratedPoolFee`, `InvalidPoolCreationFee`, `InvalidTransferFeeParameters`, `InvalidFeeClaimer`, `DeprecatedBaseFeeMode`, `DeprecatedMigrationOption`. See [Errors](/developer-guides/dbc/program/errors).
+
+### create_config
+
+Deprecated. Use `create_config2` instead. It takes the same `config_parameters` and accounts with no `transfer_fee_parameters`, and rejects a quote mint with a non-zero transfer fee or a live transfer fee config authority, even with a token badge. It emits `EvtCreateConfig3` and `EvtCreateConfigV2`.
+
+### create_config_with_transfer_hook
+
+Creates a config for Token 2022 base mints with a transfer hook. The SDK method is `client.partner.createConfigWithTransferHook`.
+
+It takes the same `config_parameters` as `create_config2`, with no `transfer_fee_parameters`. `token_type` must be `1`, and `token_update_authority` may include mint authority.
+
+Accounts are those of `create_config2` with `transfer_hook_program` added after `quote_mint`. The program must be executable and must not be DBC, SPL Token or Token 2022 (`InvalidTransferHookProgram`). Quote mint rules and the token badge are the same as `create_config`. Emits `EvtCreateConfigV2WithTransferHook`.
+
+### create_partner_metadata
+
+Stores a public name, website and logo for a partner. `client.partner.createPartnerMetadata`.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `metadata` | `CreatePartnerMetadataParameters` | `name`, `website`, `logo` and reserved `padding`. |
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `partner_metadata` | Yes | No | PDA `["partner_metadata", fee_claimer]`. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `fee_claimer` | No | Yes | Partner being described. |
+| `system_program` | No | No | System program. |
+| event accounts | No | No | |
+
+Emits `EvtPartnerMetadata`.
+
+### initialize_virtual_pool_with_spl_token
+
+Creates a pool and its SPL Token base mint. `client.creator.createPool` picks this or the Token 2022 instruction from the config.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `params` | `InitializePoolParameters` | `name`, `symbol` and `uri` of the base token. |
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `config` | No | No | Config of the pool. |
+| `pool_authority` | No | No | `FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM`. |
+| `creator` | No | Yes | Pool creator. |
+| `base_mint` | Yes | Yes | New base mint keypair. |
+| `quote_mint` | No | No | Quote mint of the config. |
+| `pool` | Yes | No | `["pool", config, larger mint, smaller mint]`. |
+| `base_vault`, `quote_vault` | Yes | No | `["token_vault", mint, pool]`. |
+| `mint_metadata` | Yes | No | Metaplex metadata account. |
+| `metadata_program` | No | No | Metaplex Token Metadata. |
+| `payer` | Yes | Yes | Pays rent and the pool creation fee. |
+| `token_quote_program` | No | No | Token program of the quote mint. |
+| `token_program` | No | No | SPL Token. |
+| `system_program` | No | No | System program. |
+| event accounts | No | No | |
+
+The token badge goes at remaining account index `0` when the quote mint needs one.
+
+The program mints the whole initial supply to the base vault, revokes the mint authority, moves the pool creation fee from the payer to the pool and sets the activation point to the current slot or timestamp. Emits `EvtInitializePool`.
+
+It fails when the config uses the rate limiter (`DeprecatedBaseFeeMode`) or DAMM v1 (`DeprecatedMigrationOption`), when the config's `token_type` does not match (`InvalidTokenType`), with a mint authority option (`InvalidTokenAuthorityOption`), when the minimum base fee or locked liquidity is too low (`InvalidMinBaseFee`, `InvalidMigrationLockedLiquidity`), or when a legacy config's quote mint has a transfer fee or live fee config authority (`InvalidQuoteMint`).
+
+### initialize_virtual_pool_with_token2022
+
+Same as the SPL Token initializer with a Token 2022 base mint: the accounts drop `mint_metadata` and `metadata_program`, `token_program` is Token 2022 and the metadata is stored on the mint. The mint carries a transfer fee when the config has `transfer_fee_parameters`. The token badge and legacy config rules are the same. Emits `EvtInitializePool`.
+
+### initialize_virtual_pool_with_token2022_transfer_hook
+
+Creates a transfer hook pool from a transfer hook config. `client.creator.createPoolWithTransferHook`. Accounts are those of the Token 2022 initializer with `transfer_hook_program` (the config's program) after `quote_vault`. It rejects a quote mint with a non-zero transfer fee or a live transfer fee config authority. Emits `EvtInitializePoolWithTransferHook`.
+
+### create_virtual_pool_metadata
+
+Stores a public name, website and logo for a pool. Only the pool creator can call it. `client.creator.createPoolMetadata`. Works on both pool types.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `metadata` | `CreateVirtualPoolMetadataParameters` | `name`, `website`, `logo` and reserved `padding`. |
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `virtual_pool` | No | No | The pool. |
+| `virtual_pool_metadata` | Yes | No | PDA `["virtual_pool_metadata", pool]`. |
+| `creator` | No | Yes | Pool creator (`Unauthorized` otherwise). |
+| `payer` | Yes | Yes | Pays the rent. |
+| `system_program` | No | No | System program. |
+| event accounts | No | No | |
+
+Emits `EvtVirtualPoolMetadata`.
+
+### swap2
+
+Buys or sells base tokens on a standard pool. `client.pool.swap2`.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `params` | `SwapParameters2` | `amount_0`, `amount_1` and `swap_mode`. See [Swap Instructions](#swap-instructions). |
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | Pool authority. |
+| `config` | No | No | Config of the pool. |
+| `pool` | Yes | No | A `VirtualPool`. |
+| `input_token_account`, `output_token_account` | Yes | No | The trader's accounts. The input account's mint sets the direction. |
+| `base_vault`, `quote_vault` | Yes | No | Pool vaults. |
+| `base_mint`, `quote_mint` | No | No | Mints. |
+| `payer` | No | Yes | The trader. |
+| `token_base_program`, `token_quote_program` | No | No | Token programs. |
+| `referral_token_account` | Yes | No | Optional. Receives the referral share, in the fee token. |
+| event accounts | No | No | |
+
+#### Remaining Accounts
+
+The instructions sysvar, for rate limiter pools and for the first swap with minimum fee.
+
+#### Checks and Effects
+
+- `amount_0` is above zero (`AmountIsZero`) and the curve is not complete (`PoolIsCompleted`).
+- Exact in must use the whole input. A buy that would pass the migration price fails (`InsufficientLiquidity`). Use partial fill near completion: it takes only what the curve needs and reports the rest in `amount_left`.
+- Exact out fails when the curve cannot supply the output (`InsufficientLiquidity`, `AmountLeftIsNotZero`).
+- The output after transfer fee is at least `amount_1` (exact in, partial fill), or the input including transfer fee is at most `amount_1` (exact out), else `ExceededSlippage`.
+- On a rate limiter pool, a buy during the limiter window must be the only swap on the pool in its transaction and at most one program deep (`FailToValidateSingleSwapInstruction`).
+- The swap bundled with pool creation pays the minimum fee only when the config enables it, the pool has no earlier swap, there is no referral, the sysvar is passed, the swap is a top level DBC instruction and an earlier instruction in the same transaction created the pool. Otherwise it is charged the normal fee with no error.
+- The swap that reaches the migration threshold completes the curve. The base vault must then cover the migration amount, accrued base fees and locked vesting (`InsufficientLiquidityForMigration`). The pool moves to `PostBondingCurve` when the config has locked vesting, otherwise to `LockedVesting`.
+
+Emits `EvtSwap`, `EvtSwap2`, `EvtSwap3` and, on completion, `EvtCurveComplete`.
+
+### swap
+
+The older exact in swap on standard pools, with `SwapParameters` (`amount_in`, `minimum_amount_out`). Same accounts and events. Use `swap2`, whose arguments also cover partial fill and exact out.
+
+### swap2_with_transfer_hook
+
+`swap2` for a transfer hook pool. `client.pool.swap2WithTransferHook`. It takes one more argument, `transfer_hook_accounts_info`, which slices the remaining accounts, and `base_mint` is writable. Pass the instructions sysvar first when needed, then the hook accounts. The swap that completes the curve also revokes the hook program and authority on the base mint. Emits `EvtSwap2WithTransferHook`, `EvtSwap3WithTransferHook` and `EvtCurveCompleteWithTransferHook`.
+
+### claim_trading_fee2
+
+Claims the partner's trading fees from either pool type. `client.partner.claimPartnerTradingFee2` for transfer hook pools.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `max_amount_a` | `u64` | Most base tokens to claim. |
+| `max_amount_b` | `u64` | Most quote tokens to claim. |
+| `transfer_hook_accounts_info` | `TransferHookAccountsInfo` | Slices of the hook accounts. Empty slices for a standard pool. |
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `pool_authority`, `config` | No | No | |
+| `pool` | Yes | No | The pool. |
+| `token_a_account`, `token_b_account` | Yes | No | Receivers of base and quote. |
+| `base_vault`, `quote_vault` | Yes | No | Pool vaults. |
+| `base_mint`, `quote_mint` | No | No | |
+| `fee_claimer` | No | Yes | The config's fee claimer (`Unauthorized` otherwise). |
+| `token_base_program`, `token_quote_program` | No | No | |
+| event accounts | No | No | |
+
+The claim is the smaller of the accrued fee and the maximum. Hook accounts go in the remaining accounts, and unexpected extras fail with `InvalidRemainingAccountsLength`. Emits `EvtClaimTradingFee`.
+
+### claim_trading_fee
+
+The older claim for `VirtualPool` only, without hook accounts. A transfer hook pool fails with `PoolTypeMismatch`. `client.partner.claimPartnerTradingFee` and `claimPartnerTradingFeeToReceiver`.
+
+### claim_creator_trading_fee2
+
+The creator's side of `claim_trading_fee2`. `client.creator.claimCreatorTradingFee2`. Arguments are `max_base_amount`, `max_quote_amount` and `transfer_hook_accounts_info`. The accounts have `creator` as signer in place of `fee_claimer`, and no `config`. Emits `EvtClaimCreatorTradingFee`.
+
+`claim_creator_trading_fee` is the older version for `VirtualPool` only. `client.creator.claimCreatorTradingFee` and `claimCreatorTradingFeeToReceiver`.
+
+### claim_partner_pool_creation_fee
+
+Pays the partner its share of the pool creation fee. `client.partner.claimPartnerPoolCreationFee`. No arguments.
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `config` | No | No | |
+| `pool` | Yes | No | The pool. |
+| `fee_claimer` | No | Yes | The config's fee claimer. |
+| `fee_receiver` | Yes | No | Receives the lamports. |
+| event accounts | No | No | |
+
+Fails with `ZeroPoolCreationFee` when the config has no fee, and `PoolCreationFeeHasBeenClaimed` after the first claim. Emits `EvtPartnerClaimPoolCreationFee`.
+
+### partner_withdraw_surplus
+
+Withdraws the partner's share of quote raised above the threshold. `client.partner.partnerWithdrawSurplus`. `creator_withdraw_surplus` (`client.creator.creatorWithdrawSurplus`) is the creator's side, with `creator` as signer. No arguments.
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `pool_authority`, `config` | No | No | |
+| `virtual_pool` | Yes | No | The pool. |
+| `token_quote_account` | Yes | No | Receiver. |
+| `quote_vault` | Yes | No | Pool quote vault. |
+| `quote_mint` | No | No | |
+| `fee_claimer` or `creator` | No | Yes | |
+| `token_quote_program` | No | No | |
+| event accounts | No | No | |
+
+The curve must be complete (`NotPermitToDoThisAction`), and each side withdraws once (`SurplusHasBeenWithdraw`). Partner and creator share 80% of the surplus, split by `creator_trading_fee_percentage`. The protocol takes the other 20%. Emits `EvtPartnerWithdrawSurplus` or `EvtCreatorWithdrawSurplus`.
+
+### withdraw_migration_fee
+
+Withdraws one side's migration fee in quote. `client.partner.partnerWithdrawMigrationFee` and `client.creator.creatorWithdrawMigrationFee`.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `flag` | `u8` | `0` partner, `1` creator. |
+
+Accounts are those of `partner_withdraw_surplus` with a `sender` signer in place of `fee_claimer`. The sender must be the fee claimer for flag `0` or the pool creator for flag `1`, and the curve must be complete (`NotPermitToDoThisAction`). Each side withdraws once (`MigrationFeeHasBeenWithdraw`). The fee is `migration_fee_percentage` of the quote threshold, and the creator gets `creator_migration_fee_percentage` of that fee. Emits `EvtWithdrawMigrationFee`.
+
+### transfer_pool_creator
+
+Moves creator rights, including creator fee claims, to a new address. `client.creator.transferPoolCreator`. No arguments.
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `virtual_pool` | Yes | No | The pool. |
+| `config` | No | No | |
+| `creator` | No | Yes | Current creator. |
+| `new_creator` | No | No | New creator, different from the current one (`InvalidNewCreator`). |
+| event accounts | No | No | |
+
+Allowed before the curve completes or after the DAMM pool is created. In between it fails with `NotPermitToDoThisAction`. For a DAMM v1 pool that already migrated, pass the migration metadata as remaining account `0` after all LP is locked and claimed. Token metadata authorities held by the old creator's wallet do not move. Emits `EvtUpdatePoolCreator`.
+
+### create_locker
+
+Creates the vesting escrow for the config's locked vesting after the curve completes. Anyone can call it. `client.migration.createLocker`. No arguments.
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `virtual_pool` | Yes | No | The pool. |
+| `config` | No | No | |
+| `pool_authority` | Yes | No | |
+| `base_vault`, `base_mint` | Yes | No | |
+| `base` | Yes | No | PDA `["base_locker", pool]`. |
+| `creator` | No | No | Vesting recipient. |
+| `escrow` | Yes | No | Locker escrow. |
+| `escrow_token` | Yes | No | Escrow token account. Create it beforehand. |
+| `payer` | Yes | Yes | Pays the rent. |
+| `token_program`, `locker_program`, `locker_event_authority`, `system_program` | No | No | Locker program is `LocpQgucEQHbqNABEYvBvwoxCPsSbG91A1QaQhQQqjn`. |
+
+The pool must be in `PostBondingCurve` (`NotPermitToDoThisAction`). Vesting starts at `finish_curve_timestamp`, with the cliff `cliff_duration_from_migration_time` later. The pool moves to `LockedVesting`.
+
+### withdraw_leftover
+
+Sends base tokens left after migration to the config's `leftover_receiver`. Anyone can call it. `client.migration.withdrawLeftover`. No arguments.
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `pool_authority`, `config` | No | No | |
+| `virtual_pool` | Yes | No | The pool. |
+| `token_base_account` | Yes | No | Associated token account of the leftover receiver. |
+| `base_vault` | Yes | No | |
+| `base_mint` | No | No | |
+| `leftover_receiver` | No | No | Must sign when the leftover charges a transfer fee. |
+| `token_base_program` | No | No | |
+| event accounts | No | No | |
+
+The pool must be migrated and use a fixed supply (`NotPermitToDoThisAction`), and the leftover is withdrawn once (`LeftoverHasBeenWithdraw`). Emits `EvtWithdrawLeftover`.
+
+### migration_damm_v2
+
+Creates the DAMM v2 pool from a completed curve. Anyone can call it. `client.migration.migrateToDammV2`. No arguments.
+
+| Account | W | S | Description |
+| --- | --- | --- | --- |
+| `virtual_pool` | Yes | No | The DBC pool. |
+| `migration_metadata` | No | No | Unused. |
+| `config` | No | No | |
+| `pool_authority` | Yes | No | |
+| `pool` | Yes | No | New DAMM v2 pool. |
+| `first_position_nft_mint` | Yes | Yes | New keypair. |
+| `first_position_nft_account`, `first_position` | Yes | No | |
+| `second_position_nft_mint` | Yes | Yes | Optional new keypair, when both sides get a position. |
+| `second_position_nft_account`, `second_position` | Yes | No | Optional. |
+| `damm_pool_authority`, `amm_program` | No | No | DAMM v2 program is `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`. |
+| `base_mint`, `quote_mint` | Yes | No | |
+| `token_a_vault`, `token_b_vault`, `base_vault`, `quote_vault` | Yes | No | |
+| `payer` | Yes | Yes | Pays the rent of the new accounts. |
+| `token_base_program`, `token_quote_program`, `token_2022_program` | No | No | |
+| `damm_event_authority`, `system_program` | No | No | |
+
+#### Remaining Accounts
+
+Index `0`: the DAMM v2 config (`MissingPoolConfigInRemainingAccount`). Its pool creator authority is the DBC pool authority, and for fixed fee options it must match the fee, with no scheduler (`InvalidConfigAccount`). The [index page](/developer-guides/dbc#damm-fee-config-keys) lists the configs.
+
+#### Checks and Effects
+
+The curve is complete (`PoolIsIncompleted`), the pool is in `LockedVesting` and the config uses DAMM v2. The side with more liquidity gets the first position. The program locks the permanent and vesting liquidity, hands the position NFTs to their owners and burns unused base tokens. With fixed supply the burn stops at the difference between pre and post migration supply. The instruction emits no DBC event.
+
+On a version `1` config with a base transfer fee, or a quote mint with a non-zero transfer fee or a live transfer fee config authority, it deposits transfer-fee-excluded amounts and scales the smaller-fee side to hold the migration price. A legacy config (`version` `0`) fails while the quote mint's transfer fee is non-zero (`QuoteMintHasNonZeroTransferFee`).
+
+### DAMM v1 Instructions
+
+For pools whose config chose DAMM v1. [Migration Instructions](#migration-instructions) says which of these still work.
+
+| Instruction | What it does |
+| --- | --- |
+| `migrate_meteora_damm_claim_lp_token` | Sends the partner's or creator's unlocked LP tokens to their token account. Fails with `InvalidOwnerAccount` for another owner. `client.migration.claimDammV1LpToken`. |
+| `migration_meteora_damm_create_metadata` | Creates the `["meteora", pool]` metadata account. |
+| `migrate_meteora_damm` | Creates the DAMM v1 pool from a completed curve. |
+| `migrate_meteora_damm_lock_lp_token` | Locks the permanent LP share of the partner or creator. |
 
 ## Operator Instructions
 
