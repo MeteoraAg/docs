@@ -208,7 +208,7 @@ Emitted by `set_pool_status` when an operator changes the pool status. Indexers 
 | --- | --- | --- |
 | `pool` | `Pubkey` | Address of the pool account the event is about. |
 | `signer` | `Pubkey` | Signer of the instruction, an operator with the permission the instruction needs. It needs the SetPoolStatus permission. |
-| `status` | `u16` | The new status bitmask, which replaces the old one. A set bit disables an action: bit 0 disables swaps and bit 1 disables adding liquidity. Removing liquidity cannot be disabled. |
+| `status` | `u16` | The new status bitmask, which replaces the old one. A set bit disables an action: bit 0 disables swaps and bit 1 disables adding liquidity. A pool status cannot disable removing liquidity. |
 
 ### EvtSetCircuitBreaker
 
@@ -380,7 +380,7 @@ Emitted by `close_position` after the position account is closed and its NFT is 
 
 ### EvtAddLiquidity
 
-Emitted by `add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` after the deposit. The event does not say which of the three ran, so read the discriminator of the parent instruction. In every case `bitmap` selects range slots and `liquidities` lists one amount per set bit in ascending slot order. For `add_liquidity` they are the arguments. For `add_liquidity_by_weight` each entry is the `multiplier` times the `u8` weight of its slot. For `add_liquidity_imbalance` the bitmap has exactly one bit, the `index` argument, and the single entry is the liquidity the program derived from the two maximum amounts, the smaller of the two results. Indexers use it to track the liquidity of each slot.
+Emitted by `add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` after the deposit. The event does not say which of the three ran, so read the discriminator of the parent instruction. In every case `bitmap` selects range slots and `liquidities` lists one amount per set bit in ascending slot order. For `add_liquidity` they are the arguments. For `add_liquidity_by_weight` each entry is the `multiplier` times the `u8` weight of its slot. For `add_liquidity_imbalance` the bitmap has exactly one bit, the `index` argument, and the single entry is the liquidity the program derived from the maximum amounts, each capped at the signer's token balance and net of any transfer fee. When both sides give a result, it is the smaller one. Indexers use it to track the liquidity of each slot.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -686,7 +686,7 @@ The tables above give the fields. These notes cover what an indexer needs beyond
 ### Reconstructing Pool Price and Liquidity
 
 - Start from `EvtInitializePool`. The pool begins at `initial_sqrt_price` (Q64.64, atoms of token Y per atom of token X). Its current tick id is the highest tick id whose price is at or below that price, which the SDK helper `tickIdFromSqrtPrice` computes.
-- After that, take the price and tick from the latest `EvtSwap` or `EvtPoolUpdate`: `post_sqrt_price` and `post_tick_id`. Use `post_tick_id` as the tick id instead of recomputing it from the price, because right after a swap crosses a tick the pool records the tick below it. The UI price is the square of `post_sqrt_price` divided by 2 to the power 128, times 10 to the power of the difference between the X and Y decimals.
+- After that, take the price and tick from the latest `EvtSwap` or `EvtPoolUpdate`: `post_sqrt_price` and `post_tick_id`. Use `post_tick_id` as the tick id instead of recomputing it from the price, because when the price stops exactly on a tick the pool can record the tick below it. The UI price is the square of `post_sqrt_price` divided by 2 to the power 128, times 10 to the power of the difference between the X and Y decimals.
 - `EvtAddLiquidity`, `EvtRemoveLiquidity` and `EvtClaimFee` carry `current_sqrt_price`, the price when the instruction ran, so they give extra price samples between swaps. No other event moves the price.
 - Pool liquidity is the sum of the liquidity of every position slot whose range holds the current tick id, meaning `tick_lower_id` is at or below it and `tick_upper_id` is above it. Limit orders do not count toward it.
 - Keep the liquidity of every slot per position. Slots come from `EvtOpenPosition` (slot `i` is element `i` of `tick_ranges`), grow with `EvtExpandPosition` (new ranges are appended) and shrink with `EvtRemovePosition` (the bits of `bitmap` name the removed slots, and the others shift down in order). Add each `liquidities` entry of `EvtAddLiquidity` to the slot named by the matching bit of `bitmap`, and subtract each entry of `EvtRemoveLiquidity` the same way.

@@ -34,7 +34,7 @@ A mint that needs a token badge is checked against the access registry during cr
 
 `input_amount` is the exact input before the input mint transfer fee. `minimum_output_amount` is the least you accept after the output mint transfer fee. The optional `referral` token account receives the host fee and must hold the fee token.
 
-`swap_partial_fill` fills as much of `input_amount` as the tick arrays you pass and `tick_id_limit` allow, and takes only the input it fills, so it never fails with `NotConsumingFullAmountIn`. A fill that reaches `tick_id_limit` leaves the price on that tick, so a limit order can be opened there right after: an ask after swapping token X for token Y, a bid after swapping token Y for token X. `fee_limit` sets optional upper bounds on the transfer fees and the trading fee. See [`swap_partial_fill`](#swap_partial_fill).
+`swap_partial_fill` fills as much of `input_amount` as the tick arrays you pass and `tick_id_limit` allow, and takes only the input it fills, so it never fails with `NotConsumingFullAmountIn`. A fill that reaches `tick_id_limit` leaves the price on that tick, so a limit order can be opened there right after: an ask after swapping token X for token Y, a bid after swapping token Y for token X. The tick must be a multiple of the tick spacing, and the fill must have crossed it. `fee_limit` sets optional upper bounds on the transfer fees and the trading fee. See [`swap_partial_fill`](#swap_partial_fill).
 
 ## Tick Arrays and Oracle
 
@@ -308,7 +308,7 @@ Creates a pool from a `DynamicConfig` with fees, tick spacing, price, activation
 | `parameters.activation_point` | `Option<u64>` | Slot or timestamp at which the pool opens. `None` uses the current slot or timestamp. Must be `None` unless `extensions` has the ActivationAccess bit. |
 | `parameters.extensions` | `u8` | Bitmask of pool extensions. Bit 0 LiquidityMining, bit 1 ActivationAccess. Must be 0 to 3. |
 | `parameters.pool_activation` | `Option<PoolActivationParameters>` | Activation rules. Must be `Some` when `extensions` has the ActivationAccess bit and `None` otherwise. |
-| `parameters.pool_activation.whitelisted_swap` | `Pubkey` | Wallet that is exempt from the activation rules when it signs `swap`. The default key (all zeros) means no wallet. |
+| `parameters.pool_activation.whitelisted_swap` | `Pubkey` | Wallet that is exempt from the activation rules when it signs `swap` or `swap_partial_fill`. The default key (all zeros) means no wallet. |
 | `parameters.pool_activation.whitelisted_add_liquidity` | `Pubkey` | Wallet that is exempt from the activation rules for adding liquidity, matched against the owner of the position or limit order. The default key means no wallet. Must not be the default key when an activation slot uses BondingCurve. |
 | `parameters.pool_activation.whitelisted_remove_liquidity` | `Pubkey` | Wallet that is exempt from the activation rules for removing liquidity, matched against the owner of the position or limit order. The default key means no wallet. |
 | `parameters.pool_activation.activations` | `[PoolActivationInfoParameters;2]` | Two activation slots. Both must allow an action for it to be allowed. Allowed mode pairs, slot 0 then slot 1: Open and Open, Open and BondingCurve, Open and TimeBased, BondingCurve and TimeBased. |
@@ -347,7 +347,7 @@ Creates a pool from a `DynamicConfig` with fees, tick spacing, price, activation
 - `extensions` is at most 3. Without the ActivationAccess bit, `activation_point` and `pool_activation` must be `None`. With it, `pool_activation` must be `Some`, `activation_point` of `None` means the current point, and each slot is validated by its mode as in the activation data table. The slot modes must form an allowed pair. Unless a slot is TimeBased, `activation_point` must be the current point, so pass `None`.
 - TimeBased slots must not set any of the three points before the current slot or timestamp, nor more than 2592000 seconds (12960000 slots) after it, and the swap point must equal the activation point. BondingCurve slots need `whitelisted_add_liquidity` to be set, a target above 10000 bps, and a target price at or below the price of the largest spacing-aligned tick id.
 - When the collect fee mode is `OnlyY` and token Y is not wrapped SOL or USDC, `token_badge_y` must be passed and its `token_mint` must equal the token Y mint.
-- Each mint is validated. The Token 2022 native mint always fails. If a token badge is passed for the mint, its `token_mint` must equal the mint and nothing else is checked. Without a badge, wrapped SOL and USDC pass, a mint owned by the Token program passes (a freeze authority is allowed), and a Token 2022 mint passes only when its extensions are limited to transfer fee, metadata pointer, token metadata and a transfer hook that has neither a program nor an authority set. When the config permission bitmask has bit 0 (CreatePoolWithoutMintValidation), only the native mint rejection remains and badges are not checked for these mints.
+- Each mint is validated. The Token 2022 native mint always fails. If a token badge is passed for the mint, its `token_mint` must equal the mint and nothing else is checked. Without a badge, wrapped SOL and USDC pass, a mint owned by the Token program passes (a freeze authority is allowed), and a Token 2022 mint passes only when its extensions are limited to transfer fee, metadata pointer, token metadata and a transfer hook that has neither a program nor an authority set. When the config permission bitmask has bit 0 (CreatePoolWithoutMintValidation), only the native mint rejection remains and badges are not checked for these mints. The `OnlyY` rule for token Y still applies.
 - Creates the pool, the two reserves and the oracle (one empty observation, which the first swap fills). The pool starts with liquidity 0, current tick from the initial price, token flags 0 for Token and 1 for Token 2022 recorded per mint, and the activation point set as described below. If `tick_array_bitmap_extension` is passed it is created, marked as initialized on the pool and an `EvtInitializeBitmapExtension` log is written.
 - The pool has pool type 1 (Dynamic). The partner is set to `pool_creator_authority` and `partner_fee_bps` is copied from the config, even when it is 0, since an operator can raise it later with `update_partner_fee`. The activation point is `parameters.activation_point`, or the current point when `None`. With ActivationAccess the activation rules are written to the pool tail. With LiquidityMining the pool has two uninitialized reward slots.
 - Rent for all new accounts is charged to `payer`. The config account is only read.
@@ -364,7 +364,7 @@ Creates a pool from a `DynamicConfig` with fees, tick spacing, price, activation
 | `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidPoolCreatorAuthority` | The config `pool_creator_authority` differs from the account passed. |
 | `InvalidParameters` | A parameter is out of range, for example the tick spacing, the initial price, a fee parameter (including a dynamic fee `reduction_factor` of 0 or 10000 or more), `extensions` above 3, `activation_point` or `pool_activation` set without the ActivationAccess bit, or a missing `pool_activation` with it. |
-| `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more. |
+| `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more, or one whose decay factor rounds to 0 within `number_of_period`. |
 | `InvalidBaseFeeMode` | `base_fee_mode` is not 0 to 4. |
 | `TypeCastFailed` | `collect_fee_mode` is not 0 or 1. |
 | `InvalidActivationType` | `activation_type` is not 0 or 1. |
@@ -405,7 +405,7 @@ Creates a launch pool, keyed by its mint pair alone with no config. Anyone can c
 | `parameters.activation_point` | `Option<u64>` | Slot or timestamp at which the pool opens. `None` uses the current slot or timestamp. Must be `None` unless `extensions` has the ActivationAccess bit. |
 | `parameters.extensions` | `u8` | Bitmask of pool extensions. Bit 0 LiquidityMining, bit 1 ActivationAccess. Must be 0 to 3. |
 | `parameters.pool_activation` | `Option<PoolActivationParameters>` | Activation rules. Must be `Some` when `extensions` has the ActivationAccess bit and `None` otherwise. |
-| `parameters.pool_activation.whitelisted_swap` | `Pubkey` | Wallet that is exempt from the activation rules when it signs `swap`. The default key (all zeros) means no wallet. |
+| `parameters.pool_activation.whitelisted_swap` | `Pubkey` | Wallet that is exempt from the activation rules when it signs `swap` or `swap_partial_fill`. The default key (all zeros) means no wallet. |
 | `parameters.pool_activation.whitelisted_add_liquidity` | `Pubkey` | Wallet that is exempt from the activation rules for adding liquidity, matched against the owner of the position or limit order. The default key means no wallet. Must not be the default key when an activation slot uses BondingCurve. |
 | `parameters.pool_activation.whitelisted_remove_liquidity` | `Pubkey` | Wallet that is exempt from the activation rules for removing liquidity, matched against the owner of the position or limit order. The default key means no wallet. |
 | `parameters.pool_activation.activations` | `[PoolActivationInfoParameters;2]` | Two activation slots. Both must allow an action for it to be allowed. Allowed mode pairs, slot 0 then slot 1: Open and Open, Open and BondingCurve, Open and TimeBased, BondingCurve and TimeBased. |
@@ -462,7 +462,7 @@ Creates a launch pool, keyed by its mint pair alone with no config. Anyone can c
 | `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
 | `InvalidTokenOwnerProof` | `user_token_x` or `user_token_y` has a balance of 0. |
 | `InvalidParameters` | A parameter is out of range, for example the tick spacing, the initial price, a fee parameter (including a dynamic fee `reduction_factor` of 0 or 10000 or more), `extensions` above 3, `activation_point` or `pool_activation` set without the ActivationAccess bit, or a missing `pool_activation` with it. |
-| `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more. |
+| `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more, or one whose decay factor rounds to 0 within `number_of_period`. |
 | `InvalidBaseFeeMode` | `base_fee_mode` is not 0 to 4. |
 | `TypeCastFailed` | `collect_fee_mode` is not 0 or 1. |
 | `InvalidActivationType` | `activation_type` is not 0 or 1. |
@@ -627,7 +627,7 @@ The fill is limited to the tick arrays passed, and a missing array does not fail
 - When `tick_id_limit` is set and the price has already reached it, the call does nothing. That is the case when the current tick id is below `tick_id_limit` for `swap_for_y`, and at or above it otherwise. No token moves, the pool and the oracle do not change and no event is emitted. The call still succeeds only when `minimum_output_amount` is 0, because the output is 0.
 - The input transfer fee must not take the whole `input_amount`: at least 1 atom must reach the pool.
 - The walk and the fees are those of `swap`. The input transfer fee is taken off `input_amount` first, the trading fee numerator is the base fee plus the variable fee of the dynamic fee state, the fee is split between the market maker side and the limit order side, and the protocol, host and partner shares are taken as described for `swap`. The walk fills the market maker liquidity of each range and then the limit orders of each tick, but it stops when the input is used up, when the arrays passed have no more liquidity, or when the price reaches `tick_id_limit`.
-- With a `tick_id_limit`, a tick at or before the limit in swap direction is crossed and a tick past it is not. A fill that reaches the limit leaves the price on the square root price of `tick_id_limit`, even when no initialized tick sits there. For `swap_for_y` the current tick id is then `tick_id_limit - 1`, so an ask order can be opened at `tick_id_limit`. Otherwise the current tick id is `tick_id_limit`, so a bid order can be opened there. `open_limit_order` takes only a multiple of the tick spacing, which `tick_id_limit` does not have to be.
+- With a `tick_id_limit`, a tick at or before the limit in swap direction is crossed and a tick past it is not. A fill that reaches the limit leaves the price on the square root price of `tick_id_limit`, even when no initialized tick sits there. For `swap_for_y` the current tick id is then `tick_id_limit - 1`, so an ask order can be opened at `tick_id_limit`. Otherwise the current tick id is `tick_id_limit`, so a bid order can be opened there. The tick is not crossed when the input runs out at that price while limit orders on the tick are still unfilled. The current tick id is then the other of these two values, so read `tick_current_id` before you open the order. `open_limit_order` takes only a multiple of the tick spacing, which `tick_id_limit` does not have to be.
 - The fill is best-effort over the tick arrays passed. If a tick array with liquidity before `tick_id_limit` is not passed, the swap stops short of the limit, fills less and leaves the rest of the input with the user, so read `tick_current_id` after the swap before opening an order at `tick_id_limit`. A long fill can be split over several transactions.
 - The price moves for free through a range without liquidity. When the liquidity runs out before `tick_id_limit`, or the pool has no liquidity at all, and input is left, the price still moves to the price of `tick_id_limit` without filling more, and the rest of the input is not taken. No trading fee is charged for that move, including when the price already sits on the price of `tick_id_limit` and the swap only crosses that tick, which flips the active side of the tick. This is also how a pool without liquidity is moved to a new price.
 - A move through a range without liquidity is a real price change for the pool state, without a trade. It is recorded in the oracle, counts as volatility for the dynamic fee, changes the base fee of a pool with a market cap scheduler base fee mode (3 or 4), which depends on the price, and can reach the target of a BondingCurve activation slot.
@@ -1018,7 +1018,7 @@ Tick arrays, all writable, one per distinct tick array index that holds a lower 
 
 - The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Every slot must be empty: no liquidity of any kind, no pending fees and no pending rewards. Claim and remove first.
-- Pause and activation rules do not apply: an owner can always close.
+- Pool status and activation rules do not apply: an owner can close whenever the circuit breaker allows it.
 - Burns the 1 NFT, closes the NFT token account and the NFT mint (the pool authority signs for the mint), and closes the position array. The rent of all three goes to `rent_receiver`.
 - Drops the reference of every tick of the position. Ticks without references leave their tick arrays, the arrays shrink, and the rent paid for those ticks goes to `rent_receiver`.
 
@@ -1316,7 +1316,7 @@ Transfer hook slices from the `remaining_account_info` argument, then tick array
 - Parameters are validated: at least one maximum is set and above 0, `index` is a valid slot, the layout version matches, and when `sqrt_price_slippage` is set its bounds are inside the price limits, ordered, and contain the current price.
 - For each side with a maximum, the amount used is the smaller of the maximum and the token account balance. The Token 2022 transfer fee is removed from it, and the liquidity that this amount buys in the slot range is computed. A side that the range cannot take at the current price gives no liquidity and is ignored. When both sides give a value, the smaller liquidity is minted, so one side may be only partly used.
 - The maximum passed on to the deposit is the given maximum for a side, and 0 for a side that is `None`. The call then runs as `add_liquidity` for that single slot with that liquidity, so the amounts actually paid are rounded up from the liquidity and checked against the maximums.
-- A side that is `None` has a maximum of 0. If the range needs that token at the current price, which is the case whenever the current tick is inside the range, the call fails with `ExceededSlippage`. Use a one-sided deposit only for a range that is entirely above the current tick (token X only) or that ends at or below it (token Y only).
+- A side that is `None` has a maximum of 0. If the range needs that token at the current price, which is the case whenever the pool price is strictly between the two ends of the range, the call fails with `ExceededSlippage`. Use a one-sided deposit only for a range that is entirely above the current tick (token X only) or that ends at or below it (token Y only).
 - The position must exist for the NFT: `nft_account` holds 1 of the position NFT. The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the AddLiquidity permission.
 - The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
 - `expected_layout_version`, when set, must match the position layout version.
@@ -1988,7 +1988,7 @@ Tick arrays, all writable, one per distinct tick array index of the ticks of the
 
 - The circuit breaker must leave the `CloseLimitOrder` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](#circuit-breaker).
 - Every tick entry of the order must be canceled. Cancel first and claim the payout.
-- Pause and activation rules do not apply: an owner can always close.
+- Pool status and activation rules do not apply: an owner can close whenever the circuit breaker allows it.
 - Burns the 1 NFT, closes the NFT token account and the NFT mint (the pool authority signs for the mint), and closes the limit order. The rent of all three goes to `rent_receiver`.
 - Drops the reference of every tick of the order and returns the rent of one tick entry per order tick to `rent_receiver`. Ticks left without references are removed and their tick arrays shrink.
 
@@ -2220,16 +2220,17 @@ Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferH
 | --- | --- |
 | `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
 | `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
-| `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
+| `InvalidPoolType` | The pool does not have the LiquidityMining extension. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
 | `InvalidRewardIndex` | `index` is not 0 or 1. |
-| `RewardUninitialized` | The slot is not initialized. |
+| `RewardUninitialized` | The slot is not initialized. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
 | `InvalidRewardMint` | `reward_mint` is not the mint of the slot. |
 | `InvalidRewardVault` | `reward_vault` is not the vault of the slot. |
 | `InvalidPermission` | `authority` is not the authority of the slot. |
 | `InvalidRewardState` | The previous emission has not ended, or it left ineligible rewards that were not withdrawn. |
 | `InvalidParameters` | `emission_per_second` is 0, `open_time` is in the past or more than 30 days ahead, or the window is outside 1 to 365 days. |
 | `ExceededSlippage` | The amount to fund plus the transfer fee is above `max_amount`. |
-| `MathOverflow` | `end_time` is before `open_time`, or an amount overflows. |
+| `MathOverflow` | `end_time` is before `open_time`, or adding the transfer fee overflows. |
+| `TypeCastFailed` | The amount to fund for the window does not fit in a `u64`. |
 | `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
 | `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
 | `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
@@ -2367,9 +2368,9 @@ Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferH
 | --- | --- |
 | `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
 | `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
-| `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
+| `InvalidPoolType` | The pool does not have the LiquidityMining extension. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
 | `InvalidRewardIndex` | `index` is not 0 or 1. |
-| `RewardUninitialized` | The slot is not initialized. |
+| `RewardUninitialized` | The slot is not initialized. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
 | `InvalidRewardMint` | `reward_mint` is not the mint of the slot. |
 | `InvalidRewardVault` | `reward_vault` is not the vault of the slot. |
 | `InvalidPermission` | `authority` is not the authority of the slot. |
@@ -2654,7 +2655,7 @@ Creates a `StaticConfig` that fixes the fees, tick spacing, collect fee mode, ac
 | --- | --- |
 | `InvalidPermission` | The operator is not the signer or lacks CreateConfigKey. |
 | `InvalidParameters` | A fee value, the tick spacing or `extensions` is out of range, including the ActivationAccess bit and a dynamic fee `reduction_factor` of 0 or 10000 or more. |
-| `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more. |
+| `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more, or one whose decay factor rounds to 0 within `number_of_period`. |
 | `InvalidBaseFeeMode` | `base_fee_mode` is not 0 to 4. |
 | `TypeCastFailed` | `collect_fee_mode` or `activation_type` is not 0 or 1. |
 
@@ -2753,7 +2754,7 @@ Not wrapped by the SDK. Build it with `getCloseConfigInstruction`.
 
 ### set_pool_status
 
-Sets the status bitmask of a pool, which disables or enables swaps and adding liquidity. Needs an operator with the SetPoolStatus permission. Removing liquidity cannot be disabled.
+Sets the status bitmask of a pool, which disables or enables swaps and adding liquidity. Needs an operator with the SetPoolStatus permission. A pool status cannot disable removing liquidity.
 
 #### Arguments
 

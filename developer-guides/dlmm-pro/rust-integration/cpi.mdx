@@ -287,7 +287,7 @@ What to plan for:
 
 - A fill that reaches the limit leaves `tick_current_id` at `tick_id_limit - 1` for a sale of X and at `tick_id_limit` for a sale of Y, so an ask (sale of X) or a bid (sale of Y) can then be opened at `tick_id_limit` with `open_limit_order`, when that tick is a multiple of the tick spacing.
 - The fill is best-effort over the tick arrays you pass. When an array with liquidity before the limit is missing, the one that holds the limit included, the swap stops short and the rest of the input stays with the swapper. Read `tick_current_id` before you place an order at the limit.
-- A call whose price has already reached the limit succeeds without changing the pool or emitting an event, and fails with `ExceededSlippage` when `minimum_output_amount` is not 0.
+- A call whose price has already reached the limit changes nothing and emits no event. It succeeds when `minimum_output_amount` is 0 and fails with `ExceededSlippage` otherwise.
 - With `None` as the limit the swap must fill at least one unit of input. It fails with `LiquidityIsZero` when no tick array in the swap direction holds liquidity, and with `NothingFilled` when the arrays that hold it were not passed.
 
 Only the filled input leaves `user_token_in`, so read the result from the token balances as for `swap`, see [Reading the Result of a Swap](#reading-the-result-of-a-swap). [`swap_partial_fill`](/developer-guides/dlmm-pro/program/instructions#swap_partial_fill) lists every check and the events.
@@ -336,7 +336,7 @@ Remaining accounts: the tick arrays of every tick of the position, ascending, on
 
 ### Add and Remove Liquidity Accounts
 
-`add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` share one account list. Each deposits into slots of an existing position: `add_liquidity` takes a bitmap and one liquidity amount per selected slot, `add_liquidity_by_weight` takes a multiplier and one weight per slot, and `add_liquidity_imbalance` deposits into one slot with optional per-token caps and a slippage check. Position slots are selected by bit `i` of a `u64` bitmap, and `expected_layout_version` (`Option<u16>`) fails with `InvalidLayoutVersion` when it differs from the position's `layout_version`. Pass `None` to skip the check.
+`add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` share one account list. Each deposits into slots of an existing position: `add_liquidity` takes a bitmap and one liquidity amount per selected slot, `add_liquidity_by_weight` takes a multiplier and one weight per slot, and `add_liquidity_imbalance` deposits into one slot with per-token caps, where `None` takes nothing of that token, and a slippage check. Position slots are selected by bit `i` of a `u64` bitmap, and `expected_layout_version` (`Option<u16>`) fails with `InvalidLayoutVersion` when it differs from the position's `layout_version`. Pass `None` to skip the check.
 
 | Account | Mut | Signer | What it is and how to derive it |
 | --- | --- | --- | --- |
@@ -439,7 +439,7 @@ Remaining accounts: hook accounts in a `TransferHookReward` slice when the rewar
 
 ### Limit Order Accounts
 
-`open_limit_order` mints a limit order NFT and deposits one token into up to 25 ticks. An ask sells X above the current tick and a bid buys X below it. Its arguments are `OpenLimitOrderParameters { is_ask_side, max_amount, relative_tick, ticks }` and `remaining_account_info`. `max_amount` caps the deposit including the transfer fee. `ticks` must be strictly ascending with non-zero amounts. Ask ticks must lie above the current tick and bid ticks at or below it. The deposit is paid from `user_token` with `owner` as the transfer authority, so the owner must be able to sign for it.
+`open_limit_order` mints a limit order NFT and deposits one token into up to 25 ticks. An ask sells X above the current tick and a bid buys X below it. Its arguments are `OpenLimitOrderParameters { is_ask_side, max_amount, relative_tick, ticks }` and `remaining_account_info`. `max_amount` caps the deposit including the transfer fee. `ticks` must be strictly ascending with non-zero amounts. With `relative_tick` set, each tick `id` is an offset in tick spacings from the spacing-aligned current tick. Ask ticks must lie above the current tick and bid ticks at or below it. The deposit is paid from `user_token` with `owner` as the transfer authority, so the owner must be able to sign for it.
 
 | Account | Mut | Signer | What it is and how to derive it |
 | --- | --- | --- | --- |
@@ -940,7 +940,7 @@ The commons crate does the same planning in Rust. `build_swap_instruction` in th
 - `user_token_out` rises by the amount after the output mint's transfer fee. That equals `transfer_fee_excluded_out_amount` of the quote and `amount_out` of the `EvtSwap` event, and it is the number that `minimum_output_amount` is compared with.
 - If a referral account is passed and a host fee is due, the fee goes to that account. With a separate referral account the swapper's amounts are unchanged. When the referral is `user_token_out` or `user_token_in` itself, that balance also moves by the host fee, so the balance difference no longer equals `amount_out` or `input_amount`. Pass a separate referral account if your program accounts by balance difference.
 
-For `swap_partial_fill`, `user_token_in` drops by `amount_in` of the `EvtSwap` event, which can be less than `input_amount` and is 0 when nothing is filled. The output side works as above. A call that fills nothing moves no tokens, so both balances stay the same.
+For `swap_partial_fill`, `user_token_in` drops by `amount_in` of the `EvtSwap` event, which can be less than `input_amount`. It does not drop when nothing is filled, and no `EvtSwap` is emitted then. The output side works as above. A call that fills nothing moves no tokens, so both balances stay the same.
 
 The event is an inner instruction of your transaction that an off-chain reader can decode, but a program cannot read inner instructions of its own CPI.
 
