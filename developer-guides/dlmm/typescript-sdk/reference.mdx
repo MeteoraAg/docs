@@ -237,7 +237,7 @@ const pool = await DLMM.create(rpc, poolAddress, {
 | `getPositionsByUserAndTokenAddress` | A user's positions in pools that hold a token mint. |
 | `getLimitOrdersByUserAndTokenAddress` | A user's limit orders in pools that hold a token mint, grouped by pool. |
 | `getPricePerLamport` | Converts UI price to price per lamport. |
-| `getBinIdFromPrice` | Converts price to bin ID. `min` controls rounding side. |
+| `getBinIdFromPrice` | Converts a price per lamport to a bin ID. `min` controls rounding side. |
 | `calculateFeeInfo` | Computes base and max fee percentages from fee parameters. |
 | `updateVolatilityAccumulator` | In-memory helper used by quote simulation. |
 | `updateReference` | In-memory helper used by quote simulation. |
@@ -413,14 +413,14 @@ Call `refetchStates()` after sending transactions if you need the client to refl
 | --- | --- |
 | `refetchStates` | Reloads pool, bitmap, reserves, rewards, token mints, transfer hooks and clock. |
 | `getLbPairLockInfo` | Finds positions whose `lockReleasePoint` is later than the current slot or timestamp plus an optional duration. |
-| `getBinArrays` | Fetches initialized bin arrays tracked by pool bitmap and bitmap extension. |
+| `getBinArrays` | Fetches every bin array account of the pool with `getProgramAccounts`. |
 | `getBinArrayForSwap` | Fetches bin arrays from the active bin in the swap direction. |
 | `getBinsAroundActiveBin` | Reads a window of bins around `activeId`. |
-| `getBinsBetweenMinAndMaxPrice` | Reads bins in a UI price range. |
+| `getBinsBetweenMinAndMaxPrice` | Reads bins in a range of prices per lamport. Convert UI prices with `toPricePerLamport`. |
 | `getBinsBetweenLowerAndUpperBound` | Reads bins in an absolute bin range. |
 | `getActiveBin` | Returns processed active-bin liquidity. |
 | `getFeeInfo` | Returns base, max and protocol fee percentages. |
-| `getDynamicFee` | Returns current variable fee percentage. |
+| `getDynamicFee` | Returns current total fee percentage, base plus variable. |
 | `getEmissionRate` | Returns reward emissions for reward slots. |
 | `getOracle` | Wraps the oracle account for observation and TWAP reads. |
 | `increaseOracleLength` | Increases the oracle account length. `lengthToAdd` is a `bigint`. |
@@ -470,7 +470,7 @@ interface DlmmInstance {
 | `toPricePerLamport(price)` | Converts UI token price using the pool token decimals. |
 | `toPricePerLamportScale(price)`, `fromPricePerLamportScale(pricePerLamport)` | The same conversions with the Token 2022 scaled UI amount multiplier applied. |
 | `fromPricePerLamport(pricePerLamport)` | Converts price-per-lamport into UI token price. |
-| `getBinIdFromPrice(price, min)` | Pool-aware bin ID conversion using the pool `binStep`. |
+| `getBinIdFromPrice(price, min)` | Pool-aware conversion of a price per lamport to a bin ID using the pool `binStep`. |
 | `getMaxPriceInBinArrays(binArrayAccounts)` | Price of the highest bin with token X to buy, ask-side limit orders included, or `null`. Returns a promise. |
 
 ```typescript
@@ -492,7 +492,7 @@ Example:
 const pool = await DLMM.create(rpc, poolAddress);
 const activeBin = await pool.getActiveBin();
 const price = pool.fromPricePerLamport(Number(activeBin.price));
-const binId = pool.getBinIdFromPrice(Number(price), true);
+const binId = pool.getBinIdFromPrice(Number(activeBin.price), true);
 ```
 
 ## Positions
@@ -512,7 +512,7 @@ const binId = pool.getBinIdFromPrice(Number(price), true);
 - fees and rewards
 - the same amounts after the token transfer fee
 - owner and fee owner
-- total fees and rewards claimed
+- total fees claimed
 
 ```typescript
 interface DlmmInstance {
@@ -577,8 +577,8 @@ interface DlmmInstance {
 | --- | --- |
 | `increasePositionLength(position, side, length, funder, owner, allowParallelExecution?)` | Extends the lower or upper side, up to `POSITION_MAX_LENGTH`. |
 | `decreasePositionLength(position, side, length, owner, allowParallelExecution?)` | Shrinks an empty lower or upper segment. The position keeps at least one bin. |
-| `closePosition({ owner, position })` | Closes a position with `closePosition2`. |
-| `closePositionIfEmpty({ owner, position })` | Closes only when empty. |
+| `closePosition({ owner, position })` | Closes an empty position with `closePosition2`. Fails with `NonEmptyPosition` otherwise. |
+| `closePositionIfEmpty({ owner, position })` | Closes only when empty and does nothing otherwise, without an error. |
 | `enablePositionPermissionlessClaimFee({ position, owner })` | Sets the position permission bit for permissionless fee claiming. |
 
 `position` is an `LbPosition` for the close methods and an `Address` for the others.
@@ -623,8 +623,8 @@ A deposit or partial withdrawal fails with `InvalidMinimumLiquidity` if it leave
 
 | Method | Return | Description |
 | --- | --- | --- |
-| `initializePositionAndAddLiquidityByStrategy(params)` | `Promise<{ instructions }>` | Initializes a position, initializes needed bin arrays, creates ATAs, handles SOL wrapping and calls `addLiquidityByStrategy2`. |
-| `initializeMultiplePositionAndAddLiquidityByStrategy(...)` | `Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse>` | Splits a range across multiple base-width positions and returns grouped instructions. |
+| `initializePositionAndAddLiquidityByStrategy(params)` | `Promise<{ instructions }>` | Initializes a position of up to `DEFAULT_BIN_PER_POSITION` bins, initializes needed bin arrays, creates ATAs, handles SOL wrapping and calls `addLiquidityByStrategy2`. |
+| `initializeMultiplePositionAndAddLiquidityByStrategy(...)` | `Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse>` | Splits a range into positions of up to `POSITION_MAX_LENGTH` bins and returns grouped instructions. |
 | `initializeMultiplePositionAndAddLiquidityByStrategy2(...)` | `Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse2>` | Current multi-position path. Supports extended positions and an optional address lookup table, and returns groups of instructions. |
 | `addLiquidityByStrategy(params)` | `Promise<{ instructions }>` | Adds liquidity to an existing position using `addLiquidityByStrategy2`. |
 | `addLiquidityByStrategyChunkable(params)` | `Promise<{ instructions }[]>` | Adds strategy liquidity over several transactions through `rebalance_liquidity`, which can also grow the position. |
@@ -670,7 +670,7 @@ The single-position params are these. `positionPubKey` is a new signer when the 
 | `totalXAmount`, `totalYAmount` | `bigint` |
 | `strategy` | `StrategyParameters` |
 | `user` | `TransactionSigner` |
-| `slippage` | `number`, optional |
+| `slippage` | `number`, optional, in percent |
 
 ### Weight-Based Liquidity
 
@@ -699,7 +699,7 @@ interface DlmmInstance {
 
 ### Checking Minimum Liquidity
 
-`findBinsBelowMinimumLiquidity(amounts, lbPair, clock, binStates?)`, added in `1.9.17`, returns the entries of `amounts` that the program rejects with `InvalidMinimumLiquidity`: bins where the deposit's liquidity share rounds to zero, or where the position's share stays below `MINIMUM_LIQUIDITY`. It computes the share as the program does, including the composition fee of a deposit into the active bin. It reads no accounts.
+`findBinsBelowMinimumLiquidity(amounts, lbPair, clock, binStates?)`, added in `1.9.17`, returns the entries of `amounts` that the program rejects: bins where the deposit's liquidity share rounds to zero (`ZeroLiquidity`), or where the position's share stays below `MINIMUM_LIQUIDITY` (`InvalidMinimumLiquidity`). It computes the share as the program does, including the composition fee of a deposit into the active bin. It reads no accounts.
 
 | Parameter | Description |
 | --- | --- |
@@ -996,7 +996,7 @@ interface DlmmInstance {
     maxActiveBinSlippage: number,
     owner: TransactionSigner,
     rentPayer?: TransactionSigner,
-    slippage?: number /* = 100 */,
+    slippage?: number /* = 100, in percent. 100 sets no amount limit */,
   ): Promise<{ initBinArrayInstructions: Instruction[]; rebalancePositionInstruction: Instruction[] }>;
 }
 ```
@@ -1187,7 +1187,7 @@ The `derive*` functions are async, take the program address as their last argume
 | `calculateBidAskDistribution` | Builds bid/ask weight distribution. |
 | `calculateNormalDistribution` | Builds curve/normal distribution. |
 | `toAmountsBothSideByStrategy` | Converts strategy into token amounts per bin. |
-| `findBinsBelowMinimumLiquidity` | Returns the bins of a deposit that the program rejects with `InvalidMinimumLiquidity`. Added in `1.9.17`. See [Checking Minimum Liquidity](#checking-minimum-liquidity). |
+| `findBinsBelowMinimumLiquidity` | Returns the bins of a deposit that the program rejects with `ZeroLiquidity` or `InvalidMinimumLiquidity`. Added in `1.9.17`. See [Checking Minimum Liquidity](#checking-minimum-liquidity). |
 | `autoFillYByStrategy`, `autoFillXByStrategy` | Calculates missing side amount for strategy deposits. |
 | `toStrategyParameters` | Converts SDK strategy enum into program strategy parameters. |
 | `toWeightDistribution` | Converts bps distributions into program weights. |

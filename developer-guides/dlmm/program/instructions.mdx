@@ -26,9 +26,9 @@ Where an instruction has several versions, call the one with the highest number.
 | [`swap2`](#swap2) | Spends an exact input. |
 | [`swap_exact_out2`](#swap_exact_out2) | Receives an exact output. |
 | [`swap_with_price_impact2`](#swap_with_price_impact2) | Spends an exact input and limits the price impact. |
-| `swap` | Older version of `swap2`, without transfer hook support. |
-| `swap_exact_out` | Older version of `swap_exact_out2`, without transfer hook support. |
-| `swap_with_price_impact` | Older version of `swap_with_price_impact2`, without transfer hook support. |
+| `swap` | Older version of `swap2`, for SPL Token mints only. |
+| `swap_exact_out` | Older version of `swap_exact_out2`, for SPL Token mints only. |
+| `swap_with_price_impact` | Older version of `swap_with_price_impact2`, for SPL Token mints only. |
 
 ## Bin Arrays, Oracle and Active Bin
 
@@ -285,12 +285,12 @@ Creates the account for 70 bins and computes their prices. Deposits and limit or
 #### Checks and Effects
 
 - Succeeds without changes when the bin array already exists.
-- On a permissionless pool that is disabled it fails with `UnauthorizedAccess`.
+- On a disabled pool it fails with `UnauthorizedAccess`.
 - It is compute-heavy. Raise the compute unit limit of the transaction.
 
 ### initialize_bin_array_bitmap_extension
 
-Creates the extension that records which bin arrays outside indexes -512 to 511 hold liquidity. SDK methods add it when they need it. To build it yourself, use `getInitializeBinArrayBitmapExtensionInstruction`.
+Creates the extension that records which bin arrays outside indexes -512 to 511 hold liquidity. `pool.placeLimitOrder`, `pool.rebalancePosition`, `pool.syncWithMarketPrice` and the liquidity seeding methods add it when they need it. Other deposit methods do not, so create it first with `getInitializeBinArrayBitmapExtensionInstruction`.
 
 No arguments.
 
@@ -384,7 +384,7 @@ Creates a position of up to 70 bins. Grow it afterwards for a wider range. The S
 #### Checks and Effects
 
 - `width` is from 1 to 70 (`InvalidPositionWidth`) and every bin is within the pool range (`BinIdOutOfBound`).
-- The pool must be enabled (`PoolDisabled`).
+- The pool must be enabled (`UnauthorizedAccess`).
 - If the account is already a position of the same owner and pool, the instruction succeeds without changes. Another owner fails with `InvalidPositionOwner`, another pool with `InvalidPoolAddress`.
 - Emits [`PositionCreate`](/developer-guides/dlmm/program/events#positioncreate).
 
@@ -626,7 +626,7 @@ The `strategy_type` values are `SpotOneSide`, `CurveOneSide`, `BidAskOneSide`, `
 | `liquidity_parameter.strategy_parameters.min_bin_id` | `i32` | First bin of the deposit. |
 | `liquidity_parameter.strategy_parameters.max_bin_id` | `i32` | Last bin of the deposit. |
 | `liquidity_parameter.strategy_parameters.strategy_type` | `StrategyType` | Shape of the deposit. See the values above. |
-| `liquidity_parameter.strategy_parameters.parameteres` | `[u8; 64]` | The first byte chooses which side the active bin belongs to: `0` favors the bid side (token Y). The other bytes are zero. The name is spelled this way in the IDL. |
+| `liquidity_parameter.strategy_parameters.parameteres` | `[u8; 64]` | For the `ImBalanced` strategy types, the first byte chooses which side the active bin belongs to: `0` favors the bid side (token Y). The other bytes are zero. The name is spelled this way in the IDL. |
 | `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the Token 2022 transfer hook accounts at the start of the remaining accounts. See [Remaining Accounts](#remaining-accounts). |
 | `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | One entry per group of hook accounts. Empty when no mint has a transfer hook. |
 | `remaining_accounts_info.slices.accounts_type` | `AccountsType` | Which mint or transfer the group belongs to. |
@@ -826,13 +826,13 @@ Withdraws the same share from every bin of a range. SDK: `pool.removeLiquidity`.
 | `position` | Yes | No | The position. |
 | `lb_pair` | Yes | No | The pool. |
 | `bin_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool, seeds `"bitmap"`, `lb_pair`. Needed for bin arrays outside indexes -512 to 511. Otherwise pass the program ID. |
-| `user_token_x` | Yes | No | Sender token account for token X. |
-| `user_token_y` | Yes | No | Sender token account for token Y. |
+| `user_token_x` | Yes | No | Receiving token account for token X. |
+| `user_token_y` | Yes | No | Receiving token account for token Y. |
 | `reserve_x` | Yes | No | Pool reserve of token X. |
 | `reserve_y` | Yes | No | Pool reserve of token Y. |
 | `token_x_mint` | No | No | Mint of token X. |
 | `token_y_mint` | No | No | Mint of token Y. |
-| `sender` | No | Yes | Position owner or position operator. Pays the tokens in. |
+| `sender` | No | Yes | Position owner or position operator. |
 | `token_x_program` | No | No | Token program of the X mint. |
 | `token_y_program` | No | No | Token program of the Y mint. |
 | `memo_program` | No | No | Memo program. |
@@ -913,8 +913,8 @@ Changes a position in one step: it withdraws ranges, deposits new ones, claims i
 | `params` | `RebalanceLiquidityParams` | Fields below. |
 | `params.active_id` | `i32` | Active bin you computed the rebalance against. |
 | `params.max_active_bin_slippage` | `u16` | Largest accepted distance from the real active bin. |
-| `params.should_claim_fee` | `bool` | Claim the swap fees and count them in the net transfer. |
-| `params.should_claim_reward` | `bool` | Claim the liquidity mining rewards. |
+| `params.should_claim_fee` | `bool` | Claim the swap fees of the bins that `removes` and `adds` touch and count them in the net transfer. |
+| `params.should_claim_reward` | `bool` | Claim the liquidity mining rewards of those bins. |
 | `params.min_withdraw_x_amount` | `u64` | Smallest net token X the owner accepts to receive, after the transfer fee. |
 | `params.max_deposit_x_amount` | `u64` | Largest net token X the owner accepts to pay, transfer fee included. |
 | `params.min_withdraw_y_amount` | `u64` | Same for token Y. |
@@ -1032,7 +1032,7 @@ Transfer hook accounts for X, Y and the referral, then the bin arrays in swap di
 - `amount_in` is above 0 (`InvalidInput`) and the pool fills all of it (`PairInsufficientLiquidity`). There is no partial fill.
 - The user receives at least `min_amount_out` (`ExceededAmountSlippageTolerance`) and more than nothing (`InsufficientOutAmount`).
 - The token accounts match the pool mints (`InvalidTokenMint`).
-- The host fee account receives 20% of the protocol fee, in the token the swap fee is taken in: the input token, or token Y on a pool that collects fees only in token Y.
+- The host fee account receives 20% of the protocol share of the trading fee, in the token the swap fee is taken in: the input token, or token Y on a pool that collects fees only in token Y.
 - Emits [`Swap`, `Swap2Evt` and `Swap3Evt`](/developer-guides/dlmm/program/events#swap-events).
 
 ### swap_exact_out2
@@ -1071,7 +1071,7 @@ Receives exactly `out_amount` and pays at most `max_in_amount`. SDK: `pool.swapE
 | `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
 | `program` | No | No | The DLMM program. |
 
-The remaining accounts, access rules and events are those of [`swap2`](#swap2). The user receives exactly `out_amount` (`NotExactAmountOut`) and pays at most `max_in_amount` with transfer fee (`ExceededAmountSlippageTolerance`).
+The remaining accounts, access rules and events are those of [`swap2`](#swap2). The user receives exactly `out_amount` (`NotExactAmountOut`) and pays at most `max_in_amount` with transfer fee. A limit that is too low fails with `InsufficientInAmount`, `NotExactAmountOut` or `ExceededAmountSlippageTolerance`.
 
 ### swap_with_price_impact2
 
@@ -1110,7 +1110,7 @@ Spends an exact input and fails if the price moves too far, so you do not need a
 | `event_authority` | No | No | Event authority PDA, seed `__event_authority`. |
 | `program` | No | No | The DLMM program. |
 
-The program derives the minimum output from the price at `active_id` moved by `max_price_impact_bps`, and fails with `ExceededAmountSlippageTolerance` below it. Everything else matches [`swap2`](#swap2).
+The program derives the minimum output from the price at `active_id` moved by `max_price_impact_bps`, and fails with `ExceededAmountSlippageTolerance` below it. The minimum is computed on the whole `amount_in`, so the swap fee and any transfer fee count toward the limit. Everything else matches [`swap2`](#swap2).
 
 ## Fee and Reward Instructions
 
@@ -1273,7 +1273,7 @@ Transfer hook accounts of the deposited mint, then the bin arrays of the order.
 #### Checks and Effects
 
 - 1 to 50 bins, in ascending order, each with an amount above 0 (`InvalidPlaceLimitOrderParameters`), inside the pool range.
-- Ask bins are at or above the active bin and bid bins at or below it.
+- Ask bins are at or above the active bin and bid bins at or below it. A bin that still holds unfilled orders of the other side rejects the order (`InvalidPlaceLimitOrderParameters`).
 - With `relative_bin`, the real active bin is within the slippage (`ExceededBinSlippageTolerance`).
 - The pool is enabled, and a bid into the active bin waits for activation (`PoolDisabled`).
 - With a transfer fee, the sender pays the fee on top, so the bins receive the full amounts.
@@ -1321,7 +1321,7 @@ Transfer hook accounts for X and Y, then the bin arrays of the cancelled bins.
 
 - The owner signs (`InvalidLimitOrderOwner`).
 - The bins are in ascending order and not empty as a list (`InvalidCancelLimitOrderParameters`), each one part of the order (`CannotFindLimitOrderByBinId`) and not already cancelled (`CancelNonEmptyLimitOrder`).
-- On a customizable pool, cancelling an ask order follows the [withdrawal rules](#withdrawal-rules) for token X.
+- On a customizable pool, a cancel that returns token X follows the [withdrawal rules](#withdrawal-rules) for token X.
 - Works while the pool is disabled.
 - Emits [`CancelLimitOrderEvt`](/developer-guides/dlmm/program/events#cancellimitorderevt).
 
