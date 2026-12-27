@@ -2,7 +2,7 @@
 title: "Met Lock Program Events"
 sidebarTitle: "Events"
 description: "Index locks, claims, cancellations and batches from the seven events the program emits."
-llmsDescription: "Event reference for the Met Lock locker program (release 0.5.0): EventCreateVestingEscrow, EventClaim, EventCancelVestingEscrow, EventCloseVestingEscrow, EventUpdateVestingEscrowRecipient, EventCreateRootEscrow and EventFundRootEscrow with their discriminators, emitters and every field, delivery by Anchor event CPI in inner instructions, a TypeScript example that decodes them from a transaction with @meteora-ag/met-lock-sdk, and indexing notes."
+llmsDescription: "Event reference for the Met Lock locker program (release 0.5.0): EventCreateVestingEscrow, EventClaim, EventCancelVestingEscrow, EventCloseVestingEscrow, EventUpdateVestingEscrowRecipient, EventCreateRootEscrow and EventFundRootEscrow with their discriminators, emitters and every field, delivery by Anchor event CPI in inner instructions, a TypeScript example that decodes them from a transaction with the generated decoders of @meteora-ag/met-lock-sdk, and indexing notes."
 ---
 
 The program emits seven events. Use them to follow a lock from its creation to the last claim.
@@ -25,42 +25,61 @@ All events use Anchor event CPI. The program calls itself with an inner instruct
 
 ## Reading Events
 
-This decodes every Met Lock event in one transaction. It also needs `@coral-xyz/anchor`.
+This decodes every Met Lock event in one transaction with the decoders the SDK exports.
 
 ```typescript
-import { utils } from "@coral-xyz/anchor";
-import { Connection } from "@solana/web3.js";
-import { createLockProgram, LOCK_PROGRAM_ID } from "@meteora-ag/met-lock-sdk";
+import {
+  createSolanaRpc,
+  getBase16Decoder,
+  getBase58Encoder,
+  type ReadonlyUint8Array,
+  type Signature,
+} from "@solana/kit";
+import * as sdk from "@meteora-ag/met-lock-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
-const program = createLockProgram(connection);
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
 
 // First 8 bytes of every Anchor event CPI instruction
 const EVENT_IX_TAG = "e445a52e51cb9a1d";
 
-async function readEvents(signature: string) {
-  const tx = await connection.getTransaction(signature, {
-    commitment: "confirmed",
-    maxSupportedTransactionVersion: 0,
-  });
+// The bytes start at the event discriminator
+function decodeEvent(bytes: ReadonlyUint8Array) {
+  const name = sdk.LockerEvent[sdk.identifyLockerEvent(bytes)]!;
+  const decoders = sdk as unknown as Record<
+    string,
+    () => { decode(bytes: ReadonlyUint8Array): unknown }
+  >;
+  return { name, data: decoders[`get${name}EventDecoder`]!().decode(bytes) };
+}
+
+async function readEvents(signature: Signature) {
+  const tx = await rpc
+    .getTransaction(signature, {
+      commitment: "confirmed",
+      encoding: "json",
+      maxSupportedTransactionVersion: 1,
+    })
+    .send();
   if (!tx?.meta) return [];
 
-  const keys = tx.transaction.message.getAccountKeys({
-    accountKeysFromLookups: tx.meta.loadedAddresses,
-  });
+  const keys = [
+    ...tx.transaction.message.accountKeys,
+    ...(tx.meta.loadedAddresses?.writable ?? []),
+    ...(tx.meta.loadedAddresses?.readonly ?? []),
+  ];
 
   return (tx.meta.innerInstructions ?? [])
     .flatMap((inner) => inner.instructions)
-    .filter((ix) => keys.get(ix.programIdIndex)?.equals(LOCK_PROGRAM_ID))
-    .map((ix) => utils.bytes.bs58.decode(ix.data))
-    .filter((data) => data.subarray(0, 8).toString("hex") === EVENT_IX_TAG)
-    .map((data) =>
-      program.coder.events.decode(utils.bytes.base64.encode(data.subarray(8))),
-    );
+    .filter((ix) => keys[ix.programIdIndex] === sdk.LOCKER_PROGRAM_ADDRESS)
+    .map((ix) => getBase58Encoder().encode(ix.data))
+    .filter(
+      (data) => getBase16Decoder().decode(data.slice(0, 8)) === EVENT_IX_TAG,
+    )
+    .map((data) => decodeEvent(data.slice(8)));
 }
 ```
 
-The decoded names and fields are in camel case, such as `eventClaim` and `currentTs`.
+The decoded names match the headings below, such as `EventClaim`. Field names are in camel case, such as `currentTs`. To decode one known event, use its decoder and discriminator, such as `getEventClaimEventDecoder` and `EVENT_CLAIM_EVENT_DISCRIMINATOR`.
 
 ## EventCreateVestingEscrow
 
