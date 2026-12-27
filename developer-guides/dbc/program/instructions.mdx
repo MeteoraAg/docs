@@ -52,7 +52,7 @@ Swaps account for a Token 2022 transfer fee on either mint. The curve uses the a
 | `swap_mode` | `0` exact in, `1` partial fill, `2` exact out. |
 
 <Note>
-  Existing rate-limiter pools, or configs with `enable_first_swap_with_min_fee` enabled, require the instructions sysvar in remaining accounts on swap instructions. The SDK adds `SYSVAR_INSTRUCTIONS_PUBKEY` when needed.
+  Existing rate limiter pools require the instructions sysvar in remaining accounts for a buy during the limiter window. With `enable_first_swap_with_min_fee`, the first swap needs the sysvar to pay the minimum fee, and pays the normal fee without it. The SDK adds the sysvar when needed.
 </Note>
 
 ## Token Badge Remaining Accounts
@@ -70,7 +70,7 @@ Config and pool creation read `token_badge` from remaining account index `0` whe
 
 The token badge PDA is derived from `["token_badge", quote_mint]`. It is read-only and not a signer. Permissionless quote mints do not need this account. A missing badge returns `InvalidQuoteMint`. A badge that does not match the quote mint returns `InvalidTokenBadge`.
 
-A badge allows a quote mint with a non-zero transfer fee or a live transfer fee config authority on `create_config2` only. `create_config` and `create_config_with_transfer_hook` still reject those mints. A badge does not freeze later fee changes.
+A badge allows a quote mint with a non-zero transfer fee or a live transfer fee config authority on `create_config2`, and on `initialize_virtual_pool_with_spl_token` and `initialize_virtual_pool_with_token2022` for a version `1` config. `create_config` and `create_config_with_transfer_hook` still reject those mints. A badge does not freeze later fee changes.
 
 Transfer-hook swaps also pass extra remaining accounts described by `TransferHookAccountsInfo`.
 
@@ -126,7 +126,7 @@ Curve and tokens:
 | `token_type` | `u8` | `0` SPL Token, `1` Token 2022. |
 | `token_decimal` | `u8` | 6 to 9. |
 | `token_update_authority` | `u8` | `TokenAuthorityOption`. `3` and `4` (mint authority) are for transfer hook configs only. |
-| `token_supply` | `Option<TokenSupplyParams>` | `None` for dynamic supply. `Some` fixes the supply with `pre_migration_token_supply` and `post_migration_token_supply`: post is at most pre, both cover what the curve needs including a 25% swap buffer, and `leftover_receiver` must be set. |
+| `token_supply` | `Option<TokenSupplyParams>` | `None` for dynamic supply. `Some` fixes the supply with `pre_migration_token_supply` and `post_migration_token_supply`: post is at most pre, both cover what the curve needs, pre also covers a 25% swap buffer, and `leftover_receiver` must be set. |
 | `locked_vesting` | `LockedVestingParams` | Base token vesting for the creator after migration: `amount_per_period`, `cliff_duration_from_migration_time`, `frequency`, `number_of_period`, `cliff_unlock_amount`. All zero for none. When set, `frequency` and the total are above zero. |
 
 Fees:
@@ -260,7 +260,7 @@ Creates a transfer hook pool from a transfer hook config. `client.creator.create
 
 ### create_virtual_pool_metadata
 
-Stores a public name, website and logo for a pool. Only the pool creator can call it. `client.creator.createPoolMetadata`. Works on both pool types.
+Stores a public name, website and logo for a pool. `creator` and `payer` sign. `client.creator.createPoolMetadata`. Works on both pool types.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -309,7 +309,7 @@ The instructions sysvar, for rate limiter pools and for the first swap with mini
 - Exact out fails when the curve cannot supply the output (`InsufficientLiquidity`, `AmountLeftIsNotZero`).
 - The output after transfer fee is at least `amount_1` (exact in, partial fill), or the input including transfer fee is at most `amount_1` (exact out), else `ExceededSlippage`.
 - On a rate limiter pool, a buy during the limiter window must be the only swap on the pool in its transaction and at most one program deep (`FailToValidateSingleSwapInstruction`).
-- The swap bundled with pool creation pays the minimum fee only when the config enables it, the pool has no earlier swap, there is no referral, the sysvar is passed, the swap is a top level DBC instruction and an earlier instruction in the same transaction created the pool. Otherwise it is charged the normal fee with no error.
+- The swap bundled with pool creation pays the minimum fee only when the config enables it, the pool has no earlier swap, there is no referral, the sysvar is passed, the swap is a top level DBC instruction and an earlier top level DBC instruction in the same transaction created the pool. Otherwise it is charged the normal fee with no error.
 - The swap that reaches the migration threshold completes the curve. The base vault must then cover the migration amount, accrued base fees and locked vesting (`InsufficientLiquidityForMigration`). The pool moves to `PostBondingCurve` when the config has locked vesting, otherwise to `LockedVesting`.
 
 Emits `EvtSwap`, `EvtSwap2`, `EvtSwap3` and, on completion, `EvtCurveComplete`.
@@ -470,11 +470,11 @@ Creates the DAMM v2 pool from a completed curve. Anyone can call it. `client.mig
 
 #### Remaining Accounts
 
-Index `0`: the DAMM v2 config (`MissingPoolConfigInRemainingAccount`). Its pool creator authority is the DBC pool authority, and for fixed fee options it must match the fee, with no scheduler (`InvalidConfigAccount`). The [index page](/developer-guides/dbc#damm-fee-config-keys) lists the configs.
+Index `0`: the DAMM v2 config (`MissingPoolConfigInRemainingAccount`). Its pool creator authority is the DBC pool authority, and for fixed fee options it must match the fee (`InvalidMigrationFeeOption`), with no scheduler (`InvalidConfigAccount`). The [index page](/developer-guides/dbc#damm-fee-config-keys) lists the configs.
 
 #### Checks and Effects
 
-The curve is complete (`PoolIsIncompleted`), the pool is in `LockedVesting` and the config uses DAMM v2. The side with more liquidity gets the first position. The program locks the permanent and vesting liquidity, hands the position NFTs to their owners and burns unused base tokens. With fixed supply the burn stops at the difference between pre and post migration supply. The instruction emits no DBC event.
+The curve is complete and the pool is in `LockedVesting` (`NotPermitToDoThisAction`), and the config uses DAMM v2. The side with more liquidity gets the first position. The program locks the permanent and vesting liquidity, hands the position NFTs to their owners and burns unused base tokens. With fixed supply the burn stops at the difference between pre and post migration supply. The instruction emits no DBC event.
 
 On a version `1` config with a base transfer fee, or a quote mint with a non-zero transfer fee or a live transfer fee config authority, it deposits transfer-fee-excluded amounts and scales the smaller-fee side to hold the migration price. A legacy config (`version` `0`) fails while the quote mint's transfer fee is non-zero (`QuoteMintHasNonZeroTransferFee`).
 
