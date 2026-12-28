@@ -56,15 +56,17 @@ export const useSweep = ({ value, set, min = 0, max, rest = max, step = 1, ms = 
   };
 };
 
-// Loads figures from the public APIs when the page opens. read turns the answers into what the chart draws, and throws when a figure is missing.
-export const useApi = (urls, read) => {
+// Loads figures when the page opens. A request is a URL, or [url, body] to send JSON. read turns the answers into what the chart draws, and throws when a figure is missing.
+export const useApi = (requests, read) => {
   const [state, setState] = useState({});
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const stop = new AbortController();
     setState({});
-    Promise.all(urls.map(async (url) => {
-      const answer = await fetch(url, { signal: stop.signal });
+    Promise.all(requests.map(async (request) => {
+      const [url, body] = [request].flat();
+      const post = body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+      const answer = await fetch(url, { signal: stop.signal, ...post });
       if (!answer.ok) throw new Error(`${url} answered ${answer.status}`);
       return answer.json();
     }))
