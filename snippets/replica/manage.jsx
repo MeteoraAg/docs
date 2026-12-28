@@ -1,9 +1,9 @@
 // Managing an open DLMM position and setting alerts on it.
-import { PRICE, priceAt } from "/snippets/replica/chart.jsx";
+import { DEPTH, PRICE, priceAt } from "/snippets/replica/chart.jsx";
 import { NoPositions, PoolPage, PositionForm, PositionsTable } from "/snippets/replica/dlmm.jsx";
 import { Icon } from "/snippets/replica/icons.jsx";
 import { Replica } from "/snippets/replica/player.jsx";
-import { AmountField, Button, Divider, Hint, PriceField, Segmented, StrategyIcon, Toggle, Token, num, tw, usd } from "/snippets/replica/ui.jsx";
+import { AmountField, Button, Divider, Hint, Segmented, StrategyIcon, Toggle, Token, num, tw, usd } from "/snippets/replica/ui.jsx";
 
 const X = "#5C3AD4";
 const Y = "#06AED4";
@@ -11,6 +11,7 @@ const Y = "#06AED4";
 // Line icons that only these screens use.
 const PATHS = {
   close: "M18 6 6 18M6 6l12 12",
+  copy: "M7.5 3h7.1c2.24 0 3.36 0 4.216.436a4 4 0 0 1 1.748 1.748C21 6.04 21 7.16 21 9.4v7.1M6.2 21h8.1c1.12 0 1.68 0 2.108-.218a2 2 0 0 0 .874-.874c.218-.428.218-.988.218-2.108V9.7c0-1.12 0-1.68-.218-2.108a2 2 0 0 0-.874-.874C15.98 6.5 15.42 6.5 14.3 6.5H6.2c-1.12 0-1.68 0-2.108.218a2 2 0 0 0-.874.874C3 8.02 3 8.58 3 9.7v8.1c0 1.12 0 1.68.218 2.108a2 2 0 0 0 .874.874C4.52 21 5.08 21 6.2 21z",
   plus: "M5 12h14M12 5v14",
   minus: "M5 12h14",
   down: "m6 9 6 6 6-6",
@@ -40,24 +41,28 @@ const Spin = ({ color = "#f76727" }) => <span className={tw("size-4 shrink-0 ani
 const binRange = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 // The app's bin chart. "share" colors part of each bin, the rest is what stays in the position.
-const Bins = ({ from, to, window: kept, share = 1, height = 130, dashed }) => {
+// "held" is what a bin holds and "added" is a new deposit, drawn lighter on top of it.
+const Bins = ({ from, to, window: kept, share = 1, height = 130, dashed, held = () => 1, added = () => 0 }) => {
   const bins = binRange(from, to);
   const pitch = 363 / bins.length;
   const width = pitch * 0.72;
   const floor = height - 32;
-  const full = floor / 1.8;
+  const unit = floor / 1.8 / Math.max(...bins.map((bin) => held(bin) + added(bin)));
   const poolInView = from <= 0 && to >= 0;
   const x = (0.5 - from) * pitch;
   return (
     <svg width="363" height={height} viewBox={`0 0 363 ${height}`} fontFamily="Inter, sans-serif">
       {bins.map((bin, i) => {
         const selected = !kept || (bin >= kept[0] && bin <= kept[1]);
+        const full = held(bin) * unit;
+        const extra = added(bin) * unit;
         const part = selected ? full * share : 0;
         const left = i * pitch + (pitch - width) / 2;
         return (
           <g key={bin}>
             {part < full && <rect x={left} y={floor - full + part} width={width} height={full - part} rx={Math.min(5, width / 2)} fill="#30314F" />}
             {part > 0 && <rect className="replica-move" x={left} y={floor - full} width={width} height={part} rx={Math.min(5, width / 2)} fill={bin > 0 ? X : Y} />}
+            {extra > 0 && <rect x={left} y={floor - full - extra} width={width} height={extra} rx={Math.min(5, width / 2)} fill={bin > 0 ? "rgba(111, 97, 192, 0.2)" : "rgba(6, 174, 212, 0.2)"} />}
           </g>
         );
       })}
@@ -166,32 +171,78 @@ const PanelTabs = ({ value }) => (
   </div>
 );
 
-const AddTab = ({ p }) => (
-  <div className={tw("flex flex-col")}>
-    <GraphLegend />
-    <Bins from={p.from} to={p.to} height={142} dashed />
-    <Slider at={[0, 1]} />
-    <div className={tw("flex flex-col gap-2.5 pt-3")}>
-      {[["min", "Min Price", p.from], ["max", "Max Price", p.to]].map(([id, label, bin]) => <PriceField key={id} id={`add-${id}`} label={label} value={num(priceAt(bin))} percent={`${num((1.001 ** bin - 1) * 100)}%`} />)}
+// The pool's liquidity over the position's range, with the bin at the pool price after it.
+const PoolLiquidity = ({ from, to }) => {
+  const bins = [...binRange(from, to), 0];
+  const pitch = 363 / bins.length;
+  return (
+    <svg width="363" height="80" viewBox="0 0 363 80" fontFamily="Inter, sans-serif">
+      {bins.map((bin, i) => {
+        const h = (DEPTH[bin + 47] ?? DEPTH[0]) * 1.3;
+        return <rect key={bin} x={(i + 0.14) * pitch} y={49 - h} width={pitch * 0.72} height={h} fill={bin ? "#434360" : "#2A2A3C"} />;
+      })}
+      {[0, 1, 2, 3, 4].map((i) => <text key={i} x={[0, 91, 181.5, 272, 363][i]} y="71" textAnchor={i === 0 ? "start" : i === 4 ? "end" : "middle"} fontSize="12" fill="#8585A1">{num(priceAt(bins[Math.round(((bins.length - 1) * i) / 4)]))}</text>)}
+    </svg>
+  );
+};
+
+// A price of the position's range, which can't be changed.
+const RangeField = ({ label, bin }) => (
+  <div className={tw("flex flex-col space-y-1.5")}>
+    <div className={tw("ml-0.5 flex items-center gap-1")}>
+      <span className={tw("text-xs font-medium text-v2-text-secondary")}>{label}</span>
+      <span className={tw("p-0.5 text-v2-text-secondary")}><Glyph n="copy" w={12} /></span>
     </div>
-    <Divider />
-    <div className={tw("flex flex-col gap-2")}>
-      <div className={tw("flex items-center justify-between")}>
-        <span className={tw("text-sm font-medium text-v2-text-primary")}>Amount</span>
-        <span className={tw("flex items-center gap-1.5 text-xs font-medium text-v2-text-primary")}><Toggle on />Auto-Fill</span>
-      </div>
-      <AmountField id="add-sol" t="SOL" value="" balance="22.14" />
-      <AmountField id="add-usdc" t="USDC" value="" balance="1,120.14" />
+    <div className={tw("flex h-10 flex-row items-stretch overflow-hidden rounded-lg border border-v2-border-secondary text-xsm font-medium text-v2-text-primary")}>
+      <div className={tw("flex flex-1 items-center bg-v2-base-1 px-3 opacity-50")}>{num(priceAt(bin))}</div>
+      <div className={tw("w-px bg-v2-border-secondary")} />
+      <div className={tw("flex flex-[0.6] min-w-[60px] items-center bg-v2-base-1 px-3 opacity-50")}>{num((1.001 ** bin - 1) * 100)}%</div>
     </div>
-    <Divider className="mt-4 mb-3" />
-    <div className={tw("flex flex-col gap-2")}>
-      <Hint offset="underline-offset-2" className="self-start text-sm font-medium text-v2-text-primary decoration-v2-text-secondary">Strategy</Hint>
-      <Segmented id="add-strategy" options={["Spot", "Curve", "Bid Ask"]} value="Spot" icons={(o, on) => <StrategyIcon shape={o} on={on} />} />
-    </div>
-    <Divider />
-    <Button variant="disabled" className="w-full">Add Liquidity</Button>
   </div>
 );
+
+// The USDC that a deposit puts in one bin of the position's range. Curve puts more in the bins closer to the pool price.
+const deposit = (amount, shape, bin) => (shape === "Curve" ? (amount * (bin + 53)) / 861 : amount / 41);
+
+const AddTab = ({ s, p, wallet }) => {
+  const amount = parseFloat(s.add) || 0;
+  return (
+    <div className={tw("flex flex-col")}>
+      <div data-r="add-graph" className={tw("flex flex-col space-y-3")}>
+        <div>
+          <GraphLegend />
+          <Bins from={p.from} to={p.to} height={142} dashed held={p.held} added={(bin) => deposit(amount, s.addShape, bin)} />
+        </div>
+        <PoolLiquidity from={p.from} to={p.to} />
+      </div>
+      <div className={tw("mt-3 flex flex-col gap-3 pt-1")}>
+        <div className={tw("flex flex-col gap-2.5")}>
+          <RangeField label="Min Price" bin={p.from} />
+          <RangeField label="Max Price" bin={p.to} />
+        </div>
+        <span className={tw("flex items-center gap-1 text-xs font-medium text-v2-text-primary")}><Hint offset="underline-offset-2" className="ml-0.5 font-normal text-v2-text-secondary">Total Bins:</Hint>{p.to - p.from + 1}</span>
+      </div>
+      <Divider />
+      <div data-r="add-form" className={tw("flex flex-col")}>
+        <div className={tw("flex flex-col gap-2")}>
+          <div className={tw("flex items-center justify-between")}>
+            <span className={tw("text-sm font-medium text-v2-text-primary")}>Amount</span>
+            <span className={tw("flex items-center gap-1.5 text-xs font-medium text-v2-text-secondary opacity-50")}><Toggle />Auto-Fill</span>
+          </div>
+          <div className={tw("opacity-60")}><AmountField id="add-sol" t="SOL" value="" balance={wallet[0]} /></div>
+          <div className={tw(s.busy ? "opacity-60" : "")}><AmountField id="add-usdc" t="USDC" value={s.add} worth={amount} balance={wallet[1]} active={s.focus === "usdc"} /></div>
+        </div>
+        <Divider className="mt-4 mb-3" />
+        <div className={tw("flex flex-col gap-2")}>
+          <Hint offset="underline-offset-2" className="self-start text-sm font-medium text-v2-text-primary decoration-v2-text-secondary">Strategy</Hint>
+          <Segmented id="add-strategy" options={["Spot", "Curve", "Bid Ask"]} value={s.addShape} icons={(o, on) => <StrategyIcon shape={o} on={on} />} />
+        </div>
+        <Divider />
+        <Button id="add-liquidity" variant={amount && !s.busy ? "primary" : "disabled"} className="mt-4 mb-1 w-full">{s.busy ? <><Spin />{s.busy}</> : "Add Liquidity"}</Button>
+      </div>
+    </div>
+  );
+};
 
 const Row = ({ label, children }) => (
   <div className={tw("flex justify-between flex-row gap-1")}>
@@ -204,7 +255,7 @@ const RebalanceTab = ({ s, p }) => (
   <div className={tw("flex flex-col")}>
     <div data-r="graph">
       <GraphLegend />
-      <Bins from={p.from} to={p.to} />
+      <Bins from={p.from} to={p.to} held={p.held} />
     </div>
     <div className={tw("flex flex-col space-y-1")}>
       <p className={tw("m-0 text-xs text-v2-text-secondary leading-relaxed")}>Adjusts liquidity and claims fees, centering the Active Bin (Current Price) within the new price range</p>
@@ -357,14 +408,14 @@ const WithdrawTab = ({ s, p }) => {
 // Height of the summary, after which the tab bar sticks to the top of the panel.
 const SUMMARY = 196;
 
-const Panel = ({ s, p }) => (
+const Panel = ({ s, p, wallet }) => (
   <div data-r="panel" className={`${tw("absolute inset-y-0 right-2 h-full z-10 rounded-lg overflow-hidden w-[calc(100%-6px)] left-1.5")} replica-slide`} style={{ background: "linear-gradient(180deg, rgba(134, 100, 255, 0.8) 0%, rgba(80, 60, 153, 0.35) 55%, rgb(51 38 96) 100%)", padding: 1 }}>
     <div className={tw("w-full h-full bg-v2-base-0 rounded-lg shadow-2xl overflow-hidden")}>
       <div className="replica-move" style={{ transform: `translateY(-${s.scroll}px)` }}>
         <Summary p={p} />
         <div className={`${tw("relative z-20")} replica-move`} style={{ transform: `translateY(${Math.max(0, s.scroll - SUMMARY)}px)` }}><PanelTabs value={s.tab} /></div>
         <div className={tw("py-3 px-4")}>
-          {s.tab === "add-liquidity" && <AddTab p={p} />}
+          {s.tab === "add-liquidity" && <AddTab s={s} p={p} wallet={wallet} />}
           {s.tab === "rebalance" && <RebalanceTab s={s} p={p} />}
           {s.tab === "withdraw" && <WithdrawTab s={s} p={p} />}
         </div>
@@ -374,27 +425,41 @@ const Panel = ({ s, p }) => (
 );
 
 const EMPTY_FORM = { sol: "", focus: "", shape: "Spot", from: -34, to: 34, wallet: ["22.14", "1,120.14"] };
+const BEFORE_ADD = ["22.14", "1,220.14"];
 const HALF_OUT = ["23.14", "1,180.13"];
 const ALL_OUT = ["23.16", "1,299.93"];
 
 const position = (s) =>
-  !s.rebalanced ? { from: -52, to: -12, sol: 0, usdc: 240, fees: 1.84, pnl: 1.84, out: true }
+  !s.rebalanced ? { from: -52, to: -12, sol: 0, usdc: s.added ? 240 : 140, fees: 1.84, pnl: 1.84, out: true, held: (bin) => deposit(140, "Spot", bin) + (s.added ? deposit(100, "Curve", bin) : 0) }
     : { from: -20, to: 20, sol: s.half ? 0.998 : 1.996, usdc: s.half ? 59.99 : 119.98, fees: 0, pnl: 1.44 };
 
 export const dlmmManageScene = {
-  label: "Rebalancing, withdrawing from and closing a DLMM position",
-  initial: { panel: false, tab: "add-liquidity", scroll: 0, rebalanced: false, shape: "Spot", side: "", pct: 100, zap: false, half: false, closed: false, busy: "", toast: null },
+  label: "Adding to, rebalancing, withdrawing from and closing a DLMM position",
+  initial: { panel: false, tab: "add-liquidity", scroll: 0, add: "", addShape: "Spot", focus: "", added: false, rebalanced: false, shape: "Spot", side: "", pct: 100, zap: false, half: false, closed: false, busy: "", toast: null },
   steps: [
     {
-      title: "Open",
+      title: "Open Position",
       caption: "Select a position to open its panel. This one is out of range, so it earns no fees until the price returns.",
       actions: [{ cam: "all", wait: 600 }, { cam: "bottom", wait: 700 }, { to: "position", click: true, set: { panel: true }, wait: 700 }, { cam: "summary", wait: 2600 }],
     },
     {
-      title: "Rebalance",
+      title: "Add Liquidity",
+      caption: "Enter an amount and choose a strategy for it. Your range stays as it is. This one is below the pool price, so it takes only USDC.",
+      actions: [
+        { set: { scroll: 300 }, wait: 600 }, { cam: "add-form" },
+        { to: "add-usdc", click: true, set: { focus: "usdc" }, type: ["add", "100"], wait: 300 },
+        { to: "add-strategy-Curve", click: true, set: { focus: "", addShape: "Curve" }, wait: 400 },
+        { set: { scroll: 196 }, wait: 300 }, { cam: "add-graph", wait: 1600 },
+        { set: { scroll: 300 }, wait: 300 }, { cam: "add-form" },
+        { to: "add-liquidity", click: true, set: { busy: "Adding Liquidity..." }, wait: 600 },
+        { set: { busy: "", add: "", added: true, scroll: 0, toast: ["Added Liquidity into position", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "summary", wait: 600 },
+      ],
+    },
+    {
+      title: "Rebalance Position",
       caption: "Rebalance centers the range on the pool price and claims your fees. Check the new position before you confirm.",
       actions: [
-        { to: "panel-rebalance", click: true, set: { tab: "rebalance" }, wait: 300 },
+        { set: { toast: null }, wait: 300 }, { to: "panel-rebalance", click: true, set: { tab: "rebalance" }, wait: 300 },
         { set: { scroll: 230 }, wait: 600 }, { cam: "new-range", wait: 500 },
         { set: { scroll: 520 }, wait: 600 }, { cam: "breakdown", wait: 500 },
         { to: "rebalance", click: true, set: { busy: "Rebalancing..." }, wait: 600 },
@@ -402,7 +467,7 @@ export const dlmmManageScene = {
       ],
     },
     {
-      title: "Withdraw",
+      title: "Withdraw Liquidity",
       caption: "Pick how much to take out. USDC only and SOL only limit the withdrawal to one side of the pool price.",
       actions: [
         { set: { toast: null, tab: "withdraw", scroll: 200 }, wait: 600 }, { cam: "withdraw-controls" },
@@ -413,7 +478,7 @@ export const dlmmManageScene = {
       ],
     },
     {
-      title: "Close",
+      title: "Close Position",
       caption: "At 100%, turn on Zap Out to receive one token. The position closes and its rent comes back to you.",
       actions: [
         { set: { toast: null, scroll: 200 }, wait: 600 }, { cam: "withdraw-controls" },
@@ -426,14 +491,14 @@ export const dlmmManageScene = {
   ],
   render: (s) => {
     const p = position(s);
-    const wallet = s.closed ? ALL_OUT : s.half ? HALF_OUT : EMPTY_FORM.wallet;
+    const wallet = s.closed ? ALL_OUT : s.half ? HALF_OUT : s.added ? EMPTY_FORM.wallet : BEFORE_ADD;
     return (
       <PoolPage
         toast={s.toast}
         balance={wallet[0]}
         tab="Create Position"
         form={<PositionForm s={{ ...EMPTY_FORM, wallet }} />}
-        panel={s.panel && <Panel s={s} p={p} />}
+        panel={s.panel && <Panel s={s} p={p} wallet={wallet} />}
         bottom={s.closed ? <NoPositions /> : <PositionsTable positions={[{ ...p, age: "2 days ago", shape: "Spot" }]} fees={p.fees} selected={s.panel} />}
       />
     );

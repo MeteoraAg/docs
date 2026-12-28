@@ -739,7 +739,7 @@ export const exchangeScene = {
       actions: [{ cam: "all", wait: 900 }, { cam: "discovery", wait: 600 }, { to: "cat-Most Held", click: true, set: { cat: "Most Held" }, wait: 900 }, { to: "cat-Trending", click: true, set: { cat: "Trending" }, wait: 600 }, { to: "row-NOVA", click: true, set: { token: "NOVA" }, wait: 1000 }],
     },
     {
-      title: "Read",
+      title: "Analyze",
       caption: "The header shows the key numbers. The chart sits next to the order book built from DLMM liquidity.",
       actions: [{ cam: "header", wait: 2200 }, { cam: "chart", wait: 1600 }, { cam: "book", wait: 2000 }],
     },
@@ -814,12 +814,12 @@ export const exchangeLimitScene = {
       actions: [{ cam: "all", wait: 900 }, { cam: "trade", wait: 300 }, { to: "mode-Limit", click: true, set: { mode: "Limit" }, wait: 700 }, { to: "preset-1", click: true, set: { amount: "1", price: "0.14553" }, wait: 900 }, { cam: "price-area", wait: 1500 }],
     },
     {
-      title: "Price",
+      title: "Single Price",
       caption: "Type the price you want to pay. The line on the chart follows.",
       actions: [{ cam: "price-area", wait: 300 }, { to: "price", click: true, set: { price: "", typing: true }, wait: 200 }, { type: ["price", "0.1540"], wait: 300 }, { set: { typing: false }, wait: 1000 }, { cam: "chart", wait: 2600 }],
     },
     {
-      title: "Range",
+      title: "Price Range",
       caption: "Price Range spreads the order between two prices. The summary shows how many bins it uses.",
       actions: [{ cam: "price-area", wait: 200 }, { to: "pricemode-Price Range", click: true, set: { priceMode: "Price Range", price: "0.1463", max: "0.154" }, wait: 1500 }, { cam: "chart", wait: 1600 }, { cam: "summary", wait: 1900 }],
     },

@@ -23,16 +23,24 @@ const Radio = ({ on, size = 20, color }) => (
   </svg>
 );
 
-const Footer = ({ changed, reset }) => (
+const Footer = ({ changed, reset, className = "" }) => (
   <div className={tw("shrink-0 py-2 px-3 bg-v2-base-0 border-t border-v2-border-secondary")}>
     <div className={tw("flex gap-2")}>
       {reset && <Button variant="neutral" className="flex-[1]">Reset</Button>}
-      <Button id="save" variant={changed ? "primary" : "secondary"} className="flex-[4] w-full">{changed ? "Save" : "Close"}</Button>
+      <Button id="save" variant={changed ? "primary" : "secondary"} className={`flex-[4] w-full ${className}`}>{changed ? "Save" : "Close"}</Button>
     </div>
   </div>
 );
 
 const Heading = ({ children }) => <div className={tw("text-v2-text-primary text-sm font-medium")}>{children}</div>;
+const Explainer = ({ title, children }) => (
+  <div className={tw("relative grid w-full gap-y-1 gap-x-2.5 p-3 bg-v2-blue-opacity1 rounded-lg items-center text-sm text-v2-blue-primary")} style={{ gridTemplateColumns: "14px 1fr" }}>
+    <InfoMark />
+    <div className={tw("col-start-2 min-h-4 text-xsm font-medium leading-4 mr-4")}>{title}</div>
+    <div className={tw("opacity-80 col-start-2 mr-4 text-xs leading-4")}>{children}</div>
+    <span className={tw("absolute top-3.5 right-3.5")}><CrossMark size={14} /></span>
+  </div>
+);
 const Rule = () => <div className={tw("mt-2 h-px w-full shrink-0 bg-v2-border-tertiary")} />;
 
 const Rpc = ({ s }) => (
@@ -176,12 +184,7 @@ const ApeIn = ({ s }) => {
     <>
       <div className={tw("h-[579px] overflow-hidden")}>
         <div className={`${tw("flex flex-col gap-3 px-3 pb-2")} replica-move`} style={{ transform: `translateY(-${s.scroll}px)` }}>
-          <div className={tw("relative grid w-full gap-y-1 gap-x-2.5 p-3 bg-v2-blue-opacity1 rounded-lg items-center text-sm text-v2-blue-primary")} style={{ gridTemplateColumns: "14px 1fr" }}>
-            <InfoMark />
-            <div className={tw("col-start-2 min-h-4 text-xsm font-medium leading-4 mr-4")}>What is Ape In?</div>
-            <div className={tw("opacity-80 col-start-2 mr-4 text-xs leading-4")}>Create a liquidity position instantly with one token and one click—using your preferred settings.</div>
-            <span className={tw("absolute top-3.5 right-3.5")}><CrossMark size={14} /></span>
-          </div>
+          <Explainer title="What is Ape In?">Create a liquidity position instantly with one token and one click—using your preferred settings.</Explainer>
           <div data-r="ape-amount" className={tw("flex flex-col gap-1.5")}>
             <Heading>Amount</Heading>
             <div className={tw("flex flex-col gap-2")}>
@@ -253,7 +256,70 @@ const ApeIn = ({ s }) => {
   );
 };
 
-const BODIES = { RPC: Rpc, Transaction, DLMM: Dlmm, "Ape In": ApeIn };
+const ZapOut = ({ s }) => (
+  <>
+    <div className={tw("flex flex-col gap-3 px-3 pb-2")}>
+      <Explainer title="What is Zap Out?">Zap Out enables you to instantly withdraw liquidity and swap to your preferred token in a single action.</Explainer>
+      <div data-r="receive" className={tw("flex flex-col gap-2")}>
+        <Heading>Token To Receive</Heading>
+        <Segmented id="receive" options={["SOL", "USDC"]} value={s.receive} icons={(o) => <Token t={o} size={20} />} />
+      </div>
+      <div data-r="zap-slippage" className={tw("flex flex-col gap-2")}>
+        <div className={tw("flex items-center gap-1.5")}><Heading>Swap Slippage</Heading><span className={tw("text-v2-text-secondary")}><Icon n="info" w={14} /></span></div>
+        <div data-r="zap-input" className={tw(`flex items-center justify-between gap-2 pl-4 pr-3 py-3 rounded-lg border bg-v2-base--1 ${s.focus === "zap" ? "border-v2-accent-500" : "border-v2-border-secondary"}`)}>
+          <span className={tw("text-xsm font-medium text-v2-text-secondary")}>Swap Slippage</span>
+          <span className={tw("flex gap-0.5 text-xsm font-medium text-v2-text-primary")}><span>{s.zap}</span><span>%</span></span>
+        </div>
+      </div>
+    </div>
+    <Footer reset changed={s.receive !== "SOL" || s.zap !== "0.4"} />
+  </>
+);
+
+const SettingHint = ({ children }) => <Hint offset="underline-offset-2" className="w-fit text-sm font-medium leading-5 text-v2-text-primary decoration-v2-text-secondary">{children}</Hint>;
+
+const QuickCreate = ({ s }) => (
+  <>
+    <div className={tw("flex flex-col gap-4 px-3")}>
+      <Explainer title="What is Quick Create?">Create a pool quickly with configurable preset parameters.</Explainer>
+      <div data-r="quick-type" className={tw("flex flex-col gap-3")}>
+        <div className={tw("text-sm font-semibold leading-5 text-title")}>Standard Pool</div>
+        <div className={tw("flex w-fit rounded-lg bg-v2-base-1 p-1 text-xsm font-medium")}>
+          {["DLMM", "DAMM V2"].map((o, i) => (
+            <div key={o} className={tw(`flex h-8 items-center justify-center whitespace-nowrap border px-3 leading-none ${i ? "border-transparent text-v2-text-tertiary" : "border-v2-accent-500 bg-v2-accent-tint-100 text-v2-text-primary"}`)} style={{ borderRadius: 6 }}>{o}</div>
+          ))}
+        </div>
+      </div>
+    </div>
+    <div className={tw("flex flex-col gap-4 px-3 pb-2 pt-4")}>
+      <div data-r="quick-quote" className={tw("flex flex-col gap-2")}>
+        <SettingHint>Quote Token</SettingHint>
+        <div className={tw("flex h-[52px] items-center justify-between gap-3 rounded-lg border border-v2-border-secondary bg-v2-base-1 px-4")}>
+          <div className={tw("flex min-w-0 items-center gap-3")}>
+            <Token t="SOL" size={28} />
+            <span className={tw("text-sm font-normal leading-5 text-v2-text-primary")}>SOL</span>
+            <span className={tw("text-xs font-normal leading-4 text-v2-text-secondary")}>So11...1112</span>
+          </div>
+          <span className={tw("text-v2-text-tertiary")}><Lucide size={24}><path d="m6 9 6 6 6-6" /></Lucide></span>
+        </div>
+      </div>
+      <div data-r="quick-fee" className={tw("flex flex-col gap-2")}>
+        <SettingHint>Fee Collection Mode</SettingHint>
+        <div className={tw("flex w-full rounded-lg bg-v2-base--2 p-1 text-[13px] font-normal")}>
+          {[["Quote", "quote"], ["Base + Quote", "base-quote"]].map(([o, icon]) => (
+            <div key={o} data-r={`quick-fee-${o}`} className={tw(`flex h-8 flex-1 items-center justify-center gap-1.5 px-3 leading-none ${o === s.fee ? "bg-v2-gray-300 text-white" : "text-v2-text-tertiary"}`)} style={{ borderRadius: 4 }}>
+              <span className={tw(o === s.fee ? "flex" : "flex opacity-40 grayscale")}><img src={`/assets/replica/${icon}.svg`} alt="" style={{ width: 18, height: 18 }} /></span>
+              {o}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+    <Footer changed={s.fee !== "Base + Quote"} className="font-semibold" />
+  </>
+);
+
+const BODIES = { RPC: Rpc, Transaction, DLMM: Dlmm, "Ape In": ApeIn, "Zap Out": ZapOut, "Quick Create": QuickCreate };
 
 const SettingsDialog = ({ s }) => {
   const Body = BODIES[s.tab];
@@ -281,8 +347,8 @@ const SettingsDialog = ({ s }) => {
 const openOn = (tab) => [{ cam: "all" }, { to: "settings", click: true, set: { tab: "RPC" }, wait: 300 }, { to: `tab-${tab}`, click: true, set: { tab }, wait: 300 }];
 
 export const settingsScene = {
-  label: "Changing your RPC, transaction, DLMM and Ape In settings",
-  initial: { tab: "", rpc: "Triton RPC Pool 1", mode: "Mixed", level: "Ultra", exact: false, cap: "0.008", focus: "", swap: "0.5", impact: "2", amount: "0.1", strategy: "Spot", range: "Custom", scroll: 0 },
+  label: "Changing your RPC, transaction, DLMM, Ape In, Zap Out and Quick Create settings",
+  initial: { tab: "", rpc: "Triton RPC Pool 1", mode: "Mixed", level: "Ultra", exact: false, cap: "0.008", focus: "", swap: "0.5", impact: "2", amount: "0.1", strategy: "Spot", range: "Custom", scroll: 0, receive: "SOL", zap: "0.4", fee: "Base + Quote" },
   steps: [
     {
       title: "RPC",
@@ -290,34 +356,29 @@ export const settingsScene = {
       actions: [{ to: "settings", click: true, set: { tab: "RPC" }, wait: 500 }, { cam: "rpc", wait: 1200 }, { to: "rpc-Helius RPC 1", click: true, set: { rpc: "Helius RPC 1" }, wait: 1000 }, { to: "rpc-Triton RPC Pool 1", click: true, set: { rpc: "Triton RPC Pool 1" }, wait: 700 }],
     },
     {
-      title: "Broadcasting",
-      caption: "Choose how transactions are sent: with a priority fee, as a Jito bundle or both.",
-      actions: [{ to: "tab-Transaction", click: true, set: { tab: "Transaction" }, wait: 400 }, { cam: "broadcast", wait: 900 }, { to: "mode-Priority Fee", click: true, set: { mode: "Priority Fee" }, wait: 900 }, { to: "mode-Jito Only", click: true, set: { mode: "Jito Only" }, wait: 900 }, { to: "mode-Mixed", click: true, set: { mode: "Mixed" }, wait: 700 }],
+      title: "Transaction Broadcasting",
+      caption: "Choose how transactions are sent: with a priority fee, as a Jito bundle or both. Then pick a priority level and cap the fee, or set an exact one.",
+      actions: [{ to: "tab-Transaction", click: true, set: { tab: "Transaction" }, wait: 400 }, { cam: "broadcast", wait: 700 }, { to: "mode-Priority Fee", click: true, set: { mode: "Priority Fee" }, wait: 800 }, { to: "mode-Jito Only", click: true, set: { mode: "Jito Only" }, wait: 800 }, { to: "mode-Mixed", click: true, set: { mode: "Mixed" }, wait: 500 }, { cam: "fee-mode", wait: 300 }, { to: "fee-Exact Fee", click: true, set: { exact: true }, wait: 800 }, { to: "fee-Max Cap", click: true, set: { exact: false }, wait: 300 }, { cam: "cap", to: "cap-input", click: true, set: { focus: "cap" } }, { type: ["cap", "0.005"], wait: 500 }, { to: "save", click: true, set: { tab: "", focus: "" }, wait: 200 }],
     },
     {
-      title: "Fees",
-      caption: "Pick a priority level. Max Cap limits what you pay in fees, while Exact Fee always pays your number.",
-      actions: [{ cam: "fee-mode", wait: 400 }, { to: "fee-Exact Fee", click: true, set: { exact: true }, wait: 800 }, { to: "fee-Max Cap", click: true, set: { exact: false }, wait: 300 }, { cam: "cap", to: "cap-input", click: true, set: { focus: "cap" } }, { type: ["cap", "0.005"], wait: 500 }, { to: "save", click: true, set: { tab: "", focus: "" }, wait: 200 }],
-    },
-    {
-      title: "DLMM",
+      title: "DLMM Settings",
       caption: "Set how far the price may move before a DLMM transaction fails. Dynamic adjusts liquidity slippage for you.",
       actions: [...openOn("DLMM"), { cam: "swap", wait: 200 }, { to: "swap-1%", click: true, set: { swap: "1" }, wait: 500 }, { cam: "impact" }, { to: "impact-1%", click: true, set: { impact: "1" }, wait: 500 }, { to: "save", click: true, set: { tab: "" } }],
     },
     {
-      title: "Ape In",
-      caption: "Ape In opens a position in one click. Start with the amount of SOL it uses.",
-      actions: [...openOn("Ape In"), { cam: "ape-amount", wait: 600 }, { to: "ape-input", click: true, set: { focus: "amount" } }, { type: ["amount", "0.5"], wait: 1200 }, { set: { focus: "" } }],
+      title: "Ape In Settings",
+      caption: "Ape In opens a position in one click. Set how much SOL it uses, the strategy and how many bins to cover on each side of the current price.",
+      actions: [...openOn("Ape In"), { cam: "ape-amount", wait: 500 }, { to: "ape-input", click: true, set: { focus: "amount" } }, { type: ["amount", "0.5"], wait: 800 }, { set: { focus: "", scroll: 387 }, cam: "dialog", wait: 500 }, { cam: "ape-strategy", to: "strategy-Curve", click: true, set: { strategy: "Curve" }, wait: 1000 }, { cam: "ape-range", to: "range-Quote Only", click: true, set: { range: "Quote Only" }, wait: 1000 }, { to: "range-Custom", click: true, set: { range: "Custom" }, wait: 500 }, { to: "save", click: true, set: { tab: "" }, wait: 200 }],
     },
     {
-      title: "Range",
-      caption: "Choose the strategy and how many bins to cover on each side of the current price.",
-      actions: [{ set: { scroll: 370 }, cam: "dialog", wait: 700 }, { cam: "ape-strategy", to: "strategy-Curve", click: true, set: { strategy: "Curve" }, wait: 1100 }, { cam: "ape-range", to: "range-Quote Only", click: true, set: { range: "Quote Only" }, wait: 1100 }, { to: "range-Custom", click: true, set: { range: "Custom" }, wait: 500 }],
+      title: "Zap Out Settings",
+      caption: "Zap Out withdraws your liquidity and swaps it into one token. Choose SOL or USDC, and how much slippage to allow on the swap.",
+      actions: [...openOn("Zap Out"), { cam: "receive", wait: 500 }, { to: "receive-USDC", click: true, set: { receive: "USDC" }, wait: 1000 }, { cam: "zap-slippage", to: "zap-input", click: true, set: { focus: "zap" } }, { type: ["zap", "0.5"], wait: 800 }, { to: "save", click: true, set: { tab: "", focus: "" }, wait: 200 }],
     },
     {
-      title: "Save",
-      caption: "Save keeps your choices and closes the dialog. Ape In uses them from your next click.",
-      actions: [{ cam: "dialog", wait: 900 }, { to: "save", click: true, set: { tab: "" }, wait: 500 }, { cam: "all", wait: 1800 }],
+      title: "Quick Create Settings",
+      caption: "Quick Create fills in a new pool for you. Pick the pool type, the quote token and the tokens you collect fees in, then save.",
+      actions: [...openOn("Quick Create"), { cam: "quick-type", wait: 1100 }, { cam: "quick-quote", wait: 1000 }, { cam: "quick-fee", to: "quick-fee-Quote", click: true, set: { fee: "Quote" }, wait: 1200 }, { cam: "dialog", to: "save", click: true, set: { tab: "" }, wait: 400 }, { cam: "all", wait: 1600 }],
     },
   ],
   render: (s) => (

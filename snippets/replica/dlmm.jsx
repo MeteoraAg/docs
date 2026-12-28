@@ -242,22 +242,22 @@ export const dlmmPositionScene = {
       actions: [{ cam: "all", wait: 900 }, { cam: "amounts", wait: 700 }, { to: "sol", click: true, set: { focus: "sol" }, wait: 300 }, { type: ["sol", "2.00"], wait: 1300 }, { set: { focus: "" } }],
     },
     {
-      title: "Strategy",
+      title: "Choose Strategy",
       caption: "Spot spreads liquidity evenly, Curve stacks it near the price and Bid Ask puts more at the edges.",
       actions: [{ cam: "form", wait: 800 }, { to: "strategy-Curve", click: true, set: { shape: "Curve" }, wait: 1400 }, { to: "strategy-Bid Ask", click: true, set: { shape: "Bid Ask" }, wait: 1400 }, { to: "strategy-Spot", click: true, set: { shape: "Spot" }, wait: 1000 }],
     },
     {
-      title: "Range",
+      title: "Set Position Range",
       caption: "Drag either handle, or type a price. Your liquidity earns while the price stays between the two.",
       actions: [{ cam: "range", wait: 500 }, { to: "min-handle", click: true, drag: 72, set: { from: -20 }, wait: 500 }, { to: "max-handle", click: true, drag: -72, set: { to: 20 }, wait: 500 }, { cam: "chart", wait: 1800 }],
     },
     {
-      title: "Create",
+      title: "Create Position",
       caption: "Check the cost, then sign in your wallet. Most of it comes back when you close the position.",
       actions: [{ cam: "form", set: { scroll: 190 }, wait: 900 }, { cam: "submit-area", wait: 1300 }, { to: "submit", click: true, set: { busy: "Creating Position..." }, wait: 1300 }, { set: { busy: "", open: true, scroll: 0, sol: "", wallet: ["22.14", "1,120.14"], toast: ["Liquidity added", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "bottom", wait: 2000 }],
     },
     {
-      title: "Claim",
+      title: "Claim Fees",
       caption: "Fees build up while the price is inside your range. Claim them whenever you like.",
       actions: [{ set: { toast: null, fees: 1.84, pnl: 1.84 }, wait: 900 }, { cam: "bottom", wait: 700 }, { to: "claim", click: true, wait: 700 }, { set: { fees: 0, toast: ["Transactions Completed", "Rewards & fees claimed"] }, wait: 2200 }],
     },

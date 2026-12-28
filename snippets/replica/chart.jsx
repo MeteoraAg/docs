@@ -144,7 +144,7 @@ const PriceTip = ({ x, y = 3, price }) => (
 );
 
 // The pool's liquidity on the left of the pool page.
-const DEPTH = Array.from({ length: 94 }, (_, i) => (i < 9 ? 6 : i < 16 ? 9 : i < 54 ? 26 + (i - 16) * 0.13 : i < 86 ? 55 - (i % 9 === 0 ? 1 : 0) : 34));
+export const DEPTH = Array.from({ length: 94 }, (_, i) => (i < 9 ? 6 : i < 16 ? 9 : i < 54 ? 26 + (i - 16) * 0.13 : i < 86 ? 55 - (i % 9 === 0 ? 1 : 0) : 34));
 
 export const PoolDepth = ({ unit = "USDC/SOL" }) => (
   <svg width="248" height="132" viewBox="0 0 248 132" fontFamily="Inter, sans-serif">

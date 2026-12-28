@@ -405,12 +405,12 @@ export const discoverScene = {
       actions: [{ cam: "type-DLMM", wait: 500 }, { to: "type-DLMM", click: true, set: { type: "DLMM" }, wait: 500 }, { to: "type-All", click: true, set: { type: "All" } }, { to: "filter", click: true, set: { sheet: true }, wait: 300 }, { cam: "filter-top", wait: 300 }, { cam: "filter-ranges", wait: 300 }, { to: "filter-close", click: true, set: { sheet: false } }],
     },
     {
-      title: "Time frame",
-      caption: "Change the time frame to measure fees, volume and swaps over a longer or shorter window.",
+      title: "Timeframe",
+      caption: "Change the timeframe to measure fees, volume and swaps over a longer or shorter window.",
       actions: [{ cam: "controls", wait: 500 }, { to: "time", click: true, set: { menu: true }, wait: 1100 }, { to: "time-24H", click: true, set: { time: "24H", menu: false }, wait: 600 }, { cam: "compare", wait: 1700 }],
     },
     {
-      title: "Compare",
+      title: "Sort",
       caption: "Scroll the table sideways for more columns. Sort by Fees/Active TVL to find the hardest working liquidity.",
       actions: [{ cam: "compare", wait: 600 }, { set: { scroll: 390 }, wait: 1300 }, { to: "sort-Fees/Active TVL", click: true, set: { sort: true }, wait: 2400 }],
     },
