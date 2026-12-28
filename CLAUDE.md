@@ -121,7 +121,17 @@ User guides show the app with animated replicas from `/snippets/replica`, such a
 
 Product pages explain their settings with interactive charts from `/snippets/widgets`, such as `<FeeSplit product="dlmm" />`. Build a new one from the parts in `kit.jsx`. Call those parts as functions, such as `panel(...)`, because Mintlify does not render a component that one snippet imports from another.
 
-Charts look like the Meteora app, which has one dark theme. Their styles are in `/charts.css` and their colors in `kit.jsx`. Token X or the base token is purple (`TOKEN_X`) and sits at the right of the price. Token Y or the quote token is cyan (`TOKEN_Y`) and sits at the left. Other charts use `ORANGE` for the value the page is about and `GRAY` for what it is compared with. Do not write new colors or sizes into a chart.
+Charts look like the Meteora app, which has one dark theme. Their styles are in `/charts.css` and their colors in `kit.jsx`. Token X or the base token is purple (`TOKEN_X`) and sits at the right of the price. Token Y or the quote token is cyan (`TOKEN_Y`) and sits at the left. List token X first in a legend. Do not write new colors or sizes into a chart.
+
+`plot({ look })` draws the plot as the app does:
+
+- `bars`: DLMM bins, with the pool price as a line
+- `squares`: DLMM Pro liquidity, in rows of squares
+- `range`: a DAMM v2 price range, with the share of each token at every price
+- `fee`: a fee schedule, as one stepped line in `FEE`
+- `curve`: a bonding curve or vesting schedule, in `ORANGE` up to now and dashed gray after it
+
+Draw one curve in a fee or curve chart. Put what it is compared with in a number above the chart.
 
 A chart opens on the worked example of its page, so change the numbers in both places.
 
@@ -169,7 +179,7 @@ For feature pages of a product:
 4. What cannot be changed later and what can lose money
 5. Next Steps, with a link to the SDK example
 
-Show each idea once. Use a chart where a setting changes a curve, a split or a timeline, and a diagram where there is a flow.
+Show each idea once. Within a product, each explanation, example, table and chart has one page, and other pages link to it. A card on the overview page may name the benefit in one or two sentences. What is the same for several products, such as applying for a token badge, gets one shared page. Use a chart where a setting changes a curve, a split or a timeline, and a diagram where there is a flow.
 
 Product pages (`core-products`, `helper-products`) are for people who choose, use or pay for the product. Before you add a sentence, check that it changes what a reader would choose, do, pay, earn, risk or trust:
 

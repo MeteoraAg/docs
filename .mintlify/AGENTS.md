@@ -64,7 +64,7 @@ Never edit these by hand. `.github/workflows/sync.yml` writes them.
 
 Do not edit `snippets/replica` or `app-replica.css` either. They copy the live app, which you cannot see.
 
-The charts in `snippets/widgets` open on the worked example of the page they are on. When you change the numbers on a page, pass the same numbers to its chart. Their styles are in `charts.css` and their colors in `snippets/widgets/kit.jsx`, both taken from the Meteora app. Do not write new colors or sizes into a chart.
+The charts in `snippets/widgets` open on the worked example of the page they are on. When you change the numbers on a page, pass the same numbers to its chart. Their styles are in `charts.css` and their colors in `snippets/widgets/kit.jsx`, both taken from the Meteora app. Do not write new colors or sizes into a chart. `plot({ look })` draws DLMM bins (`bars`), DLMM Pro liquidity (`squares`), a DAMM v2 price range (`range`), a fee schedule (`fee`) or a bonding curve or vesting schedule (`curve`). List token X first in a legend and draw one curve in a fee or curve chart.
 
 ## Program Releases
 
@@ -111,7 +111,7 @@ Product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*`):
 6. Limits
 7. Next Steps
 
-Feature pages of a product: what the reader gets, the feature at work in a chart or diagram with a small table of numbers, when to pick it, the settings with their effect and limit, what cannot be changed later, then Next Steps with a link to the SDK example.
+Feature pages of a product: what the reader gets, the feature at work in a chart or diagram with a small table of numbers, when to pick it, the settings with their effect and limit, what cannot be changed later, then Next Steps with a link to the SDK example. Within a product, each explanation, example, table and chart has one page, and other pages link to it. What is the same for several products, such as applying for a token badge, gets one shared page.
 
 Product pages (`core-products`, `helper-products`) are for people who choose, use or pay for the product. Add a sentence only if it changes what a reader would choose, do, pay, earn, risk or trust:
 
