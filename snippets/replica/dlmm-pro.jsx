@@ -407,12 +407,12 @@ export const dlmmProPositionScene = {
   initial: { sol: "", focus: "", shape: "Spot", lo: 10, hi: 10, scroll: 0, busy: "", panel: "", side: "Add", open: false, fees: 0, pnl: 0, toast: null },
   steps: [
     {
-      title: "Amount",
+      title: "Enter Amount",
       caption: "Type the amount of one token. Auto-Fill works out the other from the pool price.",
       actions: [{ cam: "amounts", wait: 700 }, { to: "sol", click: true, set: { focus: "sol" }, wait: 300 }, { type: ["sol", "2.00"], wait: 1700 }, { set: { focus: "" } }],
     },
     {
-      title: "Strategy",
+      title: "Choose Strategy",
       caption: "Pick the shape of your liquidity: Spot, Curve, Bid-Ask or Wave.",
       actions: [{ cam: "form", set: { scroll: 150 }, wait: 700 }, { to: "strategy-Curve", click: true, set: { shape: "Curve" }, wait: 1000 }, { to: "strategy-Bid-Ask", click: true, set: { shape: "Bid-Ask" }, wait: 1000 }, { to: "strategy-Wave", click: true, set: { shape: "Wave" }, wait: 1000 }, { to: "strategy-Spot", click: true, set: { shape: "Spot" }, wait: 600 }],
     },
@@ -422,17 +422,17 @@ export const dlmmProPositionScene = {
       actions: [{ cam: "form", wait: 500 }, { to: "manage", click: true, set: { panel: "strategies" }, wait: 1800 }, { cam: "strategies", wait: 1600 }, { to: "back", click: true, set: { panel: "" }, wait: 500 }],
     },
     {
-      title: "Range",
+      title: "Set Position Range",
       caption: "Drag either handle to set your price range. The position earns fees while the price stays inside it.",
       actions: [{ set: { scroll: 290 }, cam: "range", wait: 700 }, { to: "min-thumb", click: true, drag: 82, set: { lo: 5 }, wait: 600 }, { to: "max-thumb", click: true, drag: -82, set: { hi: 5 }, wait: 1400 }],
     },
     {
-      title: "Create",
+      title: "Create Position",
       caption: "Check the cost, then sign in your wallet. Your new position opens on the right.",
       actions: [{ cam: "form", set: { scroll: 470 }, wait: 1100 }, { to: "submit", click: true, set: { busy: "Creating Position..." }, wait: 1200 }, { set: { busy: "", open: true, panel: "manage", sol: "", scroll: 0, toast: ["Position Created", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "all", wait: 1900 }],
     },
     {
-      title: "Claim",
+      title: "Claim Fees",
       caption: "Fees build up while the price is inside your range. Claim them from the position row.",
       actions: [{ set: { toast: null, fees: 1.84, pnl: 1.84 }, cam: "bottom", wait: 1400 }, { to: "claim", click: true, wait: 700 }, { set: { fees: 0, toast: ["Fees Claimed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 2000 }],
     },

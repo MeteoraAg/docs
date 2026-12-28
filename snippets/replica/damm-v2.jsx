@@ -604,7 +604,7 @@ export const dammPositionScene = {
       actions: [{ cam: "form", wait: 500 }, { to: "submit", click: true, set: { busy: "Creating Position..." }, wait: 1400 }, { set: { busy: "", open: true, sol: "", toast: ["Position created and liquidity deposited!", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] } }, { cam: "bottom", wait: 1500 }, { cam: "all", wait: 1200 }],
     },
     {
-      title: "Claim",
+      title: "Claim Fees",
       caption: "Trading fees build up as people swap. Claim them whenever you like.",
       actions: [{ set: { toast: null, fees: 0.42 }, wait: 300 }, { cam: "bottom", wait: 1500 }, { to: "claim", click: true, wait: 700 }, { set: { fees: 0, toast: ["Rewards Claimed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 800 }, { cam: "all", wait: 1800 }],
     },

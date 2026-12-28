@@ -2,7 +2,7 @@
 title: "Call DBC From Your Program"
 sidebarTitle: "CPI"
 description: "Call DBC from your Solana program: bindings, the accounts to pass and the failures to expect."
-llmsDescription: "Explains DBC Rust CPI integration for programs that call the public Meteora dynamic_bonding_curve program. Covers program ID, enabling Anchor CPI bindings, generated IDL clients, instruction scope, account planning for config, pool, swap, fee claim, and migration flows, event authority accounts, instructions sysvar remaining accounts, first-swap and rate-limiter behavior, Token 2022 token program handling, CPI invariant checks, common failures and best practices."
+llmsDescription: "Explains DBC Rust CPI integration for programs that call the public Meteora dynamic_bonding_curve program. Covers program ID, CPI bindings generated from the IDL with declare_program!, the program crate with the cpi feature, instruction scope, account planning for config, pool, swap, fee claim, and migration flows, event authority accounts, remaining accounts (token badge, instructions sysvar, transfer hook accounts, DAMM v1 migration metadata and DAMM v2 config), first-swap and rate-limiter behavior, Token 2022 token program handling, CPI invariant checks, common failures and best practices."
 ---
 
 Swap, create pools or claim fees from your own Solana program, as part of a larger instruction. This page lists what to pass and what can fail.
@@ -18,14 +18,30 @@ To start from working code, copy the [CPI example](https://github.com/MeteoraAg/
 
 ## Generated Bindings
 
-For a Rust program in the same workspace, enable the DBC program crate with the `cpi` feature. The crate is built on Anchor `1.0.2`:
+Generate CPI bindings from the published [DBC IDL](https://github.com/MeteoraAg/dynamic-bonding-curve-sdk/blob/main/packages/dynamic-bonding-curve/src/idl/dynamic-bonding-curve/idl.json). Save it as `idls/dynamic_bonding_curve.json` in your program crate and declare it with [`declare_program!`](https://www.anchor-lang.com/docs/features/declare-program):
+
+```rust
+use anchor_lang::prelude::*;
+
+declare_program!(dynamic_bonding_curve);
+```
+
+This gives you the `dynamic_bonding_curve::cpi`, `dynamic_bonding_curve::types`, `dynamic_bonding_curve::accounts` and `dynamic_bonding_curve::program` modules. The generated code uses `bytemuck`, so add it to your crate. The CPI example uses the same Anchor version:
+
+```toml
+[dependencies]
+anchor-lang = "1.2.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+```
+
+Pin the IDL version you tested against.
+
+You can also depend on the DBC program crate with the `cpi` feature. The crate is built on Anchor `1.0.2`:
 
 ```toml
 [dependencies]
 dynamic-bonding-curve = { git = "https://github.com/MeteoraAg/dynamic-bonding-curve", package = "dynamic-bonding-curve", rev = "91e696eef6a3764157220f6c104f079b7830fc04", features = ["cpi"] }
 ```
-
-If you are outside the repository, generate bindings from the published IDL and pin the IDL version you tested against.
 
 ## CPI Instruction Scope
 
@@ -49,14 +65,20 @@ Most public DBC instructions use `#[event_cpi]`. Include these accounts when con
 
 ## Remaining Accounts
 
-Config and pool creation may require a token badge. Swaps may require the instructions sysvar.
+Config and pool creation may require a token badge. Swaps may require the instructions sysvar. Transfer hook pools, creator transfers and the DAMM v2 migration have their own.
 
 | Case | Remaining account |
 | --- | --- |
 | Quote mint is not permissionless-supported | Token badge PDA at remaining account index `0` on `create_config2`, `create_config`, `create_config_with_transfer_hook`, and `initialize_virtual_pool_*`. |
 | Existing rate limiter base fee is active | `SYSVAR_INSTRUCTIONS_PUBKEY` on swap instructions. |
 | `enable_first_swap_with_min_fee` is enabled | `SYSVAR_INSTRUCTIONS_PUBKEY` on the first swap, to get the minimum fee. |
-| Permissionless quote mint, no rate limiter, and no first-swap minimum fee | No extra remaining account is required by these rules. |
+| Swap on a transfer hook pool | The hook accounts of the base mint on `swap2_with_transfer_hook`, after the instructions sysvar if you pass it. Pass them once more when the swap pays a referral fee in the base token. |
+| Trading fee claim on a transfer hook pool | The hook accounts of the base mint on `claim_trading_fee2` and `claim_creator_trading_fee2`. |
+| New creator for a pool that migrated to DAMM v1 | The DAMM v1 migration metadata at index `0` on `transfer_pool_creator`. |
+| Migration to DAMM v2 | The DAMM v2 config at index `0` on `migration_damm_v2`. |
+| None of these | No remaining accounts. |
+
+Describe hook accounts in `transfer_hook_accounts_info`: a `TransferHookBase` slice, and a `TransferHookBaseReferral` slice for the referral fee.
 
 The token badge PDA is derived from `["token_badge", quote_mint]`. A DBC badge does not satisfy DAMM v2 mint validation. DAMM v2 migration uses a config with `CreatePoolWithoutMintValidation`.
 

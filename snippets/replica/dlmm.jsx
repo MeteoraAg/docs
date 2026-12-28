@@ -237,7 +237,7 @@ export const dlmmPositionScene = {
   initial: { sol: "", focus: "", shape: "Spot", from: -34, to: 34, scroll: 0, open: false, fees: 0, pnl: 0, busy: "", toast: null, wallet: WALLET },
   steps: [
     {
-      title: "Amount",
+      title: "Enter Amount",
       caption: "Type the amount of one token. Auto-Fill works out the other from the pool price.",
       actions: [{ cam: "all", wait: 900 }, { cam: "amounts", wait: 700 }, { to: "sol", click: true, set: { focus: "sol" }, wait: 300 }, { type: ["sol", "2.00"], wait: 1300 }, { set: { focus: "" } }],
     },
