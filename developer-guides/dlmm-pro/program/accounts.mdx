@@ -2,7 +2,7 @@
 title: "DLMM Pro Program Accounts"
 sidebarTitle: "Accounts"
 description: "Account layouts, PDA seeds and constants of the DLMM Pro program: pools, configs, tick arrays, position arrays, limit orders, oracle and operator accounts."
-llmsDescription: "Reference for the DLMM Pro program account model (release 0.2.0, program ID dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n). Covers PDA seeds and SDK derive helpers, constants (tick bounds, tick spacing, ticks per array, position range slots, limit order ticks, rewards, fees), the Pool account and its dynamic tail (rewards and activation), StaticConfig and DynamicConfig, TickArray with Tick and TickWithReward, TickArrayBitmapExtension, PositionArray with Position, PositionWithReward and vesting, LimitOrder and LimitOrderData, Oracle observations, Operator, the CircuitBreaker account stored in the pool authority with its ActionGroup bit layout and nonce, and the access registry TokenBadge. Explains fixed headers versus variable tails and which SDK and commons parsers decode them."
+llmsDescription: "Reference for the DLMM Pro program account model (release 0.2.0, program ID dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n). Covers PDA seeds and SDK derive helpers, rent per account, tick array indexes and bitmap bits, position and limit order NFTs, constants (tick bounds, tick spacing, ticks per array, position range slots, limit order ticks, rewards, fees), the Pool account and its dynamic tail (rewards and activation), StaticConfig and DynamicConfig, TickArray with Tick and TickWithReward, TickArrayBitmapExtension, PositionArray with Position, PositionWithReward and vesting, LimitOrder and LimitOrderData, Oracle observations, Operator, the CircuitBreaker account stored in the pool authority with its ActionGroup bit layout and nonce, and the access registry TokenBadge. Explains fixed headers versus variable tails and which SDK and commons parsers decode them."
 ---
 
 DLMM Pro keeps its state in ten program accounts. Token badges live in a separate access registry program. The IDL exported by the SDK as `DlmmProIDL` has the exact layout of each fixed header. It does not define the entries of the variable tails (`PoolRewardInfo`, `PoolActivation`, `Tick`, `Position`, `LimitOrderData`, `Observation` and the reward variants), so those layouts are given in the tables below.
@@ -36,7 +36,7 @@ The program ID is `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` on mainnet and d
 
 The pool authority `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru` signs token transfers out of the reserve and reward vaults. It holds no data until an operator runs `initialize_circuit_breaker`, which turns it into a [CircuitBreaker](#circuitbreaker) account owned by the program.
 
-A tick array index is `floor(floor(tick_id / tick_spacing) / 128)`. The SDK helper `tickIndexFromId` computes it.
+A tick array index is `floor(floor(tick_id / tick_spacing) / 128)`. The SDK helper `tickIndexFromId` computes it. See [Tick Array Index](#tick-array-index).
 
 ## Finding Accounts
 
@@ -96,6 +96,22 @@ Fee numerators use `FEE_DENOMINATOR` as the denominator. Share constants are bas
 | `LIMIT_ORDER_PROTOCOL_FEE_BPS` | 5000 | Protocol share of the limit order fee. |
 | `LIMIT_ORDER_REFERRAL_FEE_BPS` | 2000 | Referral share of a limit order fee. |
 | `HOST_FEE_BPS` | 2000 | Host (referral) share of the protocol fee on a swap. |
+
+## Rent
+
+Rent is the SOL an account must hold, `(account size + 128) × lamports per byte`. Read the current rate with `getMinimumBalanceForRentExemption`, because Solana changes it. The figures below use 2,575 lamports per byte.
+
+| Account or item | Size in bytes | Lamports | Notes |
+| --- | --- | --- | --- |
+| Pool | 648, or 1,000 with LiquidityMining, 776 with ActivationAccess, 1,128 with both | 1,998,200 to 3,234,200 | Paid at pool creation |
+| Oracle | 72, and 16 more per added observation | 515,000 | 500 observations are 8,056 bytes and 21,073,800 lamports |
+| Reserve or reward vault | 165 for an SPL Token mint | 754,475 | Larger for Token 2022 mints with extensions |
+| TickArrayBitmapExtension | 808 | 2,410,200 | |
+| Empty TickArray | 64 | 494,400 | Paid by whoever creates it and never refunded |
+| One tick, per range edge or order tick | 160, or 192 with LiquidityMining | 412,000 or 494,400 | No 128 byte overhead. Refunded at the rate in force when the reference is dropped |
+| PositionArray | 144 + 128 per slot, or 192 per slot with LiquidityMining | 1,030,000 for 1 slot, 15,532,400 for 45 (22,948,400 with LiquidityMining) | |
+| LimitOrder | 144 + 24 per tick | 762,200 for 1 tick, 2,245,400 for 25 | |
+| Position or limit order NFT mint and token account | About 511 to 514, and 170 | About 2.4 million together | Refunded on close |
 
 ## Pool
 
@@ -284,7 +300,7 @@ Use `isSupportExtension(pool.extensions, PoolExtension.LiquidityMining)` to test
 
 ## TickArray
 
-`TickArray` stores the initialized ticks of one tick array index (see [Ticks and Liquidity](/core-products/dlmm-pro/ticks-and-liquidity)). The fixed header is 56 bytes.
+`TickArray` stores the initialized ticks of one tick array index (see [Ticks and Ranges](/core-products/dlmm-pro/ticks-and-ranges)). The fixed header is 56 bytes.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -331,6 +347,30 @@ The extension tracks initialized tick arrays beyond the 1024-bit inline bitmap o
 | `negative_bitmap` | `[[u64; 8]; 6]` | Six 512-bit bitmaps for tick array indexes -513 to -3584. |
 
 Liquidity or limit orders in a tick array outside indexes -512 to 511 need this account in the instruction, or the program returns `TickArrayBitmapExtensionAccountIsNotProvided`. On a pool whose `is_bitmap_extension_initialized` is `1`, pass it to `swap` as well: a swap whose search leaves the inline bitmap without it fails with `BitmapExtensionAccountIsNotProvided`. A pool with no extension has no liquidity outside the inline bitmap, so the search stops there. Create it with `initialize_tick_bitmap_extension`, or pass it when creating the pool.
+
+## Tick Array Index
+
+Tick array `n` covers tick IDs `n * 128 * tick_spacing` to `(n * 128 + 127) * tick_spacing`. Both divisions in the index formula round toward negative infinity, so array `-1` always holds the 128 usable ticks just below zero.
+
+| Tick | Spacing | Array index | Array covers |
+| --- | --- | --- | --- |
+| 1000 | 4 | 1 | 512 to 1020 |
+| 0 | 4 | 0 | 0 to 508 |
+| -4 | 4 | -1 | -512 to -4 |
+| -516 | 4 | -2 | -1024 to -516 |
+| 128 | 1 | 1 | 128 to 255 |
+| -129 | 1 | -2 | -256 to -129 |
+| 443636 | 1 | 3465 | 443520 to 443647 |
+| -443636 | 1 | -3466 | -443648 to -443521 |
+
+The bitmap has one bit per tick array index. A bit is set while any tick in the array has liquidity or a resting order. The inline bitmap of the pool holds the bit `index + 512` for indexes `-512` to `511`, which in tick IDs is `-65536 * tick_spacing` to `65535 * tick_spacing`. At spacing 7 and above that window covers every tick.
+
+For an index outside the window, the extension uses:
+
+- Positive index: chunk `floor(index / 512) - 1`, bit `index mod 512`.
+- Negative index, with `m = -(index + 1)`: chunk `floor(m / 512) - 1`, bit `m mod 512`.
+
+For example, index `1000` is chunk 0, bit 488 of the positive bitmap, and index `-1025` is chunk 1, bit 0 of the negative bitmap. To find the next array to swap through, the program scans from the current array index in the swap direction for the nearest set bit.
 
 ## PositionArray
 
@@ -420,6 +460,24 @@ The oracle records the cumulative tick for time-weighted average prices. The fix
 | `tick_cumulative` | `i64` | Cumulative tick at that time. |
 
 The average tick over an interval is `(tick_cumulative_end - tick_cumulative_start) / (timestamp_end - timestamp_start)`.
+
+The single observation of a new oracle is empty. The first swap stamps it with the swap time and a cumulative of 0, so there is no history before that swap. Each later swap adds `tick before the swap × seconds since the latest observation was updated`. When at least 15 seconds have passed since the latest observation was created, the result goes into the next entry of the ring and otherwise it overwrites the latest one. The oracle moves only on swaps, so to average up to the present, extend the latest observation yourself by `current tick × seconds since last_updated_timestamp`. Store observations off-chain if you need long history.
+
+With a ring of 3 observations:
+
+| Time | Tick before swap | Cumulative added | Write | Observations after |
+| --- | --- | --- | --- | --- |
+| 1000 | 100 | 0, first swap | Stamp entry 0 | `(1000, 0)` |
+| 1007 | 100 | 700 | Update entry 0 | `(1007, 700)` |
+| 1020 | 130 | 1,690 | New entry 1 | `(1007, 700)`, `(1020, 2390)` |
+| 1031 | 140 | 1,540 | Update entry 1 | `(1007, 700)`, `(1031, 3930)` |
+| 1040 | 150 | 1,350 | New entry 2 | `(1007, 700)`, `(1031, 3930)`, `(1040, 5280)` |
+
+The next new observation overwrites entry 0.
+
+## Position and Limit Order NFTs
+
+Positions and limit orders are Token 2022 NFTs with 0 decimals and a supply of 1, held in the owner's associated token account under the Token 2022 program. The NFT mint carries the `MetadataPointer`, `TokenMetadata` and `MintCloseAuthority` extensions. The metadata name is `Meteora Pool: ` followed by the pool address, and the symbol is `MP` for positions and `ML` for limit orders. The pool authority holds the mint and close authority, and the pool is the freeze authority.
 
 ## Operator
 

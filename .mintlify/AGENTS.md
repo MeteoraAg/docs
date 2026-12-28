@@ -64,6 +64,8 @@ Never edit these by hand. `.github/workflows/sync.yml` writes them.
 
 Do not edit `snippets/replica` or `app-replica.css` either. They copy the live app, which you cannot see.
 
+The charts in `snippets/widgets` open on the worked example of the page they are on. When you change the numbers on a page, pass the same numbers to its chart. Their styles are in `charts.css` and their colors in `snippets/widgets/kit.jsx`, both taken from the Meteora app. Do not write new colors or sizes into a chart.
+
 ## Program Releases
 
 - Meteora announces security fixes itself. Skip the Security section of a program or SDK changelog, and skip any item about a check that was added or corrected. Do not mention in the page or the pull request that you skipped something.
@@ -109,7 +111,15 @@ Product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*`):
 6. Limits
 7. Next Steps
 
-Feature pages: what the feature does for the reader, how it works, an example with numbers, the settings and their limits, then the SDK call.
+Feature pages of a product: what the reader gets, the feature at work in a chart or diagram with a small table of numbers, when to pick it, the settings with their effect and limit, what cannot be changed later, then Next Steps with a link to the SDK example.
+
+Product pages (`core-products`, `helper-products`) are for people who choose, use or pay for the product. Add a sentence only if it changes what a reader would choose, do, pay, earn, risk or trust:
+
+- Describe what a reader can do on mainnet today. When a release removes or deprecates a feature, take it off the product pages in the same pull request and redirect its page. The developer guide and the changelog keep the "Deprecated from release X" note and how to read old accounts.
+- Instruction, argument, error and account names, account sizes, storage layouts and events go in `developer-guides/<product>/program`. A settings table can name the field that the SDK takes.
+- Code samples go in `developer-guides/<product>/typescript-sdk` and the math goes in `developer-guides/<product>/formulas`. Link to them.
+- Give every product the same sections where it has the feature: positions, limit orders, launch pools, Token 2022 support and a "<product> Fees" group with an overview and one page per fee type.
+- When Meteora can change something about a pool or a token after launch, say what in one plain sentence. Leave out operator instructions and permissions.
 
 Integration guides: introduction, prerequisites, installation, code examples with explanations, common configurations, then troubleshooting.
 

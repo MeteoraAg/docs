@@ -2,112 +2,52 @@
 title: "DBC Surplus and Leftover"
 sidebarTitle: "Surplus and Leftover"
 description: "See what can remain in the pool after a launch, who receives it and when."
-llmsDescription: "Explains DBC surplus and leftover handling with worked amounts, including quote reserve above migration threshold, why surplus is normally tiny, surplus split between protocol, partner and creator, creator trading fee percentage split, one-time surplus claims after curve completion, quote transfer fee on claims, burned base tokens at migration for dynamic and fixed supply, fixed-supply leftover base tokens, leftover receiver, leftover formula, one-time leftover withdrawal after migrated pool creation and the leftover_receiver signature required when the leftover charges a Token 2022 transfer fee."
+llmsDescription: "Explains DBC surplus and leftover with worked amounts: why surplus is normally tiny, its split between Meteora, partner and creator, when it can be claimed, tokens burned at graduation for dynamic and fixed supply, the leftover of a fixed supply launch, who receives it and when the receiver must sign."
 ---
 
-After a launch completes, two amounts can remain in the pool. **Surplus** is quote token above the raise target. **Leftover** is unused supply of a fixed supply token.
-
-| Amount | Token | When it exists | Who receives it |
-| --- | --- | --- | --- |
-| Surplus | Quote token | The quote reserve ends above the migration threshold | Protocol, partner and creator |
-| Leftover | Base token | A fixed supply launch has unused tokens after migration | The configured `leftover_receiver` |
+Two amounts can remain after a launch completes. **Surplus** is quote token above the raise target. **Leftover** is unused supply of a fixed supply token.
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
 flowchart TB
-  done["Curve complete"] -- "quote token above the target" --> surplus["Surplus<br/>claimable right away"]
-  surplus --> split["80% partner and creator<br/>20% protocol"]
-  done --> migrate["Migration<br/>burns unused tokens"]
-  migrate -- "fixed supply, tokens remain" --> leftover["Leftover"]
-  leftover -- "withdraw_leftover" --> receiver["leftover_receiver"]
+  done["Curve complete"] -- "quote above the target" --> surplus["Surplus<br/>80% partner and creator<br/>20% Meteora"]
+  done --> migrate["Graduation<br/>burns unused tokens"]
+  migrate -- "fixed supply, tokens remain" --> receiver["Leftover receiver"]
   classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
   classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
   class surplus accent
-  class leftover violet
+  class receiver violet
 ```
 
 ## Surplus
 
-Curve buys stop at the graduation price, so the quote reserve ends at the threshold or slightly above it. Surplus is normally a few units left by rounding across many swaps. A pool that completed before release 0.1.7 can hold more, because its last buy could go past the target.
+Curve buys stop at the graduation price, so the pool ends at the raise target or slightly above it. Surplus is normally a few units left by rounding across many swaps. Do not count on it as revenue.
 
-For 1,000 lamports of surplus and a creator trading fee percentage of 50:
-
-| Recipient | Share | Lamports |
-| --- | --- | --- |
-| Protocol | 20% | 200 |
-| Partner | 80%, minus the creator's part | 400 |
-| Creator | 50% of the 80% | 400 |
-
-```math
-\text{Total Surplus} = \text{Quote Reserve} - \text{Migration Quote Threshold}
-```
-
-```math
-\text{Partner and Creator Surplus} = \left\lfloor\text{Total Surplus} \times 80\%\right\rfloor
-```
-
-```math
-\text{Protocol Surplus} = \text{Total Surplus} - \text{Partner and Creator Surplus}
-```
-
-```math
-\text{Creator Surplus} = \left\lfloor\text{Partner and Creator Surplus} \times \text{Creator Trading Fee Percentage}\right\rfloor
-```
-
-```math
-\text{Partner Surplus} = \text{Partner and Creator Surplus} - \text{Creator Surplus}
-```
-
-### Claiming Surplus
-
-Surplus can be claimed as soon as the curve is complete, before migration. The pool records each withdrawal, so each of the three claims happens once.
-
-| Claimant | Claim |
-| --- | --- |
-| Partner | The config `fee_claimer` claims the partner share with `partner_withdraw_surplus`. |
-| Creator | The pool creator claims the creator share with `creator_withdraw_surplus`. |
-| Protocol | The protocol share is collected with the protocol fee claim. |
-
-Surplus, trading fee and migration fee claims send the recorded quote amount. If the quote mint charges a transfer fee, the destination token account receives less than that amount. The claim event reports the amount transferred from the vault.
+With 0.000001 SOL of surplus and a 50% creator share, Meteora gets 0.0000002 SOL, the partner 0.0000004 SOL and the creator 0.0000004 SOL. The partner and the creator can each claim once, as soon as the curve is complete.
 
 ## Leftover
 
-Migration first burns unused tokens. What happens to the rest depends on the supply model:
+Graduation first burns unused tokens. What happens to the rest depends on the [supply model](/core-products/dbc/launch-configuration#supply):
 
-| Supply model | At migration | Leftover |
+| Supply model | At graduation | Leftover |
 | --- | --- | --- |
-| Dynamic supply | All unused tokens are burned. | None |
-| Fixed supply | Tokens are burned up to the difference between `pre_migration_token_supply` and `post_migration_token_supply`. | What remains |
+| Dynamic supply | All unused tokens are burned | None |
+| Fixed supply | Tokens are burned down to the supply after graduation that the config sets | What remains |
 
-For example, a launch with a fixed supply of 1 billion, equal before and after migration, sells about 800 million on the curve and needs 200 million for migration. A `leftover` of 10,000 set in the SDK curve builder leaves about 10,000 tokens for the receiver.
+For example, a launch with a fixed supply of 1 billion, the same before and after graduation, sells about 800 million on the curve and needs 200 million for the DAMM v2 pool. If the config sets 10,000 tokens aside as leftover, the receiver gets about that many.
 
-A fixed supply config stores:
-
-- `pre_migration_token_supply`: the supply minted before trading.
-- `post_migration_token_supply`: the lowest supply that burning can leave.
-- `leftover_receiver`: the address that receives unused tokens.
-
-```math
-\text{Leftover} =
-\text{Base Vault Balance}
-- \text{Unclaimed Base Trading and Protocol Fees}
-- \text{Protocol Migration Base Fee}
-```
-
-### Withdrawing Leftover
-
-- Leftover can be withdrawn only after migration, when the pool's migration progress is `CreatedPool`.
-- It can be withdrawn once, and it always goes to the token account of `leftover_receiver`.
-- Anyone can send `withdraw_leftover` when the transfer fee on the leftover is zero.
-- When the base mint charges a non-zero transfer fee on that withdrawal, `leftover_receiver` must sign. The receiver gets the amount after the fee. The SDK's `withdrawLeftover` takes that signer in `leftoverReceiver`.
+- Leftover can be withdrawn once, after the DAMM v2 pool exists.
+- It always goes to the leftover receiver set in the config, which cannot be changed.
+- Anyone can send the withdrawal when the token charges no transfer fee.
+- When the token charges a transfer fee, the leftover receiver must sign and receives the amount after the fee.
 
 ## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Migration and Liquidity" icon="graduation-cap" iconType="solid" href="/core-products/dbc/migration-and-liquidity">
+  <Card title="Graduation" icon="graduation-cap" iconType="solid" href="/core-products/dbc/graduation">
     What moves to DAMM v2 before leftover is counted.
   </Card>
-  <Card title="Claims in the SDK" icon="code" iconType="solid" href="/developer-guides/dbc/typescript-sdk/examples">
-    Withdraw surplus and leftover from TypeScript.
+  <Card title="Formulas" icon="calculator" iconType="solid" href="/developer-guides/dbc/formulas#surplus">
+    How surplus is divided.
   </Card>
 </CardGroup>

@@ -151,6 +151,8 @@ The accounts of the swap instruction, in its order and with its writable and sig
 5. It writes that amount over the amount field of `payload_data`. The amount field must fit inside the data, or it fails with `InvalidOffset`. A Jupiter `route` or `shared_accounts_route` payload shorter than 19 bytes fails with `MathOverflow`.
 6. It invokes the swap. An error of the swap program fails the transaction.
 
+Build the transaction so that `user_token_in_account` and the swap authority are the user's own.
+
 The minimum output is the one inside your swap data. Zap changes only the input amount, so set the minimum for the amount you expect to swap.
 
 ### zap_in_damm2
@@ -198,6 +200,12 @@ Passed on to the DAMM v2 `swap2` call. A DAMM v2 `0.2.6` swap needs none.
 3. When one side is left, it sizes a `swap2` for that side and runs it. Then the price is checked against `max_sqrt_price_post_swap_change_bps`, or it fails with `ExceededSlippage`.
 4. It adds liquidity again with the new balances, and writes what remains back to the ledger.
 5. The liquidity added by both calls is at least `min_liquidity`, or it fails with `InsufficientLiquidity`.
+
+The price change in bps is `ceil(|pool sqrt price - pre_sqrt_price| * 10_000 / pre_sqrt_price)`. Zap passes `u64::MAX` as both DAMM v2 token thresholds, so the two bounds and `min_liquidity` are what limit the deposit.
+
+#### Surplus-Side Swap
+
+Zap compares the liquidity each ledger amount can provide. When `liquidity_from_a > liquidity_from_b` it swaps A to B, otherwise B to A. It sizes the exact-in amount with a binary search of up to `20` iterations and stops when the two sides are within 0.1% of the pool ratio. The search accounts for the fee mode, dynamic fee, reserves, compounding and Token 2022 transfer fees of the pool, with the base fee modes `FeeTimeSchedulerLinear`, `FeeTimeSchedulerExponential`, `FeeMarketCapSchedulerLinear`, `FeeMarketCapSchedulerExponential` and `RateLimiter` (older pools only).
 
 The two price bounds are separate, so a deposit that needs a large swap can allow more price impact for the swap without loosening the first add. A deposit that needs no swap is bounded by `max_sqrt_price_change_bps` alone. `min_liquidity` bounds the result of the whole deposit, including the swaps that ran before the zap in.
 
@@ -343,6 +351,8 @@ Transfer hook accounts described by `remaining_accounts_info`, then the bin arra
 1. `min_delta_id` is at most `max_delta_id`, or it fails with `InvalidDlmmZapInParameters`.
 2. It builds the strategy from the ledger amounts after transfer fees and the active bin of the pair, then calls DLMM `rebalance_liquidity`. No fees or rewards are claimed and no liquidity is removed.
 3. It writes what was not taken back to the ledger.
+
+DLMM resizes the position to cover the deposit range, up to 1,400 bins. Zap lets it shrink both sides, so empty bins at either edge of the position outside the range can be dropped. `rent_payer` pays added rent and receives released rent.
 
 DLMM errors, such as the active bin moving past the slippage or a wrong position owner, surface unchanged.
 

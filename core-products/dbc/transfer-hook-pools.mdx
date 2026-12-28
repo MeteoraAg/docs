@@ -2,95 +2,45 @@
 title: "DBC Transfer Hook Pools"
 sidebarTitle: "Transfer Hook Pools"
 description: "Run your own program on every transfer while a token is on the curve, then graduate it without the hook."
-llmsDescription: "Explains DBC Token 2022 transfer-hook pool behavior with a worked launch showing when the hook is active and revoked. Covers ConfigWithTransferHook, TransferHookPool, transfer_hook_program validation, transfer-hook pool initialization, mint authority rules, quote mint transfer fee restriction, swap2_with_transfer_hook, remaining account slices, transfer-hook fee claims, hook revocation when the curve completes, transfer-hook event variants and DAMM v2 migration."
+llmsDescription: "Explains DBC Token 2022 transfer hook launches with a worked launch showing when the hook runs and when it is removed. Covers what a hook can do, launch rules and limits, what buyers have to trust, mint authority and what trading apps and bots must support."
 ---
 
-A transfer hook is a program that Token 2022 calls on every transfer of a mint. In a transfer hook launch, a project can use it to check or record every transfer while the token trades on the curve, for example to enforce an allowlist. When the curve completes, DBC removes the hook permanently and the token migrates to DAMM v2.
+A transfer hook is your own program that Token 2022 calls on every transfer of a token. In a DBC launch it can check or record every transfer while the token trades on the curve, for example to enforce an allowlist. When the curve completes, DBC removes the hook for good.
 
 ## Hook Lifecycle
 
-A token opens at a 30 SOL market cap on a config that raises 61.22 SOL and uses an allowlist hook:
+A token opens at a 30 SOL market cap, raises 61.22 SOL and uses an allowlist hook:
 
 | Moment | SOL raised | Hook |
 | --- | --- | --- |
-| Pool created | 0 | Set on the mint, with the DBC pool authority as hook authority |
-| Every buy and sell on the curve | 0 to 61.22 | Runs on each base token transfer |
-| The buy that completes the curve | 61.22 | DBC sets the hook program and the hook authority to none |
-| DAMM v2 trading | | No hook. Transfers run no custom logic. |
+| Pool created | 0 | Set on the token |
+| Every buy, sell and wallet transfer during the curve | 0 to 61.22 | Runs on each transfer |
+| The buy that completes the curve | 61.22 | Removed for good |
+| DAMM v2 trading | | No hook, no custom rules |
 
-Any rule the hook enforces stops applying at graduation.
+Any rule the hook enforces stops applying at graduation. Nobody can swap the hook program for another during the curve.
 
 ## Launch Rules
 
 | Rule | Requirement |
 | --- | --- |
-| Base token type | `Token2022` |
-| Migration target | DAMM v2 |
-| Transfer hook program | Executable, and not the DBC program, SPL Token program, Token 2022 program or the default pubkey |
-| Config instruction | `create_config_with_transfer_hook`, or `client.partner.createConfigWithTransferHook` in the SDK |
-| Pool instruction | `initialize_virtual_pool_with_token2022_transfer_hook`, or `client.creator.createPoolWithTransferHook` |
-| Hook authority | DBC initializes the base mint with the pool authority as transfer hook authority. |
-| Mint authority options | `CreatorUpdateAndMintAuthority` and `PartnerUpdateAndMintAuthority` work only here. Standard configs reject them. |
-| Quote mint transfer fee | Not allowed. A transfer hook config cannot use a quote mint with a non-zero transfer fee or a live transfer fee config authority. `create_config_with_transfer_hook` rejects that mint. `create_config2` can accept it, but takes no transfer hook program. Pool initialization on the transfer hook path also rejects the mint, at any config version. |
+| Token | Token 2022 |
+| Hook program | Already deployed, and not DBC or a token program |
+| Where it is set | In the config, so every launch from it uses the same program |
+| Transfer fee | None, on the launched token or on the quote token |
+| Mint authority | Optional, for the creator or the partner. Only hook launches can keep it. |
 
-## Accounts
+<Warning>
+  A hook that rejects a transfer also rejects the buy or sell behind it. Whoever can upgrade your hook program can change that rule during the curve, so buyers have to trust them. A creator or partner that keeps mint authority can mint more tokens at any time, also after graduation.
+</Warning>
 
-Transfer hook launches use their own account discriminators and keep the same config and pool fields.
+## Trading App Support
 
-| Account | Contents |
-| --- | --- |
-| `ConfigWithTransferHook` | A `PoolConfig` plus the `transfer_hook_program` configured by the partner |
-| `TransferHookPool` | The `PoolState` of the launched pool, with the same fields as a `VirtualPool` |
+A hook pool needs a different swap than a standard DBC pool. Check that the apps your buyers use support it before you launch.
 
-The SDK reads both families. `client.state.getPoolConfig`, `getPoolConfigs`, `getPool` and the pool list helpers return the same config and pool shapes for standard and transfer hook accounts.
-
-## Trading
-
-| Pool type | Swap instruction | SDK method |
-| --- | --- | --- |
-| `VirtualPool` | `swap` or `swap2` | `client.pool.swap` or `client.pool.swap2` |
-| `TransferHookPool` | `swap2_with_transfer_hook` | `client.pool.swap2WithTransferHook` |
-
-`swap2_with_transfer_hook` has the same swap modes as `swap2`: exact in, partial fill and exact out. It also takes `TransferHookAccountsInfo`, which says how the remaining accounts are split for the hook's CPI.
-
-| Remaining account slice | Used for |
-| --- | --- |
-| `TransferHookBase` | Extra accounts for base token transfers between the trader and the pool |
-| `TransferHookBaseReferral` | Extra accounts for referral transfers when the referral fee is paid in the base token |
-
-A transfer hook pool sent through a standard swap instruction returns `PoolTypeMismatch`. Missing, malformed or duplicated hook accounts, or the wrong slice type, make the swap fail.
-
-## Fee Claims
-
-| Claim | Transfer hook pool | Standard pool |
-| --- | --- | --- |
-| Partner trading fees | `claim_trading_fee2`, `client.partner.claimPartnerTradingFee2` | `claim_trading_fee`, `client.partner.claimPartnerTradingFee` or `claimPartnerTradingFeeToReceiver` |
-| Creator trading fees | `claim_creator_trading_fee2`, `client.creator.claimCreatorTradingFee2` | `claim_creator_trading_fee`, `client.creator.claimCreatorTradingFee` or `claimCreatorTradingFeeToReceiver` |
-
-## Completion and Migration
-
-When the quote reserve reaches the migration threshold, DBC:
-
-1. Marks the curve complete.
-2. Moves the pool to `PostBondingCurve` when locked vesting is configured, or `LockedVesting` otherwise.
-3. Revokes the transfer hook program and the transfer hook authority on the base mint.
-4. Emits `EvtCurveCompleteWithTransferHook`.
-
-After that, the pool follows the normal [migration flow](/core-products/dbc/migration-and-liquidity).
-
-## Events
-
-Indexers should handle the transfer hook variants.
-
-| Event | Use it to |
-| --- | --- |
-| `EvtCreateConfigV2WithTransferHook` | Index transfer hook configs and their `transfer_hook_program` |
-| `EvtInitializePoolWithTransferHook` | Index transfer hook pool creation |
-| `EvtSwap2WithTransferHook` | Track swaps, quote progress, fees and partial fills |
-| `EvtSwap3WithTransferHook` | Read `included_transfer_fee_amount_in` and `excluded_transfer_fee_amount_out` for the same swap |
-| `EvtCurveCompleteWithTransferHook` | Mark curve completion and hook revocation |
-
-[DBC Program Events](/developer-guides/dbc/program/events) lists every event.
+- Wallets, bots and aggregators have to support DBC hook pools. A standard DBC swap fails on them.
+- The DBC SDK has its own swap and fee claim functions for hook pools.
+- After graduation the token trades on DAMM v2 as a Token 2022 token without a hook.
 
 ## Next Steps
 
@@ -98,7 +48,7 @@ Indexers should handle the transfer hook variants.
   <Card title="Transfer Hooks in the SDK" icon="code" iconType="solid" href="/developer-guides/dbc/typescript-sdk/transfer-hooks">
     Create a hooked config and pool, swap and claim from TypeScript.
   </Card>
-  <Card title="Migration and Liquidity" icon="graduation-cap" iconType="solid" href="/core-products/dbc/migration-and-liquidity">
+  <Card title="Graduation" icon="graduation-cap" iconType="solid" href="/core-products/dbc/graduation">
     What happens after the hook is removed.
   </Card>
 </CardGroup>

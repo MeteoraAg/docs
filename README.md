@@ -40,7 +40,7 @@ The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https:
 | `api-reference` | REST APIs |
 | `invent`, `protocol`, `resources` | Meteora Invent and its agent skill, MET and audits |
 | `snippets/replica`, `assets/replica`, `app-replica.css` | The app replicas |
-| `snippets/widgets` | Interactive fee, curve and allocation charts |
+| `snippets/widgets`, `charts.css` | Interactive fee, liquidity and vesting charts in the style of the app |
 | `snippets/sdk` | The setup files and tables that every SDK page shares |
 | `.github/scripts` | The scripts that generate and check pages |
 | `.github/replica` | The build for the app replica styles |

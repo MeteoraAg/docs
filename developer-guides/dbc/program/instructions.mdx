@@ -68,7 +68,7 @@ Config and pool creation read `token_badge` from remaining account index `0` whe
 | `initialize_virtual_pool_with_token2022` | Same rule. |
 | `initialize_virtual_pool_with_token2022_transfer_hook` | Same rule. |
 
-The token badge PDA is derived from `["token_badge", quote_mint]`. It is read-only and not a signer. Permissionless quote mints do not need this account. A missing badge returns `InvalidQuoteMint`. A badge that does not match the quote mint returns `InvalidTokenBadge`.
+The token badge PDA is derived from `["token_badge", quote_mint]`, and the SDK adds it when the quote mint needs one. It is read-only and not a signer. Permissionless quote mints do not need this account. A missing badge returns `InvalidQuoteMint`. A badge that does not match the quote mint returns `InvalidTokenBadge`.
 
 A badge allows a quote mint with a non-zero transfer fee or a live transfer fee config authority on `create_config2`, and on `initialize_virtual_pool_with_spl_token` and `initialize_virtual_pool_with_token2022` for a version `1` config. `create_config` and `create_config_with_transfer_hook` still reject those mints. A badge does not freeze later fee changes.
 
@@ -185,7 +185,9 @@ The quote mint's [token badge](#token-badge-remaining-accounts) at index `0`, wh
 
 #### Checks and Effects
 
-A quote mint is permissionless when it is an SPL Token mint, or a Token 2022 mint whose only extensions are metadata pointer, token metadata and a transfer fee config that is zero and has no authority. The Token 2022 native mint is rejected. Emits `EvtCreateConfig3` and `EvtCreateConfigV2`.
+A quote mint is permissionless when it is an SPL Token mint, or a Token 2022 mint whose only extensions are metadata pointer, token metadata and a transfer fee config that is zero and has no authority. A Token 2022 mint with no extensions qualifies. The Token 2022 native mint is rejected. A transfer fee is zero when its basis points or its maximum fee is `0`. While a newer fee is scheduled and not yet active, both the older and the newer fee must be zero. Once it is active, only the newer fee is checked.
+
+The migration square root price derived from the threshold must be below the maximum square root price. In compounding mode the price implied by the deposit amounts after transfer fees must be within 1% of `migration_sqrt_price` (`InvalidCurve`), using the quote mint's fee of the current epoch. Emits `EvtCreateConfig3` and `EvtCreateConfigV2`.
 
 Errors: `InvalidQuoteMint`, `InvalidTokenBadge`, `InvalidCurve`, `NotEnoughLiquidity`, `InvalidFeePercentage`, `InvalidTokenSupply`, `InvalidLeftoverAddress`, `InvalidMigrationLockedLiquidity`, `InvalidMigratedPoolFee`, `InvalidPoolCreationFee`, `InvalidTransferFeeParameters`, `InvalidFeeClaimer`, `DeprecatedBaseFeeMode`, `DeprecatedMigrationOption`. See [Errors](/developer-guides/dbc/program/errors).
 
@@ -252,7 +254,7 @@ It fails when the config uses the rate limiter (`DeprecatedBaseFeeMode`) or DAMM
 
 ### initialize_virtual_pool_with_token2022
 
-Same as the SPL Token initializer with a Token 2022 base mint: the accounts drop `mint_metadata` and `metadata_program`, `token_program` is Token 2022 and the metadata is stored on the mint. The mint carries a transfer fee when the config has `transfer_fee_parameters`. The token badge and legacy config rules are the same. Emits `EvtInitializePool`.
+Same as the SPL Token initializer with a Token 2022 base mint: the accounts drop `mint_metadata` and `metadata_program`, `token_program` is Token 2022 and the metadata is stored on the mint. The initializer sets the decimals from the config, initializes the metadata pointer and token metadata, sets the update authority from `token_update_authority`, mints the initial supply to the base vault and sets or revokes the mint authority. The mint carries a transfer fee when the config has `transfer_fee_parameters`, with the withheld authority set to the fee claimer or the creator. A transfer hook pool adds the hook extension. No other extensions are added. The token badge and legacy config rules are the same. Emits `EvtInitializePool`.
 
 ### initialize_virtual_pool_with_token2022_transfer_hook
 
@@ -431,7 +433,7 @@ The pool must be in `PostBondingCurve` (`NotPermitToDoThisAction`). Vesting star
 
 ### withdraw_leftover
 
-Sends base tokens left after migration to the config's `leftover_receiver`. Anyone can call it. `client.migration.withdrawLeftover`. No arguments.
+Sends base tokens left after migration to the config's `leftover_receiver`. Anyone can call it, unless the leftover charges a transfer fee. `client.migration.withdrawLeftover` takes that signer in `leftoverReceiver`. No arguments.
 
 | Account | W | S | Description |
 | --- | --- | --- | --- |
@@ -477,6 +479,14 @@ Index `0`: the DAMM v2 config (`MissingPoolConfigInRemainingAccount`). Its pool 
 The curve is complete and the pool is in `LockedVesting` (`NotPermitToDoThisAction`), and the config uses DAMM v2. The side with more liquidity gets the first position. The program locks the permanent and vesting liquidity, hands the position NFTs to their owners and burns unused base tokens. With fixed supply the burn stops at the difference between pre and post migration supply. The instruction emits no DBC event.
 
 On a version `1` config with a base transfer fee, or a quote mint with a non-zero transfer fee or a live transfer fee config authority, it deposits transfer-fee-excluded amounts and scales the smaller-fee side to hold the migration price. A legacy config (`version` `0`) fails while the quote mint's transfer fee is non-zero (`QuoteMintHasNonZeroTransferFee`).
+
+#### Transfer Fee Deposits
+
+- The side whose fee takes the larger fraction of its budget is deposited at its post-fee amount. The other side is scaled by the same ratio. Scaled base rounds up and scaled quote rounds down, so the deposited price stays at or below the ratio of the two budgets before transfer fees.
+- The part of the scaled side that is not deposited stays in the DBC vault and is added to `protocol_migration_base_fee_amount` or `protocol_migration_quote_fee_amount`, claimable with `claim_protocol_fee2`.
+- Each mint is transferred once. The full liquidity goes into the first position, and the second is taken from it with `split_position2`.
+- The fee is read for the current epoch. A token badge does not record it. A higher quote fee than at config creation deposits less and can move the price outside the 1% check, which is not run again. A scaled amount of zero fails with `AmountIsZero`.
+- The quote mint is read at migration. If it then has a non-zero transfer fee or a transfer fee config authority, the config must have a constant supply, no locked vesting, the customizable fee option and compounding mode.
 
 ### DAMM v1 Instructions
 

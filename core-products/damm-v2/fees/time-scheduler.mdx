@@ -2,16 +2,16 @@
 title: "DAMM v2 Time Scheduler"
 sidebarTitle: "Time Scheduler"
 description: "Hold off snipers with a fee that opens high and falls on a schedule you set."
-llmsDescription: "Explains the DAMM v2 time scheduler base fee modes, FeeTimeSchedulerLinear and FeeTimeSchedulerExponential. Covers how the fee falls from the cliff fee once per period, a worked example from 50% to 1% over one hour on both curves, the four settings (cliff_fee_numerator, number_of_period, period_frequency, reduction_factor) and their limits, both formulas, a getBaseFeeParams example with @meteora-ag/cp-amm-sdk, using the mode as a fixed fee, the final fee that applies before activation for Alpha Vault, and when to use the market cap scheduler instead."
+llmsDescription: "Explains the DAMM v2 time scheduler base fee: a fee that opens high and falls once per period, a worked example from 50% to 1% over one hour on the linear and exponential curves, when to pick it, its settings and limits, the fee an Alpha Vault pays and its risks."
 ---
 
 import { FeeSchedule } from "/snippets/widgets/fee-schedule.jsx";
 
-The time scheduler makes the first trades of a pool the most expensive ones, so sniping at launch costs more. The fee then falls to its long-term level on a fixed schedule that you can announce to your community.
+The time scheduler makes the first trades of a pool the most expensive ones, so sniping at launch costs more. The fee then falls to its long-term level on a schedule that you can announce to your community.
 
 ## Fee Schedule
 
-The fee starts at the **cliff fee** when trading opens. It drops by one step at the end of every **period** and stays at the last step permanently.
+The fee starts at the **opening fee** when trading opens. It drops by one step at the end of every **period** and stays at the last step for good.
 
 <FeeSchedule />
 
@@ -28,72 +28,46 @@ This schedule falls from 50% to 1% over one hour, in 60 steps of one minute:
 
 After 30 minutes, a 10 SOL buy pays a fee worth 2.55 SOL on the linear curve and 0.71 SOL on the exponential one.
 
+## When to Pick It
+
+Pick the time scheduler when you want your community to know in advance what the fee will be at any minute, and when it will end. To tie the fee to demand instead, use the [Market Cap Scheduler](/core-products/damm-v2/fees/market-cap-scheduler).
+
 ## Curves
 
 - **Linear** lowers the fee by the same amount every period. The schedule is easy to announce, such as "the fee drops 1% every minute".
-- **Exponential** lowers the fee by the same percentage every period. It drops fast in the first minutes, when sniping is most likely, and then levels off.
+- **Exponential** lowers the fee by the same percentage every period. It drops fast in the first minutes, when sniping is most likely, and then levels off. It can settle slightly above the final fee you ask for, never below it.
 
 ## Settings
 
-| Setting | Description | Limit |
+| Setting (SDK name) | Effect | Limit |
 | --- | --- | --- |
-| `cliff_fee_numerator` | The fee when trading opens | Up to 99% |
-| `number_of_period` | How many times the fee drops | At least 1 |
-| `period_frequency` | The length of one period, in seconds or slots depending on the pool's activation type | At least 1 |
-| `reduction_factor` | Linear: how much the fee numerator drops each period. Exponential: the percentage it drops, in basis points | At least 1 |
+| Opening fee (`startingFeeBps`) | The fee when trading opens | Up to 99% |
+| Final fee (`endingFeeBps`) | The fee after the last drop, for the rest of the pool's life | At least 0.01% |
+| Number of drops (`numberOfPeriod`) | How many steps the fee falls in | At least 1 |
+| Total duration (`totalDuration`) | How long the fall takes, in seconds or slots depending on the pool's activation type | At least 1 per drop |
 
-The fee after the last period must be at least 0.01%. Fee numerators use a denominator of `1,000,000,000`, so 1% is `10,000,000`.
+The schedule is set at creation and the creator cannot change it. A [pool that opens later](/core-products/damm-v2/launch-pools#opening-time) starts counting at its opening time. The [formulas](/developer-guides/damm-v2/formulas#base-fee-schedules) show the exact curves.
 
-<Warning>
-  Set `number_of_period`, `period_frequency` and `reduction_factor` together, or leave all three at zero. A mix is rejected.
-</Warning>
+## Swaps Before Trading Opens
 
-### Fixed Fee
+Only an [Alpha Vault](/helper-products/alpha-vault/what-is-alpha-vault) can swap before the pool opens. It pays the **final** fee, not the opening fee.
 
-With the three schedule settings at zero, every swap pays the cliff fee. This is how a DAMM v2 pool gets a fixed fee.
+## Risks
 
-## SDK Example
+- The fee falls on schedule whether or not anyone trades. A buyer who waits pays less.
+- It applies to sells as well as buys. Someone who sells early pays the same high fee.
+- A short schedule or a low opening fee gives little protection against snipers.
 
-`getBaseFeeParams` computes the reduction factor from the starting and ending fee. This is the exponential schedule from the table above:
+## Next Steps
 
-```typescript
-import { BaseFeeMode, getBaseFeeParams } from "@meteora-ag/cp-amm-sdk";
-
-const baseFee = getBaseFeeParams({
-  baseFeeMode: BaseFeeMode.FeeTimeSchedulerExponential,
-  feeTimeSchedulerParam: {
-    startingFeeBps: 5000, // 50%
-    endingFeeBps: 100, // 1%
-    numberOfPeriod: 60,
-    totalDuration: 3600, // one hour, on a pool that activates by timestamp
-  },
-});
-```
-
-Pass `baseFee` in `poolFees` when you create the pool. See [Create a Custom Pool](/developer-guides/damm-v2/typescript-sdk/examples#create-a-customizable-pool) for the whole transaction.
-
-## Formula
-
-With `n` periods passed since opening, up to `number_of_period`:
-
-**Linear**
-
-```math
-\text{Fee Numerator} = \text{Cliff Fee Numerator} - n \times \text{Reduction Factor}
-```
-
-**Exponential**
-
-```math
-\text{Fee Numerator} = \text{Cliff Fee Numerator} \times \left(1 - \frac{\text{Reduction Factor}}{10{,}000}\right)^{n}
-```
-
-The program uses integer math and rounds down.
-
-## Alpha Vault Purchases
-
-Only an [Alpha Vault](/helper-products/alpha-vault/what-is-alpha-vault) can swap before the activation point. Its swap pays the fee of the **last** period instead of the cliff fee.
-
-## Related Fee Modes
-
-The time scheduler lowers the fee whether or not anyone trades. The [Market Cap Scheduler](/core-products/damm-v2/fees/market-cap-scheduler) lowers it only as the price rises. Both work with [dynamic fees](/core-products/damm-v2/fees/dynamic-fees).
+<CardGroup cols={2}>
+  <Card title="Market Cap Scheduler" icon="chart-line" iconType="solid" href="/core-products/damm-v2/fees/market-cap-scheduler">
+    A base fee that falls as the price rises.
+  </Card>
+  <Card title="Dynamic Fees" icon="wave-pulse" iconType="solid" href="/core-products/damm-v2/fees/dynamic-fees">
+    The volatility fee that is added to the schedule.
+  </Card>
+  <Card title="Create a Pool With the SDK" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples#create-a-customizable-pool">
+    Pass a fee schedule in TypeScript.
+  </Card>
+</CardGroup>

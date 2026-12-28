@@ -2,118 +2,59 @@
 title: "DBC Fee Scheduler"
 sidebarTitle: "Fee Scheduler"
 description: "Hold off snipers with a curve fee that opens high and steps down to a normal rate."
-llmsDescription: "Explains DBC fee scheduler behavior with a worked example from 50 percent to 1 percent over one hour on both curves, including fixed-fee behavior, linear scheduler, exponential scheduler, cliff fee, number of periods, period frequency, reduction factor, both formulas, a getBaseFeeParams example, activation-based fee decay, the first buy at the minimum fee, minimum and maximum fee bounds and when to choose each scheduler style."
+llmsDescription: "Explains the DBC fee scheduler with a worked example from 50% to 1% over one hour on the linear and exponential curves, how to choose between them or a fixed fee, the opening fee, final fee, number of steps and duration with their limits and that the schedule starts at pool creation and cannot change."
 ---
 
 import { FeeSchedule } from "/snippets/widgets/fee-schedule.jsx";
 
-The fee scheduler makes a launch's first trades the most expensive ones, so sniping costs more. The fee then falls to its long-term level on a fixed schedule that every token on your launchpad follows.
+The fee scheduler makes a launch's first trades the most expensive ones, so sniping costs more. The fee then falls to its long-term level on a schedule that every token from your config follows.
 
-## Fee Schedule
+## Fee Over Time
 
-The fee starts at the **cliff fee** when the pool opens. It drops by one step at the end of every **period** and stays at the last step.
+This fee opens at 50% and falls to 1% over one hour in 60 steps of one minute. Switch between linear and exponential to see how much faster the second one drops.
 
 <FeeSchedule minFee={0.25} />
-
-This schedule falls from 50% to 1% over one hour, in 60 steps of one minute:
 
 | Time since opening | Linear | Exponential |
 | --- | --- | --- |
 | 0 minutes | 50% | 50% |
-| 5 minutes | 45.92% | 36.09% |
 | 15 minutes | 37.75% | 18.81% |
 | 30 minutes | 25.50% | 7.08% |
-| 45 minutes | 13.25% | 2.66% |
 | 60 minutes and later | 1% | 1% |
 
 After 30 minutes, a 10 SOL buy pays a fee of 2.55 SOL on the linear curve and 0.71 SOL on the exponential one.
 
 ## Schedule Types
 
-- **Fixed** keeps the same fee for the whole launch.
-- **Linear** lowers the fee by the same amount every period, which makes a simple countdown to announce.
-- **Exponential** lowers the fee by the same percentage every period. It drops fast in the first minutes, when sniping is most likely, and then levels off.
-
-## Settings
-
-| Setting | Description | Limit |
-| --- | --- | --- |
-| Cliff fee | The fee when the pool opens | Up to 99% |
-| Number of periods | How many times the fee drops | At least 1 for a falling fee |
-| Period frequency | The length of one period, in slots or seconds depending on the config's activation type | At least 1 for a falling fee |
-| Reduction factor | Linear: how much the fee numerator drops each period. Exponential: the percentage it drops, in basis points. | At least 1 for a falling fee |
-
-The fee after the last period must be at least 0.25%.
-
-<Warning>
-  Set number of periods, period frequency and reduction factor together, or leave all three at zero. A mix is rejected.
-</Warning>
-
-The schedule is measured from the pool's activation point, which is the moment the pool is created.
+- **Linear** lowers the fee by the same amount at every step, which makes a simple countdown to announce.
+- **Exponential** lowers the fee by the same percentage at every step. It drops fast in the first minutes, when sniping is most likely, and then levels off.
 
 ### Fixed Fee
 
-With the three schedule settings at zero, every swap pays the cliff fee. There is no separate fixed fee mode on-chain. In the SDK, use the same starting and ending fee:
+For one flat fee on the whole curve, set the opening and final fee to the same value with no steps and no duration.
 
-```typescript
-import { BaseFeeMode, getBaseFeeParams } from "@meteora-ag/dynamic-bonding-curve-sdk";
+## Settings
 
-const baseFee = getBaseFeeParams({
-  baseFeeMode: BaseFeeMode.FeeSchedulerLinear,
-  feeSchedulerParam: {
-    startingFeeBps: 100, // 1% on every swap
-    endingFeeBps: 100,
-    numberOfPeriod: 0,
-    totalDuration: 0,
-  },
-});
-```
+| Setting (SDK name) | Effect | Limit |
+| --- | --- | --- |
+| Schedule type (`baseFeeMode`) | Linear or exponential steps | |
+| Opening fee (`startingFeeBps`) | What the first buyers pay. Higher makes sniping more expensive. | Up to 99% |
+| Final fee (`endingFeeBps`) | What traders pay for the rest of the curve | At least 0.25%, and not above the opening fee |
+| Number of steps (`numberOfPeriod`) | How many times the fee drops | At least 1 for a falling fee |
+| Duration (`totalDuration`) | Time from the opening fee to the final fee, in slots or seconds as the config's activation type sets | At least one slot or second for each step |
 
-## SDK Example
-
-`getBaseFeeParams` computes the reduction factor from the starting and ending fee. This is the exponential schedule from the table:
-
-```typescript
-import { BaseFeeMode, getBaseFeeParams } from "@meteora-ag/dynamic-bonding-curve-sdk";
-
-const baseFee = getBaseFeeParams({
-  baseFeeMode: BaseFeeMode.FeeSchedulerExponential,
-  feeSchedulerParam: {
-    startingFeeBps: 5000, // 50%
-    endingFeeBps: 100, // 1%
-    numberOfPeriod: 60,
-    totalDuration: 3600, // one hour, on a config that activates by timestamp
-  },
-});
-```
-
-The curve builders take the same `baseFeeMode` and `feeSchedulerParam` in `fee.baseFeeParams`. See the [curve example](/core-products/dbc/universal-curve#sdk-example).
-
-## Formula
-
-With `n` periods passed since opening, up to the number of periods:
-
-**Linear**
-
-```math
-\text{Fee Numerator} = \text{Cliff Fee Numerator} - n \times \text{Reduction Factor}
-```
-
-**Exponential**
-
-```math
-\text{Fee Numerator} = \text{Cliff Fee Numerator} \times \left(1 - \frac{\text{Reduction Factor}}{10{,}000}\right)^{n}
-```
-
-Fee numerators use a denominator of `1,000,000,000`, so 1% is `10,000,000`. The program uses integer math and rounds down.
+The fee drops at the end of each step and stays at the final fee after the last one. The schedule starts when the pool is created and cannot be changed afterwards.
 
 ## Next Steps
 
 <CardGroup cols={2}>
   <Card title="First Buy at the Minimum Fee" icon="bolt" iconType="solid" href="/core-products/dbc/fees/overview#first-buy-at-the-minimum-fee">
-    How a buy bundled with pool creation avoids the launch fee.
+    How a buy bundled with pool creation skips the launch fee.
   </Card>
   <Card title="Dynamic Fees" icon="wave-pulse" iconType="solid" href="/core-products/dbc/fees/dynamic-fees">
     The volatility fee that is added to the schedule.
+  </Card>
+  <Card title="Base Fee Parameters in the SDK" icon="code" iconType="solid" href="/developer-guides/dbc/typescript-sdk/reference/calculation-functions#getbasefeeparams">
+    Build a schedule from an opening and a final fee.
   </Card>
 </CardGroup>

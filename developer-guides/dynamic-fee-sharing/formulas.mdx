@@ -1,0 +1,147 @@
+---
+title: "Dynamic Fee Sharing Formulas"
+sidebarTitle: "Formulas"
+description: "See how a vault works out what each recipient can claim, including rounding and transfer fees."
+llmsDescription: "Formulas of Meteora Dynamic Fee Sharing: a worked 50, 30 and 20 split funded twice with one claim in between, units, total shares, the amount counted for a payment or a claim from a pool with Token 2022 transfer fees, the fee per share with 64 fraction bits, the claimable amount, floor rounding, zero claims, dust, the remaining vault balance and transfer fees on claims."
+---
+
+In [Dynamic Fee Sharing](/helper-products/dynamic-fee-sharing/what-is-dynamic-fee-sharing), each payment into a vault raises the amount one share has earned. A claim pays the recipient's shares times the increase since their last claim, so the order and number of claims do not change the total.
+
+## Worked Example
+
+A USDC vault has three recipients: Creator with 50 shares, Partner with 30 and Treasury with 20. It is funded with 1,000 USDC, the Creator claims, it is funded with 500 USDC and then everyone claims.
+
+"Per share" is the total that one share has earned since the vault was created, shown in USDC. A checkpoint is the value of it at a recipient's last claim.
+
+| Step | Per share | Creator checkpoint | Partner checkpoint | Treasury checkpoint | Paid out |
+| --- | --- | --- | --- | --- | --- |
+| Fund 1,000 USDC | 10 | 0 | 0 | 0 | |
+| Creator claims | 10 | 10 | 0 | 0 | Creator: 50 x (10 - 0) = 500 |
+| Fund 500 USDC | 15 | 10 | 0 | 0 | |
+| Creator claims | 15 | 15 | 0 | 0 | Creator: 50 x (15 - 10) = 250 |
+| Partner claims | 15 | 15 | 15 | 0 | Partner: 30 x (15 - 0) = 450 |
+| Treasury claims | 15 | 15 | 15 | 15 | Treasury: 20 x (15 - 0) = 300 |
+
+The four claims add up to the 1,500 USDC funded. The Creator's two claims total 750 USDC, the same as one claim at the end.
+
+## Units
+
+| Value | Unit |
+| --- | --- |
+| Share | Whole number above 0 |
+| Total shares | Sum of all shares, up to 4,294,967,295 |
+| Amounts | The token's smallest unit. 1 USDC is 1,000,000 units |
+| Fee per share | Running total with 64 fraction bits, so it is scaled by `2^64` |
+
+## Total Shares
+
+```math
+\text{Total Share} = \sum_i \text{Recipient Share}_i
+```
+
+```math
+\text{Recipient Proportion} = \frac{\text{Recipient Share}}{\text{Total Share}}
+```
+
+Shares of 50, 30 and 20 give the same split as 5, 3 and 2.
+
+## Funded Amount
+
+### Manual Funding
+
+A payment never takes more than the sending account holds:
+
+```math
+\text{Transfer Amount} = \min(\text{Requested Amount}, \text{Source Balance})
+```
+
+A payment of 0 fails. With a Token 2022 transfer fee, the vault counts what arrives at the current epoch's fee:
+
+```math
+\text{Funded Amount} = \text{Transfer Amount} - \text{Transfer Fee}
+```
+
+### Funding by Claiming
+
+When the vault claims from a pool, it counts how much its token balance grew:
+
+```math
+\text{Funded Amount} = \text{Balance After} - \text{Balance Before}
+```
+
+If the balance does not increase, nothing changes.
+
+## Fee Per Share
+
+Each payment adds to the cumulative value, rounding down:
+
+```math
+\text{Fee Per Share}_{new} = \text{Fee Per Share}_{old} + \left\lfloor \frac{\text{Funded Amount} \times 2^{64}}{\text{Total Share}} \right\rfloor
+```
+
+```math
+\text{Total Funded Fee}_{new} = \text{Total Funded Fee}_{old} + \text{Funded Amount}
+```
+
+In the example, 1,000 USDC is 1,000,000,000 base units. Divided by 100 shares, the fee per share rises by 10,000,000 x `2^64`.
+
+## Claimable Fee
+
+```math
+\text{Claimable Fee} = \left\lfloor \frac{\text{Recipient Share} \times (\text{Fee Per Share} - \text{Checkpoint})}{2^{64}} \right\rfloor
+```
+
+The claim then records what happened:
+
+```math
+\text{Checkpoint} = \text{Fee Per Share}
+```
+
+```math
+\text{Fee Claimed}_{new} = \text{Fee Claimed}_{old} + \text{Claimable Fee}
+```
+
+The checkpoint is the fee per share at the last claim, so a recipient cannot claim the same payment twice. A recipient can only claim for their own entry.
+
+## Rounding
+
+Both divisions round down, so small remainders stay in the token vault.
+
+Take three recipients with 1 share each and a payment of 100 base units (0.0001 USDC). Each claims 33 base units and 1 stays in the vault. When a payment does not divide evenly by the total share, a claim can also come out one base unit under the exact share.
+
+The 64 fraction bits keep small payments from vanishing: even a payment of 1 smallest unit raises the fee per share when total shares are at their maximum.
+
+<Warning>
+  The checkpoint moves even when the claimable fee rounds down to 0. With very small payments or a very large total share, claiming too early gives up that fraction.
+</Warning>
+
+## Remaining Vault Balance
+
+For a mint without a transfer fee, funded through the program:
+
+```math
+\text{Vault Balance} = \text{Total Funded Fee} - \sum_i \text{Fee Claimed}_i
+```
+
+That balance is the unclaimed fees plus rounding dust. A plain token transfer to the token account raises the balance but not the total funded fee, and no one can claim it.
+
+## Transfer Fees on Claims
+
+A claim moves the full claimable fee out of the token vault. If the mint charges a transfer fee, the recipient receives less:
+
+```math
+\text{Net Received} = \text{Claimable Fee} - \text{Outgoing Transfer Fee}
+```
+
+The vault records the claimed amount before the fee. With a 1% transfer fee, funding 100 tokens credits 99, and a recipient with half the shares claims 49.5 and receives 49.005, as long as no maximum fee applies.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Fee Split Setup" href="/helper-products/dynamic-fee-sharing/fee-split-setup" icon="sliders" iconType="solid">
+    Share scales, recipients and funding methods.
+  </Card>
+  <Card title="Claimable Amounts in the SDK" href="/developer-guides/dynamic-fee-sharing/typescript-sdk/examples#read-what-each-recipient-can-claim" icon="code" iconType="solid">
+    Get funded, claimed and unclaimed amounts with the SDK.
+  </Card>
+</CardGroup>

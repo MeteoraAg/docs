@@ -117,6 +117,14 @@ Do not edit these by hand. The scripts in `.github/scripts` write them, and the 
 
 User guides show the app with animated replicas from `/snippets/replica`, such as `<DlmmPosition />`. Prefer a replica to a screenshot. Match the live app exactly: its wording, spacing and colors. Wrap every class name in `tw()`, because Mintlify rewrites plain Tailwind names, then run `npm run build` in `.github/replica` and commit `app-replica.css`.
 
+### Product charts
+
+Product pages explain their settings with interactive charts from `/snippets/widgets`, such as `<FeeSplit product="dlmm" />`. Build a new one from the parts in `kit.jsx`. Call those parts as functions, such as `panel(...)`, because Mintlify does not render a component that one snippet imports from another.
+
+Charts look like the Meteora app, which has one dark theme. Their styles are in `/charts.css` and their colors in `kit.jsx`. Token X or the base token is purple (`TOKEN_X`) and sits at the right of the price. Token Y or the quote token is cyan (`TOKEN_Y`) and sits at the left. Other charts use `ORANGE` for the value the page is about and `GRAY` for what it is compared with. Do not write new colors or sizes into a chart.
+
+A chart opens on the worked example of its page, so change the numbers in both places.
+
 ## Frontmatter requirements for pages
 
 - title: Clear, descriptive page title
@@ -153,7 +161,23 @@ For product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*
 6. Limits
 7. Next Steps
 
-For feature pages: what the feature does for the reader, how it works, an example with numbers, the settings and their limits, then the SDK call. Use an interactive widget from `/snippets/widgets` where a setting changes a curve or a split.
+For feature pages of a product:
+
+1. What the reader gets, in one short paragraph
+2. The feature at work: a chart, an app replica or a Mermaid diagram, with a small table of the numbers worth quoting
+3. When to pick it, then the settings with their effect and limit
+4. What cannot be changed later and what can lose money
+5. Next Steps, with a link to the SDK example
+
+Show each idea once. Use a chart where a setting changes a curve, a split or a timeline, and a diagram where there is a flow.
+
+Product pages (`core-products`, `helper-products`) are for people who choose, use or pay for the product. Before you add a sentence, check that it changes what a reader would choose, do, pay, earn, risk or trust:
+
+- Describe what a reader can do on mainnet today. When a release removes or deprecates a feature, take it off the product pages in the same pull request and redirect its page. The developer guide and the changelog keep the "Deprecated from release X" note and how to read old accounts.
+- Instruction, argument, error and account names, account sizes, storage layouts and events go in `/developer-guides/[product]/program`. A settings table can name the field that the SDK takes.
+- Code samples go in `/developer-guides/[product]/typescript-sdk` and the math goes in `/developer-guides/[product]/formulas`. Link to them.
+- Give every product the same sections where it has the feature: positions, limit orders, launch pools, Token 2022 support and a "[product] Fees" group with an overview and one page per fee type.
+- When Meteora can change something about a pool or a token after launch, say what in one plain sentence. Leave out operator instructions and permissions.
 
 For build guides (`/developer-guides/build`): one complete program. Name the file on every code block (```` ```typescript bot.ts ````), list every package in an `npm install` line and show real output. When a guide builds a file in steps, repeat the whole file under Run It in `<Accordion title="Complete bot.ts">` inside `<Visibility for="humans">`. The checker fails when the two differ.
 

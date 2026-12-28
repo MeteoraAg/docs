@@ -2,7 +2,7 @@
 title: "Met Lock Program Accounts"
 sidebarTitle: "Accounts"
 description: "Derive lock addresses, read every field and filter locks by recipient, creator or token."
-llmsDescription: "Account reference for the Met Lock locker program (release 0.5.0): address map and PDA seeds with SDK helpers, the 296 byte zero-copy VestingEscrow account with every field and offset, the VestingEscrowMetadata account, the 280 byte RootEscrow account for batch locks, memcmp offsets for getProgramAccounts filters, permission mode values, account discriminators, lifecycle of each account and supported mints."
+llmsDescription: "Account reference for the Met Lock locker program (release 0.5.0): address map and PDA seeds with SDK helpers, the 296 byte zero-copy VestingEscrow account with every field and offset, the VestingEscrowMetadata account, the 280 byte RootEscrow account for batch locks, memcmp offsets for getProgramAccounts filters, permission mode values, account discriminators, lifecycle of each account and supported mints, and the Merkle leaf and node hashing of batch locks."
 ---
 
 The program has three account types. `VestingEscrow` is a lock, `VestingEscrowMetadata` is its optional label and `RootEscrow` is the source of a batch.
@@ -47,7 +47,7 @@ A zero-copy account of 296 bytes: the 8-byte Anchor discriminator `f477b70449748
 | `padding_1` | `u64` | 208 | Padding. |
 | `buffer` | `[u128; 5]` | 216 | Reserved. |
 
-The unlocked amount is not stored. Calculate it with the [formulas](/helper-products/met-lock/formulas#unlocked-amount) or the [SDK example](/developer-guides/met-lock/typescript-sdk/examples#check-what-can-be-claimed).
+The unlocked amount is not stored. Calculate it with the [formulas](/developer-guides/met-lock/formulas#unlocked-amount) or the [SDK example](/developer-guides/met-lock/typescript-sdk/examples#check-what-can-be-claimed).
 
 ### Permission Modes
 
@@ -107,6 +107,42 @@ A zero-copy account of 280 bytes with the discriminator `fdd1dc6bcebf479e`.
 | `version` | `u64` | 184 | Version used in the address. |
 | `padding` | `u64` | 192 | Padding. |
 | `buffer` | `[u128; 5]` | 200 | Reserved. |
+
+## Merkle Leaf
+
+Each planned lock is one leaf. The program hashes its settings with SHA-256, then hashes the result again with the byte `0x00` in front.
+
+```math
+\text{Inner} = \text{SHA256}(\text{settings})
+```
+
+```math
+\text{Leaf} = \text{SHA256}(\texttt{0x00} \mathbin\Vert \text{Inner})
+```
+
+The settings are joined in this order, with no separators:
+
+| Order | Field | Encoding |
+| --- | --- | --- |
+| 1 | `recipient` | 32 bytes |
+| 2 | `vesting_start_time` | `u64`, little-endian |
+| 3 | `cliff_time` | `u64`, little-endian |
+| 4 | `frequency` | `u64`, little-endian |
+| 5 | `cliff_unlock_amount` | `u64`, little-endian |
+| 6 | `amount_per_period` | `u64`, little-endian |
+| 7 | `number_of_period` | `u64`, little-endian |
+| 8 | `update_recipient_mode` | 1 byte |
+| 9 | `cancel_mode` | 1 byte |
+
+### Merkle Nodes
+
+A parent hashes its two children in sorted order, with the byte `0x01` in front:
+
+```math
+\text{Parent} = \text{SHA256}(\texttt{0x01} \mathbin\Vert \min(a, b) \mathbin\Vert \max(a, b))
+```
+
+Sorting means a proof is only a list of hashes, with no left or right flags. The program only checks the proof, so a node without a sibling can move up unchanged or be paired with itself, as long as the root and the proofs come from the same tree. A tree of n leaves has proofs of at most ⌈log₂ n⌉ hashes, so 4,020 entries need up to 12.
 
 ## Account Lifecycle
 

@@ -2,7 +2,7 @@
 title: "DAMM v2 Liquidity Mining"
 sidebarTitle: "Liquidity Mining"
 description: "Attract LPs with up to two extra reward tokens, paid to every position in the pool without staking."
-llmsDescription: "DAMM v2 liquidity mining: two reward slots, a worked weekly reward, who can initialize and fund a slot, duration limits of 1 day to 1 year, funding during a campaign, pro-rata accounting by total position liquidity, claiming, empty-liquidity periods and carry forward, frozen reward vaults, dead liquidity rewards on compounding pools, counter wrapping and u64 clamping, and Token 2022 reward mints."
+llmsDescription: "DAMM v2 liquidity mining: what a position earns with a worked weekly reward, running and topping up a campaign, who can open and fund a reward slot, duration limits of 1 day to 1 year, what happens to rewards while the pool has no liquidity, frozen reward tokens, compounding pools and Token 2022 reward mints."
 ---
 
 Reward the people who provide liquidity for your token. A DAMM v2 pool can hold reward tokens that are paid out over a set duration, and every position earns them in proportion to its liquidity for as long as it holds any. There is no staking step and no separate farm.
@@ -19,37 +19,42 @@ A campaign funds 300,000 REWARD over 30 days, which is 10,000 per day. A positio
 
 The share changes with the pool. If other LPs double the total liquidity, the 2% becomes 1% and the position earns half as much from then on.
 
-## Reward Accrual
+## How Rewards Flow
 
-Rewards are released evenly over the campaign, every second, and split by each position's share of the total liquidity:
-
-```math
-\text{Position Share} = \frac{\text{Position Liquidity}}{\text{Total Pool Liquidity}}
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  funder["Funder wallet"] -- "funds a campaign" --> vault["Reward vault<br/>releases every second"]
+  vault -- "by share of liquidity" --> position["Position<br/>rewards build up"]
+  position -- "claim" --> lp["Owner or delegate"]
+  vault -- "no liquidity" --> aside["Set aside<br/>for the funder"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class vault accent
+  class position violet
 ```
 
-All of a position's liquidity counts: unlocked, vesting and permanently locked.
-
-Rewards stay pending on the position until claimed by the NFT holder or an approved [delegate](/core-products/damm-v2/nft-positions#delegates). Amounts are rounded down.
+All of a position's liquidity counts: unlocked, vesting and permanently locked. Rewards stay pending on the position until the NFT holder or an approved [delegate](/core-products/damm-v2/locks-and-delegates#delegates) claims them.
 
 ## Running a Campaign
 
 <Steps>
-  <Step title="Initialize a reward slot">
-    Choose slot 0 or 1, the reward mint, the funder wallet and the duration. A slot that has been initialized stays initialized, with the same mint.
+  <Step title="Open a reward slot">
+    Choose the reward token, the funder wallet and the duration. The reward token of a slot can never be changed.
   </Step>
   <Step title="Fund it">
     The funder sends reward tokens to the slot's vault. Funding starts the campaign: the amount is spread over the full duration from that moment.
   </Step>
   <Step title="Positions earn and claim">
-    Positions accrue rewards while they hold liquidity. Claiming works during and after the campaign.
+    Claiming works during and after the campaign.
   </Step>
 </Steps>
 
 | Action | Who can do it |
 | --- | --- |
-| Initialize slot 0, change its duration or funder | The pool creator or an authorized operator |
-| Initialize slot 1, change its duration or funder | An authorized operator |
-| Fund a slot | Only the slot's configured funder |
+| Open the first slot, change its duration or funder | The pool creator or Meteora |
+| Open the second slot, change its duration or funder | Meteora |
+| Fund a slot | Only the slot's funder wallet |
 
 | Feature | Limit |
 | --- | --- |
@@ -57,15 +62,15 @@ Rewards stay pending on the position until claimed by the NFT holder or an appro
 | Duration | 1 day to 1 year |
 | Duration change | Only after the current campaign has ended |
 
+Pool creators can also run a campaign [in the app](/user-guides/how-to-use-damm-v2/managing-positions#reward-your-liquidity-providers).
+
 ### Funding a Running Campaign
 
 Funding during a campaign adds what is left to the new amount and starts a fresh period of the full duration. In the example above, after 10 days 200,000 REWARD are left. Add 100,000 and the pool pays 300,000 over the next 30 days, still about 10,000 per day. Add less than what has already been paid out and the daily rate drops.
 
-See [Initialize and Claim Rewards](/developer-guides/damm-v2/typescript-sdk/examples#initialize-and-claim-rewards) for the code.
-
 ## Time Without Liquidity
 
-Rewards for seconds in which the pool has no liquidity are paid to nobody. The pool counts that time. This happens in concentrated pools only, because a compounding pool always keeps its dead liquidity. In the example above, one empty day sets aside about 10,000 REWARD.
+If nobody provides liquidity, the rewards for that time are paid to nobody and set aside. This happens in concentrated pools only, because a compounding pool always keeps a small amount of liquidity. In the example above, one empty day sets aside about 10,000 REWARD.
 
 At the next funding, the funder chooses:
 
@@ -78,16 +83,10 @@ At the next funding, the funder chooses:
 
 | Case | Behavior |
 | --- | --- |
-| The reward vault is frozen | A claim with a pending reward fails unless it passes `skip_reward`, which clears the pending reward without sending it |
-| Compounding pools | The reward share of the dead liquidity (`100 << 64`) belongs to no position. The funder can take it back with `withdraw_dead_liquidity_reward`. Quote it with `getDeadLiquidityReward` |
-| Token 2022 reward mints | Supported under the same [extension and token badge rules](/core-products/damm-v2/token-2022-support) as pool mints |
-| Token 2022 transfer fees | The campaign is built from the amount that reaches the vault, and a claim receives the amount after the fee |
-
-## Counters for Integrators
-
-`reward_per_token_stored` is a running `U256` counter that wraps. Read the difference between two values with wrapping subtraction. `fee_a_per_liquidity` and `fee_b_per_liquidity` behave the same way. If a position's pending reward or fee does not fit in a `u64`, the program stores `u64::MAX` and continues.
-
-The dead liquidity checkpoints are wrapped to a `u64`: `dead_liquidity_reward_checkpoint` for `withdraw_dead_liquidity_reward`, and `dead_liquidity_fee_checkpoint` for `claim_protocol_fee2`.
+| The reward token's issuer freezes the pool's reward account | You cannot receive that reward. You can give up the pending amount, which is lost, so that you can close the position |
+| Compounding pools | The small amount of liquidity that no position owns still collects a share of rewards. The funder can take that share back |
+| Token 2022 reward mints | Accepted under the same [rules](/core-products/damm-v2/token-2022-support) as pool mints |
+| Token 2022 transfer fees | The campaign is built from the amount that reaches the pool, and a claim receives the amount after the fee |
 
 ## Next Steps
 
@@ -95,7 +94,7 @@ The dead liquidity checkpoints are wrapped to a `u64`: `dead_liquidity_reward_ch
   <Card title="Rewards in the SDK" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples#initialize-and-claim-rewards">
     Initialize, fund and claim with the SDK.
   </Card>
-  <Card title="NFT Positions" icon="image" iconType="solid" href="/core-products/damm-v2/nft-positions">
-    How positions are transferred, split, locked and delegated.
+  <Card title="Positions" icon="image" iconType="solid" href="/core-products/damm-v2/positions">
+    How positions are sent, split and closed.
   </Card>
 </CardGroup>

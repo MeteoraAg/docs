@@ -19,7 +19,7 @@ All three create the pool, its two reserve vaults and its oracle. The bitmap ext
 | `initialize_pool_with_dynamic_config` | Payer, pool creator authority | Creates a pool with caller-chosen fees, tick spacing, activation and extensions, under a `DynamicConfig`. `client.pool.initializePoolWithDynamicConfig`. |
 | `initialize_launch_pool` | Payer | Creates a launch pool keyed by its mint pair, with no config. The payer proves it holds both tokens through `user_token_x` and `user_token_y` (non-zero balances, nothing transferred). `client.pool.initializeLaunchPool`. |
 
-A mint that needs a token badge is checked against the access registry during creation. `CollectFeeMode.OnlyY` also needs a badge for token Y unless it is wrapped SOL or USDC. See [Pool Creation and Activation](/core-products/dlmm-pro/pool-creation-and-activation).
+The two mints must differ, or creation fails with `custom program error: 0x0` from the System Program because both reserves would have the same address. A mint that needs a token badge is checked against the access registry during creation. `CollectFeeMode.OnlyY` also needs a badge for token Y unless it is wrapped SOL or USDC. See [Pool Types](/core-products/dlmm-pro/pool-types) and [Activation Rules](/core-products/dlmm-pro/activation-rules).
 
 ## Swap
 
@@ -56,6 +56,8 @@ A mint that needs a token badge is checked against the access registry during cr
 
 Instructions that act on range slots take a `u64` bitmap in which bit `i` selects slot `i`. `add_liquidity`, `add_liquidity_by_weight`, `add_liquidity_imbalance`, `remove_liquidity`, `remove_liquidity_by_bps`, `remove_position`, `lock_permanent_position` and `lock_vesting_position` also take `expected_layout_version` (`Option<u16>`) and fail with `InvalidLayoutVersion` when it differs from the position array. Pass `None` (`null` in the SDK) to skip the check. See [Positions](/core-products/dlmm-pro/positions).
 
+For example, a bitmap of `0b10110` selects slots 1, 2 and 4, and the matching `liquidities` list holds three entries in ascending slot order. A position opened with 3 slots has layout version 0. Expanding it by 2 ranges makes it version 1 with slots 0 to 4. Removing slot 1 makes it version 2, and slots 2, 3 and 4 become slots 1, 2 and 3.
+
 ## Liquidity
 
 Each instruction needs the position NFT token account (`nft_account`) and the tick arrays of the selected slots.
@@ -89,6 +91,8 @@ Fees and rewards accrue to a slot when it is refreshed. Claim after refreshing e
 | `cancel_limit_order` | Order owner, or a delegate with CancelLimitOrder | Cancels the listed ticks and pays out the unfilled amount, the filled proceeds and the owner share of the fee. `client.limitOrder.cancelLimitOrder`. |
 | `close_limit_order` | Order owner | Closes a limit order whose ticks are all canceled. Burns the NFT, closes its token account and mint, and sends rent to `rent_receiver`. `client.limitOrder.closeLimitOrder`. |
 | `update_limit_order_delegate_permission` | Order owner | Sets the permission bitmask for the NFT delegate. `client.limitOrder.updateLimitOrderDelegatePermission`. |
+
+With `relative_tick`, each tick ID in `ticks` is an offset in tick spacings from the current tick rounded down to the spacing, and the minimum and maximum bound that rounded tick. At tick spacing 10, bid offsets `-3, -2, -1, 0` with bounds 90 and 110 use ticks 70 to 100 when the current tick is 105, and fail with `ExceededSlippage` when it is 121. An offset of 0 is never accepted on an ask.
 
 See [Limit Orders](/core-products/dlmm-pro/limit-orders).
 
@@ -140,7 +144,7 @@ Tick arrays follow the transfer hook accounts. They must be writable in every in
 | `open_position`, `expand_position`, `remove_position`, `close_position`, `close_limit_order` | Ascending index. |
 | `open_limit_order` | Ascending index. With `relative_tick`, any order, including the tick arrays of the slippage range. |
 
-The SDK builders resolve transfer hook accounts, and `quoteExactIn` and `quotePartialFill` return swap tick arrays in traversal order. See the [TypeScript SDK reference](/developer-guides/dlmm-pro/typescript-sdk/reference) for each builder and [Rust library](/developer-guides/dlmm-pro/rust-integration/library) for account helpers.
+The SDK builders resolve transfer hook accounts for a transfer amount of 0, so pass the accounts yourself for a hook whose extra accounts depend on the amount. `quoteExactIn` and `quotePartialFill` return swap tick arrays in traversal order. See the [TypeScript SDK reference](/developer-guides/dlmm-pro/typescript-sdk/reference) for each builder and [Rust library](/developer-guides/dlmm-pro/rust-integration/library) for account helpers.
 
 ## Delegates
 
@@ -591,7 +595,7 @@ Partial fill swap. The caller offers up to `input_amount` of one token and recei
 
 | Account | Writable | Signer | Description |
 | --- | --- | --- | --- |
-| `pool` | Yes | No | The pool. Its price, current tick, liquidity, fee growth, protocol fee, partner fee and dynamic fee state change when the swap fills or moves the price. |
+| `pool` | Yes | No | The pool. Its price, current tick, liquidity, fee growth, protocol fee, partner fee and dynamic fee state change with the swap. |
 | `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
 | `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when the walk crosses tick arrays outside indexes -512 to 511, or when the current tick array is outside them. When omitted, pass the program ID as placeholder. |
 | `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
@@ -601,7 +605,7 @@ Partial fill swap. The caller offers up to `input_amount` of one token and recei
 | `referral` (optional) | Yes | No | Token account that receives the host fee. It can be any token account, including the user own. It must hold the fee token (token Y for `OnlyY`, otherwise the output token of the swap). When omitted, pass the program ID as placeholder and no host fee is paid. |
 | `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
 | `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
-| `oracle` | Yes | No | Oracle of the pool. A new observation is written or the latest is updated, also when the swap only moves the price. |
+| `oracle` | Yes | No | Oracle of the pool. A new observation is written or the latest is updated. |
 | `user` | No | Yes | Signs the swap and is the authority of `user_token_in`. It is also the wallet checked against `whitelisted_swap`. |
 | `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
 | `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
@@ -629,9 +633,8 @@ The fill is limited to the tick arrays passed, and a missing array does not fail
 - The walk and the fees are those of `swap`. The input transfer fee is taken off `input_amount` first, the trading fee numerator is the base fee plus the variable fee of the dynamic fee state, the fee is split between the market maker side and the limit order side, and the protocol, host and partner shares are taken as described for `swap`. The walk fills the market maker liquidity of each range and then the limit orders of each tick, but it stops when the input is used up, when the arrays passed have no more liquidity, or when the price reaches `tick_id_limit`.
 - With a `tick_id_limit`, a tick at or before the limit in swap direction is crossed and a tick past it is not. A fill that reaches the limit leaves the price on the square root price of `tick_id_limit`, even when no initialized tick sits there. For `swap_for_y` the current tick id is then `tick_id_limit - 1`, so an ask order can be opened at `tick_id_limit`. Otherwise the current tick id is `tick_id_limit`, so a bid order can be opened there. The tick is not crossed when the input runs out at that price while limit orders on the tick are still unfilled. The current tick id is then the other of these two values, so read `tick_current_id` before you open the order. `open_limit_order` takes only a multiple of the tick spacing, which `tick_id_limit` does not have to be.
 - The fill is best-effort over the tick arrays passed. If a tick array with liquidity before `tick_id_limit` is not passed, the swap stops short of the limit, fills less and leaves the rest of the input with the user, so read `tick_current_id` after the swap before opening an order at `tick_id_limit`. A long fill can be split over several transactions.
-- The price moves for free through a range without liquidity. When the liquidity runs out before `tick_id_limit`, or the pool has no liquidity at all, and input is left, the price still moves to the price of `tick_id_limit` without filling more, and the rest of the input is not taken. No trading fee is charged for that move, including when the price already sits on the price of `tick_id_limit` and the swap only crosses that tick, which flips the active side of the tick. This is also how a pool without liquidity is moved to a new price.
-- A move through a range without liquidity is a real price change for the pool state, without a trade. It is recorded in the oracle, counts as volatility for the dynamic fee, changes the base fee of a pool with a market cap scheduler base fee mode (3 or 4), which depends on the price, and can reach the target of a BondingCurve activation slot.
-- With `tick_id_limit` of `None`, the swap fills as much as the liquidity and the arrays passed allow and takes only that input. Like an exact-in swap, it moves the price through a range without liquidity on its way to the next initialized tick. When the liquidity or the arrays passed run out before the input is used, it stops on the last initialized tick it crossed and does not move the price further. It must take at least 1 atom of input. If no tick array has liquidity in the swap direction it fails with LiquidityIsZero, and if there is liquidity but nothing is taken, for example because the arrays with liquidity are not passed, it fails with NothingFilled. The pool changes only when the swap takes at least 1 atom of input, even when that atom is all trading fee and the output is 0.
+- When the liquidity runs out before `tick_id_limit` and input is left, the price still moves to the price of `tick_id_limit` and the rest of the input is not taken.
+- With `tick_id_limit` of `None`, the swap fills as much as the liquidity and the arrays passed allow and takes only that input. When the liquidity or the arrays passed run out before the input is used, it stops on the last initialized tick it crossed and does not move the price further. It must take at least 1 atom of input. If no tick array has liquidity in the swap direction it fails with LiquidityIsZero, and if there is liquidity but nothing is taken, for example because the arrays with liquidity are not passed, it fails with NothingFilled. The pool changes only when the swap takes at least 1 atom of input, even when that atom is all trading fee and the output is 0.
 - When the input runs out while filling a limit order, the input left that cannot buy one more atom of output is charged, not given back. It is less than the price of one atom of output, happens at most once per swap and stays in the reserve.
 - The output transfer fee is taken off the output, and `minimum_output_amount` is checked against the amount after that fee, also when nothing is filled.
 - When some input is filled, `fee_limit` is checked: the transfer fee rate of the input mint and of the output mint against their bounds, and the trading fee numerator against `max_trading_fee_numerator`. Nothing is checked when nothing is filled, so a successful swap that fills nothing does not mean the bounds were met.
@@ -641,7 +644,7 @@ The fill is limited to the tick arrays passed, and a missing array does not fail
 
 #### Events
 
-[`EvtSwap`](/developer-guides/dlmm-pro/program/events#evtswap) is emitted when the swap transfers tokens. `amount_in` is the input taken, including the input transfer fee, `amount_left` is the part of `input_amount` that was not taken, and `amount_out` is after the output transfer fee. [`EvtPoolUpdate`](/developer-guides/dlmm-pro/program/events#evtpoolupdate) is emitted instead when no token moves, which is when the swap only moves the price, or when it fills nothing and stops short, in which case its pre and post prices are equal. No event is emitted when the price had already reached `tick_id_limit`. Use `EvtSwap` to detect trades and compare the pre and post values to detect a price move.
+[`EvtSwap`](/developer-guides/dlmm-pro/program/events#evtswap) is emitted when the swap transfers tokens. `amount_in` is the input taken, including the input transfer fee, `amount_left` is the part of `input_amount` that was not taken, and `amount_out` is after the output transfer fee. [`EvtPoolUpdate`](/developer-guides/dlmm-pro/program/events#evtpoolupdate) is emitted instead when no token moves. No event is emitted when the price had already reached `tick_id_limit`. Use `EvtSwap` to detect trades and compare the pre and post values of `EvtPoolUpdate` to detect a price change.
 
 #### Errors
 
@@ -668,7 +671,7 @@ The fill is limited to the tick arrays passed, and a missing array does not fail
 
 #### SDK
 
-`client.pool.swapPartialFill`, with `client.pool.quotePartialFill` to choose the tick arrays and read the amounts that the swap takes and pays. The pure `quotePartialFill` runs the same quote over accounts you already hold. `client.pool.syncPoolPrice` builds one that moves the price to a tick through a range without liquidity.
+`client.pool.swapPartialFill`, with `client.pool.quotePartialFill` to choose the tick arrays and read the amounts that the swap takes and pays. The pure `quotePartialFill` runs the same quote over accounts you already hold.
 
 ### initialize_tick_array
 
