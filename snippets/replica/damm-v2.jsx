@@ -302,17 +302,19 @@ const Summary = ({ rows, selected, fees = 0 }) => {
 const MORE = ["Lock", "Merge", "Send", "Split", "Delegate"];
 
 // The management panel of the selected position. "scroll" moves the body under the fixed tabs.
+// `menu` is true while the More menu is open, or the name of the item under the cursor.
 const Manage = ({ tab, menu, scroll = 0, children }) => {
   const more = MORE.includes(tab);
   return (
     <div data-r="manage" className={tw("relative flex min-h-0 flex-1 flex-col rounded-lg bg-v2-base-0")}>
+      <span data-r="tabs-and-menu" className={tw("absolute inset-x-0 top-0")} style={{ height: 200 }} />
       <div className={tw("flex shrink-0 items-start justify-between border-b border-v2-border-secondary px-4 pt-2")}>
         <div className={tw("flex items-start gap-6")}>
           {["Deposit", "Withdraw", "Swap"].map((t) => (
             <span key={t} data-r={`manage-${t}`} className={tw(`relative pb-2 text-md font-semibold leading-6 ${t === tab ? "text-v2-text-primary" : "text-v2-text-tertiary"}`)}>{t}{t === tab && <span className={tw("absolute inset-x-0 bottom-0 h-0.5 bg-v2-accent-500")} />}</span>
           ))}
-          <span data-r="more" className={tw(`relative flex items-center gap-1 pb-2 text-md font-semibold leading-6 ${more ? "text-v2-text-primary" : "text-v2-text-tertiary"}`)}>
-            {more ? tab : "More"}<Icon n="chevronDown" w={14} />
+          <span data-r="more" className={tw(`relative flex items-center gap-1 pb-2 text-md font-semibold leading-6 ${more || menu ? "text-v2-text-primary" : "text-v2-text-tertiary"}`)}>
+            {more ? tab : "More"}<span className={`${tw("flex")} replica-move`} style={{ transform: `rotate(${menu ? 180 : 0}deg)` }}><Icon n="chevronDown" w={14} /></span>
             {more && <span className={tw("absolute inset-x-0 bottom-0 h-0.5 bg-v2-accent-500")} />}
           </span>
         </div>
@@ -321,7 +323,7 @@ const Manage = ({ tab, menu, scroll = 0, children }) => {
       {menu && (
         <div data-r="menu" className={`${tw("absolute left-[214px] top-10 z-20 flex w-[150px] flex-col rounded-md border border-v2-border-secondary bg-v2-base--1 p-1 shadow-md")} replica-in`}>
           {MORE.map((o) => (
-            <span key={o} data-r={`more-${o}`} className={tw(`flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium ${o === "Delegate" ? "text-v2-text-tertiary" : "text-v2-text-primary"}`)}>
+            <span key={o} data-r={`more-${o}`} className={tw(`flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium ${o === "Delegate" ? "text-v2-text-tertiary" : "text-v2-text-primary"} ${o === menu ? "bg-v2-base-0" : ""}`)}>
               {o}{o === "Delegate" && <span className={tw("rounded bg-v2-base-1 px-1.5 py-0.5 text-[10px] leading-none")}>Soon</span>}
             </span>
           ))}
@@ -582,6 +584,14 @@ const NEW = { id: "7Hq2...Lm4T", sol: 2, age: "Just Now" };
 const OLD = { id: "3Vn8...qW2c", sol: 10, age: "12 days ago" };
 const SMALL = { id: "9Kd5...xR8b", sol: 1, age: "3 days ago" };
 const RECIPIENT = "5stBaBHftUC5dJyDgaDugvW9ZphLdGxCsU7mGUo3gGjB";
+// Zooms in on the tabs, opens More, picks an item and zooms out to its form.
+const openMore = (item) => [
+  { cam: "tabs-and-menu", wait: 200 },
+  { to: "more", click: true, set: { menu: true }, wait: 1000 },
+  { to: `more-${item}`, set: { menu: item }, wait: 500 },
+  { click: true, set: { menu: false, tab: item }, wait: 700 },
+  { cam: "manage", wait: 400 },
+];
 const done = (title) => [title, "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"];
 
 export const dammPositionScene = {
@@ -655,8 +665,7 @@ export const dammManageScene = {
       title: "Merge Liquidity",
       caption: "Open More, choose Merge and pick another position in this pool. That position closes, and its liquidity moves into this one.",
       actions: [
-        { set: { toast: null, tab: "Deposit" }, wait: 100 }, { cam: "manage" },
-        { to: "more", click: true, set: { menu: true }, wait: 600 }, { to: "more-Merge", click: true, set: { menu: false, tab: "Merge" }, wait: 1000 },
+        { set: { toast: null, tab: "Deposit" }, wait: 100 }, ...openMore("Merge"),
         { to: "merge-0", click: true, set: { other: NEW.id }, wait: 1000 },
         { to: "merge", click: true, set: { busy: "Merging..." }, wait: 1000 },
         { set: { busy: "", other: "", rows: [{ ...OLD, sol: 8 }, SMALL], selected: 0, toast: done("Positions merged!") } }, { cam: "all", wait: 1800 },
@@ -666,8 +675,7 @@ export const dammManageScene = {
       title: "Send Position",
       caption: "Open More, choose Send and paste the recipient's wallet address. They get the liquidity and its fees, and you cannot undo it.",
       actions: [
-        { set: { toast: null, tab: "Deposit" }, wait: 100 }, { cam: "liquidity" }, { to: "pill-1", click: true, set: { selected: 1 }, wait: 600 }, { cam: "manage" },
-        { to: "more", click: true, set: { menu: true }, wait: 600 }, { to: "more-Send", click: true, set: { menu: false, tab: "Send" }, wait: 1000 },
+        { set: { toast: null, tab: "Deposit" }, wait: 100 }, { cam: "liquidity" }, { to: "pill-1", click: true, set: { selected: 1 }, wait: 300 }, ...openMore("Send"),
         { to: "paste", click: true, set: { recipient: RECIPIENT }, wait: 900 },
         { to: "send", click: true, set: { confirm: "send" }, wait: 200 }, { cam: "send-confirm", wait: 1800 },
         { to: "send-yes", click: true, set: { busy: "Sending..." }, wait: 1000 },
@@ -675,11 +683,10 @@ export const dammManageScene = {
       ],
     },
     {
-      title: "Schedule",
+      title: "Vested Lock Liquidity",
       caption: "Open More, choose Lock, then Non-Permanent. Set the duration, an optional cliff and how often the rest unlocks.",
       actions: [
-        { set: { toast: null, tab: "Deposit" }, wait: 100 }, { cam: "manage" },
-        { to: "more", click: true, set: { menu: true }, wait: 600 }, { to: "more-Lock", click: true, set: { menu: false, tab: "Lock" }, wait: 1000 },
+        { set: { toast: null, tab: "Deposit" }, wait: 100 }, ...openMore("Lock"),
         { to: "lock-type-Non-Permanent", click: true, set: { lockType: "Non-Permanent" } }, { set: { scroll: 150 } },
         { type: ["duration", "12"] }, { to: "duration-unit", click: true, set: { open: "duration" } }, { to: "duration-Month", click: true, set: { open: "", durationUnit: "Month" } },
         { type: ["cliff", "3"] }, { set: { cliffUnit: "Month", scroll: 250 }, wait: 200 },
@@ -688,11 +695,10 @@ export const dammManageScene = {
       ],
     },
     {
-      title: "Lock Liquidity",
+      title: "Permanently Lock Liquidity",
       caption: "To lock forever, open More, choose Lock, then Permanent and a percentage. You must type the phrase, and nobody can undo it.",
       actions: [
-        { set: { tab: "Deposit", lockType: "Permanent", scroll: 0 }, wait: 100 }, { cam: "manage" },
-        { to: "more", click: true, set: { menu: true }, wait: 600 }, { to: "more-Lock", click: true, set: { menu: false, tab: "Lock" }, wait: 600 },
+        { set: { tab: "Deposit", lockType: "Permanent", scroll: 0 }, wait: 100 }, ...openMore("Lock"),
         { to: "lock-type-Permanent", click: true, wait: 400 }, { set: { scroll: 130 }, wait: 300 },
         { to: "permanent-50", click: true, set: { percent: "50" }, wait: 600 }, { to: "lock", click: true, set: { confirm: "lock" }, wait: 200 }, { cam: "confirm", wait: 3300 },
       ],

@@ -706,7 +706,7 @@ export const alertsScene = {
   initial: { view: "", verified: false, pane: "inbox", telegram: "idle", enabled: false, boundary: "Both", distance: 0, saved: false, toast: null },
   steps: [
     {
-      title: "Connect",
+      title: "Connect Telegram and Email",
       caption: "Open the bell in the header and verify your wallet. Then connect Telegram or email under Delivery Settings.",
       actions: [
         { to: "bell", click: true, set: { view: "center" }, wait: 100 }, { cam: "center", wait: 200 },
@@ -716,7 +716,7 @@ export const alertsScene = {
       ],
     },
     {
-      title: "Setup",
+      title: "Set Up Alert",
       caption: "Select the bell on a position. Turn Alert On to start a new alert.",
       actions: [
         { set: { toast: null }, wait: 100 }, { to: "center-close", click: true, set: { view: "" }, wait: 300 },
@@ -725,7 +725,7 @@ export const alertsScene = {
       ],
     },
     {
-      title: "Trigger",
+      title: "Configure Trigger",
       caption: "Out Of Range warns you when the price leaves your range. Choose the edge, how far past it and for how long.",
       actions: [
         { cam: "alert-fields", wait: 500 }, { to: "boundary-Lower", click: true, set: { boundary: "Lower" }, wait: 600 },
@@ -734,7 +734,7 @@ export const alertsScene = {
       ],
     },
     {
-      title: "Save",
+      title: "Save Alert Settings",
       caption: "Create the alert. The bell on your position stays lit while an alert is set.",
       actions: [
         { cam: "setup", wait: 600 }, { to: "create", click: true, set: { saved: true, toast: ["Alert created", "You'll be notified when it triggers."] }, wait: 1600 },

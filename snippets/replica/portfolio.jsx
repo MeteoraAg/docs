@@ -397,27 +397,27 @@ export const portfolioScene = {
   initial: { range: "30D", menu: false, view: "Line Chart", filter: "Show All", scroll: 0, open: false, claimed: false, toast: null },
   steps: [
     {
-      title: "Overview",
+      title: "View Overview",
       caption: "See your total value, claimable fees and PnL. The time range sets the period for PnL and the chart.",
       actions: [{ cam: "all", wait: 400 }, { cam: "value", wait: 800 }, { cam: "analytics" }, { to: "range", click: true, set: { menu: true }, wait: 300 }, { to: "range-7D", click: true, set: { menu: false, range: "7D" }, wait: 700 }, { to: "range", click: true, set: { menu: true } }, { to: "range-30D", click: true, set: { menu: false, range: "30D" }, wait: 400 }],
     },
     {
-      title: "Filter",
+      title: "Filter Positions",
       caption: "Show every open position, or only DLMM positions, DLMM limit orders or DAMM V2.",
       actions: [{ set: { scroll: 440 }, wait: 600 }, { cam: "filters", wait: 300 }, { to: "filter-DLMM Limit Orders", click: true, set: { filter: "DLMM Limit Orders" }, wait: 1500 }, { to: "filter-DAMM V2", click: true, set: { filter: "DAMM V2" }, wait: 1500 }, { to: "filter-Show All", click: true, set: { filter: "Show All" }, wait: 600 }],
     },
     {
-      title: "Expand",
+      title: "Expand Positions",
       caption: "Open a DLMM pool to see each position with its price range, PnL and fees.",
       actions: [{ set: { scroll: 440 }, wait: 300 }, { cam: "dlmm", wait: 600 }, { to: "pool-SOL", click: true, set: { open: true }, wait: 700 }, { cam: "positions", wait: 3200 }],
     },
     {
-      title: "Claim",
+      title: "Claim Fees",
       caption: "Claim all fees from a pool in one click. Your totals update as soon as it confirms.",
       actions: [{ cam: "dlmm", wait: 600 }, { to: "claim-SOL", click: true, wait: 600 }, { set: { claimed: true, toast: ["Transactions Completed", "Rewards & fees claimed"] }, wait: 1300 }, { set: { scroll: 0 }, wait: 600 }, { cam: "value", wait: 1800 }],
     },
     {
-      title: "Calendar",
+      title: "View PnL Calendar",
       caption: "Switch to the calendar to see realized PnL and closed positions for each day.",
       actions: [{ set: { toast: null, scroll: 0 } }, { cam: "analytics", wait: 700 }, { to: "view-Calendar", click: true, set: { view: "Calendar" }, wait: 3800 }],
     },

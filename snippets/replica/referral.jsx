@@ -341,27 +341,27 @@ export const referralScene = {
   initial: { scroll: 0, dialog: "", amount: "", focus: false, busy: false, staked: 1000, copied: "", claimed: false, toast: null, tx: "" },
   steps: [
     {
-      title: "Stake",
-      caption: "Click Stake and enter an amount. You need at least 200 MET staked to earn rewards.",
-      actions: [{ cam: "all", wait: 500 }, { cam: "banner-right" }, { to: "stake-open", click: true, set: { dialog: "stake" }, wait: 300 }, { cam: "stake-dialog" }, { to: "stake-amount", click: true, set: { focus: true } }, { type: ["amount", "500"], wait: 1000 }, { set: { focus: false }, wait: 600 }],
+      title: "Stake MET",
+      caption: "Click Stake and enter an amount. You need at least 200 MET staked to earn rewards. Check your new total and Earnings Cap, then click Stake and approve it in your wallet.",
+      actions: [
+        { cam: "all", wait: 500 }, { cam: "banner-right" }, { to: "stake-open", click: true, set: { dialog: "stake" }, wait: 300 },
+        { cam: "stake-dialog" }, { to: "stake-amount", click: true, set: { focus: true } }, { type: ["amount", "500"], wait: 1000 }, { set: { focus: false }, wait: 600 },
+        { cam: "stake-confirm", wait: 1500 }, { to: "stake-submit", click: true, set: { busy: true }, wait: 900 },
+        { set: { busy: false, dialog: "", amount: "", staked: 1500, tx: "stake" } }, { cam: "toast", wait: 800 }, { cam: "banner-right", wait: 1200 },
+      ],
     },
     {
-      title: "Confirm",
-      caption: "Check your new total and Earnings Cap, then click Stake and approve it in your wallet.",
-      actions: [{ cam: "stake-confirm", wait: 1500 }, { to: "stake-submit", click: true, set: { busy: true }, wait: 900 }, { set: { busy: false, dialog: "", amount: "", staked: 1500, tx: "stake" } }, { cam: "toast", wait: 800 }, { cam: "banner-right", wait: 1200 }],
-    },
-    {
-      title: "Share",
+      title: "Share Referral Code",
       caption: "Copy your code or your link and send it to friends. You earn 8% of the protocol fees they pay.",
       actions: [{ set: { tx: "", scroll: 640 }, cam: "code-card", wait: 900 }, { to: "copy-code", click: true, set: { copied: "code", toast: ["Copied!", "Copied referral code"] }, wait: 900 }, { to: "copy-link", click: true, set: { copied: "link", toast: ["Copied!", "Copied referral link"] }, wait: 900 }, { cam: "toast", wait: 900 }],
     },
     {
-      title: "Track",
+      title: "Track Rewards",
       caption: "See the current cycle and your rewards. Click Pending Rewards to see where they come from.",
       actions: [{ set: { toast: null, copied: "", scroll: 0 }, cam: "header-stats", wait: 1500 }, { cam: "rewards-left", wait: 800 }, { to: "pending", click: true, set: { dialog: "pending" }, wait: 300 }, { cam: "breakdown", wait: 1800 }],
     },
     {
-      title: "Claim",
+      title: "Claim Rewards",
       caption: "Once a cycle is paid out, click Claim to get your rewards in USDC.",
       actions: [{ set: { dialog: "" }, cam: "rewards-left", wait: 800 }, { cam: "all" }, { to: "claim", click: true, wait: 500 }, { set: { claimed: true, tx: "claim" } }, { cam: "toast", wait: 900 }, { cam: "rewards-left", wait: 1500 }],
     },

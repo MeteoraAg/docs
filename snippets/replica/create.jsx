@@ -400,22 +400,22 @@ export const quickCreateScene = {
   initial: { view: "page", type: "dlmm", base: "", preset: 1, menu: false, price: "", edited: false, ack: false, busy: false, toast: null },
   steps: [
     {
-      title: "Choose",
+      title: "Choose Pool Type",
       caption: "Pick a pool type on the Create page. Quick Create opens, where you can still switch between DLMM and DAMM V2.",
       actions: [{ cam: "all", wait: 300 }, { cam: "cards", wait: 200 }, { to: "card-dlmm", click: true, set: { view: "form" }, wait: 300 }, { cam: "dialog", wait: 500 }, { to: "toggle-damm", click: true, set: { type: "damm" }, wait: 900 }, { to: "toggle-dlmm", click: true, set: { type: "dlmm" }, wait: 300 }],
     },
     {
-      title: "Tokens",
+      title: "Set Token Pair",
       caption: "Choose your token as the Base Token and SOL as the Quote Token. The rest of the form unlocks.",
       actions: [{ cam: "dialog", wait: 700 }, { to: "base", click: true, set: { base: "NOVA", price: "0.000412" }, wait: 1500 }, { to: "quote", wait: 2000 }],
     },
     {
-      title: "Fees",
+      title: "Choose Pool Fees",
       caption: "A Fee Preset sets the base fee and the bin step together. Choose Custom to set each one.",
       actions: [{ cam: "fee-preset", wait: 500 }, { to: "preset", click: true, set: { menu: true }, wait: 1800 }, { to: "preset-Volatile", click: true, set: { preset: 2, menu: false }, wait: 1600 }],
     },
     {
-      title: "Price",
+      title: "Set Initial Pool Price",
       caption: "The market price fills in when one exists. Check it, or type your own opening price.",
       actions: [{ cam: "price", wait: 1400 }, { to: "price-input", click: true, set: { price: "", edited: true }, wait: 200 }, { type: ["price", "0.00045"], wait: 1600 }, { cam: "dialog", wait: 500 }],
     },
@@ -683,22 +683,22 @@ export const dammLaunchScene = {
   initial: { base: "", price: "", amount: "", focus: false, mode: "Fixed", startFee: "10%", endFee: "0.25%", duration: "7,200", when: "Now", scroll: 0, view: "", busy: false, toast: null },
   steps: [
     {
-      title: "Tokens and price",
+      title: "Set Tokens and Initial Price",
       caption: "Choose your token and a quote token, then set the price trading opens at.",
       actions: [{ cam: "all", wait: 300 }, { cam: "panel", wait: 200 }, { to: "base", click: true, set: { base: "NOVA" }, wait: 300 }, { cam: "price", set: { scroll: 150 }, wait: 700 }, { to: "price-input", click: true, wait: 200 }, { type: ["price", "0.00002"], wait: 1200 }],
     },
     {
-      title: "Liquidity",
+      title: "Configure Liquidity Distribution",
       caption: "Enter your token amount. A dual-sided pool pairs it with SOL at your opening price.",
       actions: [{ cam: "panel", set: { scroll: 420 }, wait: 700 }, { to: "base-amount", click: true, set: { focus: true }, wait: 200 }, { type: ["amount", "500,000"], wait: 800 }, { set: { focus: false }, wait: 600 }, { cam: "all", wait: 1500 }],
     },
     {
-      title: "Fees",
+      title: "Set Pool Fees",
       caption: "Time Scheduler starts with a high fee to discourage snipers and lowers it over the time you set.",
       actions: [{ set: { scroll: 890 }, cam: "panel", wait: 500 }, { to: "mode-Time Scheduler", click: true, set: { mode: "Time Scheduler" }, wait: 500 }, { to: "start-fee", click: true, set: { startFee: "50%" }, wait: 100 }, { to: "end-fee", click: true, set: { endFee: "1%" }, wait: 100 }, { set: { scroll: 1060 }, wait: 700 }, { to: "dur-5MIN", click: true, set: { duration: "300" }, wait: 500 }, { cam: "fee-chart", wait: 900 }],
     },
     {
-      title: "Start time",
+      title: "Configure Start Time",
       caption: "Trade right away with Now, or choose Custom to open trading at a date and time you set.",
       actions: [{ set: { scroll: 1290 }, cam: "panel", wait: 600 }, { cam: "start", wait: 300 }, { to: "when-Custom", click: true, set: { when: "Custom" }, wait: 2000 }, { to: "when-Now", click: true, set: { when: "Now" }, wait: 1200 }],
     },
@@ -884,22 +884,22 @@ export const dlmmLaunchScene = {
   initial: { base: "", price: "", seed: "", focus: false, max: "", collect: "Base + Quote", lock: "None", scroll: 0, preview: 0, view: "", busy: false, review: 0, toast: null },
   steps: [
     {
-      title: "Tokens and supply",
+      title: "Set Tokens and Initial Price",
       caption: "Choose your token, set the opening price and enter how much of the supply to seed.",
       actions: [{ cam: "panel", wait: 300 }, { to: "base", click: true, set: { base: "NOVA" }, wait: 300 }, { set: { scroll: 150 }, wait: 300 }, { to: "price-input", click: true, wait: 100 }, { type: ["price", "0.00001"], wait: 500 }, { set: { scroll: 620 }, wait: 400 }, { to: "seed-amount", click: true, set: { focus: true }, wait: 100 }, { type: ["seed", "200,000,000"], wait: 800 }],
     },
     {
-      title: "Curve",
+      title: "Configure Liquidity Distribution",
       caption: "Set the Max Price and curvature of the ILM Curve. The preview shows how the price climbs as tokens sell.",
       actions: [{ set: { focus: false, scroll: 920 }, cam: "panel", wait: 500 }, { to: "max-price", click: true, wait: 100 }, { type: ["max", "0.00003"], wait: 900 }, { cam: "price-curve", wait: 1600 }, { set: { preview: 360 }, cam: "preview", wait: 1400 }],
     },
     {
-      title: "Fees and lock",
+      title: "Set Pool Fees",
       caption: "Choose how fees are collected and how long the seeded liquidity stays locked, counted from creation.",
       actions: [{ set: { preview: 0, scroll: 250 }, cam: "panel", wait: 700 }, { to: "collect-Quote", click: true, set: { collect: "Quote" }, wait: 1200 }, { set: { scroll: 800 }, wait: 800 }, { to: "lock-1M", click: true, set: { lock: "1M" }, wait: 1800 }],
     },
     {
-      title: "Start time",
+      title: "Configure Start Time",
       caption: "Set when trading opens. Any airdrop should reach holders only after that time.",
       actions: [{ set: { scroll: 1230 }, cam: "panel", wait: 800 }, { cam: "start", wait: 700 }, { to: "date", wait: 2500 }],
     },

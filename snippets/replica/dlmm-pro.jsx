@@ -417,7 +417,7 @@ export const dlmmProPositionScene = {
       actions: [{ cam: "form", set: { scroll: 150 }, wait: 700 }, { to: "strategy-Curve", click: true, set: { shape: "Curve" }, wait: 1000 }, { to: "strategy-Bid-Ask", click: true, set: { shape: "Bid-Ask" }, wait: 1000 }, { to: "strategy-Wave", click: true, set: { shape: "Wave" }, wait: 1000 }, { to: "strategy-Spot", click: true, set: { shape: "Spot" }, wait: 600 }],
     },
     {
-      title: "Manage strategies",
+      title: "Manage Strategies",
       caption: "Manage lets you choose which strategies the form shows and build your own.",
       actions: [{ cam: "form", wait: 500 }, { to: "manage", click: true, set: { panel: "strategies" }, wait: 1800 }, { cam: "strategies", wait: 1600 }, { to: "back", click: true, set: { panel: "" }, wait: 500 }],
     },
@@ -437,7 +437,7 @@ export const dlmmProPositionScene = {
       actions: [{ set: { toast: null, fees: 1.84, pnl: 1.84 }, cam: "bottom", wait: 1400 }, { to: "claim", click: true, wait: 700 }, { set: { fees: 0, toast: ["Fees Claimed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 2000 }],
     },
     {
-      title: "Manage",
+      title: "Manage Position",
       caption: "Add more to the position from its panel, or withdraw part or all of it and close it.",
       actions: [{ set: { toast: null }, cam: "panel", wait: 1400 }, { to: "side-Withdraw", click: true, set: { side: "Withdraw" }, wait: 1500 }, { cam: "withdraw", wait: 2200 }],
     },
