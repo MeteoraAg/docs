@@ -32,7 +32,7 @@ const pages = positionals.length
   ? positionals.map((page) => page.replace(/\.mdx$/, ""))
   : PAGES.flatMap((pattern) => globSync(pattern, { cwd: DIR }))
       .map((file) => file.replace(/\.mdx$/, ""))
-      .filter((page) => page !== "build/index")
+      .filter((page) => !["build/index", "build-with-ai/index"].includes(page))
       .sort();
 
 function readPage(page) {

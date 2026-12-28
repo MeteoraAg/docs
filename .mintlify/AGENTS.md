@@ -48,9 +48,9 @@ Kit builders return `{ instructions }`. The caller builds, signs and sends the t
 - `user-guides`: guides to the Meteora app
 - `core-products`: DLMM, DLMM Pro, DAMM v2 and DBC
 - `helper-products`: Alpha Vault, Dynamic Fee Sharing, Met Lock, Presale Vault and Zap
-- `developer-guides`: build guides, programs, SDKs and changelogs
+- `developer-guides`: build guides, docs for AI agents, programs, SDKs and changelogs
 - `api-reference`: REST APIs
-- `invent`, `agents`, `protocol`, `resources`: Meteora Invent, docs for AI agents, the MET token, audits and legal
+- `invent`, `protocol`, `resources`: Meteora Invent and its agent skill, the MET token, audits and legal
 
 `docs.json` holds the navigation and the redirects. Add every new page to the navigation.
 

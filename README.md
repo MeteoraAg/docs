@@ -36,9 +36,9 @@ The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https:
 | --- | --- |
 | `get-started`, `core-products`, `helper-products` | What each product does and why |
 | `user-guides` | How to use the app, with animated replicas |
-| `developer-guides` | Build guides, programs, SDKs and changelogs |
+| `developer-guides` | Build guides, docs for AI agents, programs, SDKs and changelogs |
 | `api-reference` | REST APIs |
-| `invent`, `agents`, `protocol`, `resources` | Meteora Invent, agent tools, MET and audits |
+| `invent`, `protocol`, `resources` | Meteora Invent and its agent skill, MET and audits |
 | `snippets/replica`, `assets/replica`, `app-replica.css` | The app replicas |
 | `snippets/widgets` | Interactive fee, curve and allocation charts |
 | `snippets/sdk` | The setup files and tables that every SDK page shares |
