@@ -23,7 +23,7 @@ Meteora builds liquidity pools and DeFi infrastructure on Solana. This documenta
 
 Core products documented:
 
-- **DLMM (Dynamic Liquidity Market Maker)**: Concentrated liquidity with bin-based architecture, dynamic fees, zero-slippage bins
+- **DLMM v1 (Dynamic Liquidity Market Maker)**: Concentrated liquidity with bin-based architecture, dynamic fees, zero-slippage bins
 - **DLMM Pro**: Concentrated liquidity with ticks, multi-range NFT positions and on-chain limit orders. In beta
 - **DAMM v2 (Dynamic AMM)**: Constant product AMM with position NFTs and launch fee schedules
 - **DBC (Dynamic Bonding Curve)**: Customizable virtual curves for token launches
@@ -44,7 +44,7 @@ DAMM v1, Dynamic Vault and Stake2Earn are no longer documented. Do not add pages
 - Organization:
   - `/get-started` - Introduction and how to choose a product
   - `/user-guides` - Guides to the Meteora app
-  - `/core-products` - DLMM, DLMM Pro, DAMM v2 and DBC
+  - `/core-products` - DLMM v1, DLMM Pro, DAMM v2 and DBC
   - `/helper-products` - Alpha Vault, Dynamic Fee Sharing, Met Lock, Presale Vault and Zap
   - `/developer-guides` - Build guides, programs, SDKs and changelogs
   - `/api-reference` - REST APIs
@@ -70,17 +70,17 @@ Use these terms consistently:
 
 - "Launch Pool" not "launch pool" when referring to the product
 - "Dynamic AMM" or "DAMM" not "dynamic amm"
-- "DLMM" not "dlmm" or "Dlmm"
+- "DLMM v1" not "DLMM", "dlmm" or "Dlmm". Keep "DLMM" for the `DLMM` SDK class, for labels quoted from the app and in legal pages
 - "Alpha Vault" not "alpha vault"
 - "Anti-Sniper Suite" or "A.S.S." for the toolkit
 - "liquidity provider" or "LP" for users providing liquidity
 - "position" for LP holdings in pools
-- "bin" for DLMM price ranges
+- "bin" for DLMM v1 price ranges
 - "permissionless" not "permission-less"
 
 ### Code patterns
 
-The DLMM, DLMM Pro, DAMM v2, DBC and Met Lock SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
+The DLMM v1, DLMM Pro, DAMM v2, DBC and Met Lock SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
 
 ```typescript
 import { createSolanaRpc } from "@solana/kit";
@@ -95,7 +95,7 @@ Kit builders return `{ instructions }`. The caller builds, signs and sends the t
 
 Always use mainnet program IDs in examples unless specifically for devnet:
 
-- DLMM: `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`
+- DLMM v1: `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`
 - DLMM Pro: `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`
 - DAMM v2: `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`
 - DBC: `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`

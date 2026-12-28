@@ -233,7 +233,7 @@ export const NoPositions = ({ text = "Create a liquidity position to earn fees a
 );
 
 export const dlmmPositionScene = {
-  label: "Opening, claiming from and closing a DLMM position",
+  label: "Opening, claiming from and closing a DLMM v1 position",
   initial: { sol: "", focus: "", shape: "Spot", from: -34, to: 34, scroll: 0, open: false, fees: 0, pnl: 0, busy: "", toast: null, wallet: WALLET },
   steps: [
     {

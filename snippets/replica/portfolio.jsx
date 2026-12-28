@@ -408,7 +408,7 @@ export const portfolioScene = {
     },
     {
       title: "Expand",
-      caption: "Open a DLMM pool to see each position with its price range, PnL and fees.",
+      caption: "Open a DLMM v1 pool to see each position with its price range, PnL and fees.",
       actions: [{ set: { scroll: 440 }, wait: 300 }, { cam: "dlmm", wait: 600 }, { to: "pool-SOL", click: true, set: { open: true }, wait: 700 }, { cam: "positions", wait: 3200 }],
     },
     {

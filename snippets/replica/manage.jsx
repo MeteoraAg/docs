@@ -382,7 +382,7 @@ const position = (s) =>
     : { from: -20, to: 20, sol: s.half ? 0.998 : 1.996, usdc: s.half ? 59.99 : 119.98, fees: 0, pnl: 1.44 };
 
 export const dlmmManageScene = {
-  label: "Rebalancing, withdrawing from and closing a DLMM position",
+  label: "Rebalancing, withdrawing from and closing a DLMM v1 position",
   initial: { panel: false, tab: "add-liquidity", scroll: 0, rebalanced: false, shape: "Spot", side: "", pct: 100, zap: false, half: false, closed: false, busy: "", toast: null },
   steps: [
     {
@@ -637,7 +637,7 @@ const Setup = ({ s }) => (
 );
 
 export const alertsScene = {
-  label: "Connecting Telegram and setting an alert on a DLMM position",
+  label: "Connecting Telegram and setting an alert on a DLMM v1 position",
   initial: { view: "", verified: false, pane: "inbox", telegram: "idle", enabled: false, boundary: "Both", distance: 0, saved: false, toast: null },
   steps: [
     {

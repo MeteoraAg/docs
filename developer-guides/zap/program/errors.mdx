@@ -2,7 +2,7 @@
 title: "Zap Program Errors"
 sidebarTitle: "Errors"
 description: "Match a failed zap to its error code, find the likely cause and fix it."
-llmsDescription: "Explains the Zap Anchor custom error surface. Covers MathOverflow, InvalidOffset, InvalidZapOutParameters, TypeCastFailed, AmmIsNotSupported, InvalidPosition, ExceededSlippage, InvalidDlmmZapInParameters, UnsupportedFeeMode, InvalidDlmmProZapInParameters, ZeroLiquidity, MissingDlmmProTickArray, InvalidDlmmProCrossedLimitOrderParameters, TickIdNotReached, OrderAmountIsZero, InsufficientLiquidity, common zap-out payload mistakes, DAMM v2 price movement and minimum liquidity failures, DLMM bin-range validation, DLMM Pro range, slippage and tick array validation, crossed limit order failures and practical fixes for SDK and CPI callers."
+llmsDescription: "Explains the Zap Anchor custom error surface. Covers MathOverflow, InvalidOffset, InvalidZapOutParameters, TypeCastFailed, AmmIsNotSupported, InvalidPosition, ExceededSlippage, InvalidDlmmZapInParameters, UnsupportedFeeMode, InvalidDlmmProZapInParameters, ZeroLiquidity, MissingDlmmProTickArray, InvalidDlmmProCrossedLimitOrderParameters, TickIdNotReached, OrderAmountIsZero, InsufficientLiquidity, common zap-out payload mistakes, DAMM v2 price movement and minimum liquidity failures, DLMM v1 bin-range validation, DLMM Pro range, slippage and tick array validation, crossed limit order failures and practical fixes for SDK and CPI callers."
 ---
 
 Find your error code here, then what to change. Zap custom errors start at `6000` (`0x1770` in transaction logs). A code outside this table comes from Anchor or from the program Zap called, so read the log line above the failure to see which program raised it.
@@ -15,8 +15,8 @@ Find your error code here, then what to change. Zap custom errors start at `6000
 | `6001` | `InvalidOffset` | `Invalid offset` | The amount offset Zap derives for the route, plus 8 bytes, exceeds `payload_data.length`. | Build `payload_data` from the matching SDK helper so it carries the full downstream instruction data. |
 | `6002` | `InvalidZapOutParameters` | `Invalid zapout parameters` | `percentage` is `0` or greater than `100`, or `payload_data` is shorter than the 8-byte discriminator. | Pass a zap-out percentage from `1` to `100` and a complete downstream payload. |
 | `6003` | `TypeCastFailed` | `Type cast error` | A value did not fit its integer type, such as a strategy parameter for very large amounts or a price change too large for `u32`. | Check the amounts, the bin range and `pre_sqrt_price`. |
-| `6004` | `AmmIsNotSupported` | `Amm program is not supported` | Payload discriminator and `amm_program` are not in the Zap whitelist. | Use DAMM v2 `swap`, DLMM `swap2`, DLMM Pro `swap` or Jupiter V6 `route_v2`, `shared_accounts_route_v2`, `route` or `shared_accounts_route`. |
-| `6005` | `InvalidPosition` | `Position is not empty` | DLMM uninitialized-position zap-in received an already initialized account or a position equal to owner/rent payer. | Generate a fresh signer for `zap_in_dlmm_for_uninitialized_position`, or use the initialized-position path. |
+| `6004` | `AmmIsNotSupported` | `Amm program is not supported` | Payload discriminator and `amm_program` are not in the Zap whitelist. | Use DAMM v2 `swap`, DLMM v1 `swap2`, DLMM Pro `swap` or Jupiter V6 `route_v2`, `shared_accounts_route_v2`, `route` or `shared_accounts_route`. |
+| `6005` | `InvalidPosition` | `Position is not empty` | DLMM v1 uninitialized-position zap-in received an already initialized account or a position equal to owner/rent payer. | Generate a fresh signer for `zap_in_dlmm_for_uninitialized_position`, or use the initialized-position path. |
 | `6006` | `ExceededSlippage` | `Exceeded slippage tolerance` | DAMM v2 square-root price moved beyond `max_sqrt_price_change_bps` before the first add liquidity, or beyond `max_sqrt_price_post_swap_change_bps` after the swap. DLMM Pro pool tick moved more than `max_tick_slippage` from `current_tick_id`, or the multiplier is below `min_multiplier`. | Refresh pool state, rebuild the zap-in parameters or widen the accepted bound if appropriate. |
 | `6007` | `InvalidDlmmZapInParameters` | `Invalid dlmm zap in parameters` | `min_delta_id > max_delta_id`. | Build a valid lower-to-upper bin range around the active bin. |
 | `6008` | `UnsupportedFeeMode` | `Unsupported fee mode` | DAMM v2 liquidity handler cannot handle the pool fee mode. | Upgrade to current Zap and SDK versions; verify the pool fee mode is supported by the deployed program. |
@@ -42,13 +42,13 @@ Find your error code here, then what to change. Zap custom errors start at `6000
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | Anchor `ConstraintHasOne` on the ledger | `owner` signer does not match `UserLedger.owner`. | Derive the ledger from the same user used to sign all ledger and zap-in instructions. |
-| DLMM uninitialized-position failure | Position account is already initialized or is not a fresh signer. | Generate a new keypair and include it as a signer for the zap-in transaction. |
-| DLMM position width error | `max_delta_id - min_delta_id + 1` is below `1` or above `70` for a new position. | Choose offsets that cover `1` to `70` bins. |
+| DLMM v1 uninitialized-position failure | Position account is already initialized or is not a fresh signer. | Generate a new keypair and include it as a signer for the zap-in transaction. |
+| DLMM v1 position width error | `max_delta_id - min_delta_id + 1` is below `1` or above `70` for a new position. | Choose offsets that cover `1` to `70` bins. |
 | DAMM v2 slippage failure | Pool price changed between client quote and the zap in, or the internal swap moved it past the post-swap bound. | Refresh pool state and rebuild the zap-in route. |
 | DAMM v2 `InsufficientLiquidity` | The swaps before the zap in or the internal swap returned less than quoted, so the deposit is smaller than `min_liquidity`. | Refresh the quotes, or choose `min_liquidity` from a simulation with your tolerance. |
 | DLMM Pro `ExceededSlippage` | The pool tick moved past `max_tick_slippage`, or a price move inside the slippage cut the multiplier below `min_multiplier`. | Re-estimate with `estimateDlmmProDirectSwap` or `estimateDlmmProIndirectSwap` and rebuild the zap in. |
 | DLMM Pro `InvalidDlmmProZapInParameters` at some prices only | A relative `leftover` inner bound resolved past its outer bound for the pool tick at execution. | Keep each outer bound beyond the farthest tick its inner bound can resolve to within the slippage. |
-| Downstream CPI error | DAMM v2, DLMM or DLMM Pro account order is incomplete. | Preserve SDK-generated account metas, including event authorities, bin arrays, tick arrays and transfer-hook accounts. |
+| Downstream CPI error | DAMM v2, DLMM v1 or DLMM Pro account order is incomplete. | Preserve SDK-generated account metas, including event authorities, bin arrays, tick arrays and transfer-hook accounts. |
 
 ## Crossed Limit Order Failures
 

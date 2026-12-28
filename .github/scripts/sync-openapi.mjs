@@ -2,7 +2,7 @@
 // on each API's overview page, and redirects endpoint URLs that a spec renamed or dropped.
 // Usage: node .github/scripts/sync-openapi.mjs [--check]
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { APIS } from "./sources.mjs";
+import { APIS, nameDlmmV1 } from "./sources.mjs";
 
 const check = process.argv.includes("--check");
 const METHODS = ["get", "post", "put", "patch", "delete"];
@@ -56,7 +56,8 @@ for (const { dir, url, title, names = {} } of APIS) {
   try {
     const response = await fetch(`${url}/api-docs/openapi.json`, { signal: AbortSignal.timeout(20_000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    spec = JSON.parse((await response.text()).replaceAll("[value1|value2|...]", "[value1,value2,...]")); // the APIs split on commas
+    const text = (await response.text()).replaceAll("[value1|value2|...]", "[value1,value2,...]"); // the APIs split on commas
+    spec = JSON.parse(text, (key, value) => (key === "description" && typeof value === "string" ? nameDlmmV1(value) : value));
     if (!Object.keys(spec.paths ?? {}).length) throw new Error("the spec has no paths");
   } catch (error) {
     failures.push(`${title}: ${error.message}`);

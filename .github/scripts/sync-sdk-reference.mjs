@@ -3,7 +3,7 @@
 // Usage: node .github/scripts/sync-sdk-reference.mjs [--check] [product...]
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { SDKS } from "./sources.mjs";
+import { SDKS, nameDlmmV1 } from "./sources.mjs";
 
 const args = process.argv.slice(2);
 const check = args.includes("--check");
@@ -46,13 +46,13 @@ function* lines(markdown) {
   }
 }
 
-// `{` and `<` start expressions and tags in MDX, so they are escaped outside code. The docs write Token 2022.
+// `{` and `<` start expressions and tags in MDX, so they are escaped outside code. The docs write Token 2022 and DLMM v1.
 const escapeMdx = (text) =>
   text
     .replace(/<a\s+href\s*=\s*"([^"]+)"\s*>(.*?)<\/a>/g, "[$2]($1)")
     .split(/(`+[^`]*`+)/)
     .map((part, i) =>
-      i % 2 ? part : part.replaceAll("Token-2022", "Token 2022").replace(/<br\s*\/?>/g, "\0").replace(/[{}]/g, "\\$&").replace(/</g, "&lt;").replaceAll("\0", "<br />"),
+      i % 2 ? part : nameDlmmV1(part).replaceAll("Token-2022", "Token 2022").replace(/<br\s*\/?>/g, "\0").replace(/[{}]/g, "\\$&").replace(/</g, "&lt;").replaceAll("\0", "<br />"),
     )
     .join("");
 
