@@ -5,6 +5,13 @@ description: "A TypeScript bot that opens a SOL/USDC position and moves its rang
 llmsDescription: "End-to-end guide to a DLMM rebalancing bot built with @meteora-ag/dlmm 2 and @solana/kit 8. Covers DLMM.create, getPositionsByUserAndLbPair, initializePositionAndAddLiquidityByStrategy, range detection from the active bin, simulateRebalancePositionWithBalancedStrategy and rebalancePosition, a minimum time between rebalances, and how to choose range width and check interval."
 ---
 
+import Env from "/snippets/sdk/env.mdx";
+import KitMainnet from "/snippets/sdk/kit-mainnet.mdx";
+import KitSetup from "/snippets/sdk/kit-setup.mdx";
+import KitWallet from "/snippets/sdk/kit-wallet.mdx";
+import Requirements from "/snippets/sdk/requirements.mdx";
+import Tsconfig from "/snippets/sdk/tsconfig.mdx";
+
 You will build a bot that looks after one liquidity position in the SOL/USDC pool. It opens the position around the current price, checks the pool every 30 seconds and moves the range when the price gets close to an edge. The position is never closed, so you keep the same position account from start to finish.
 
 ```mermaid
@@ -26,15 +33,12 @@ flowchart TB
 
 ## Before You Start
 
-You need:
+<Requirements />
 
-- Node.js 20.18 or later.
-- An RPC endpoint with HTTP and WebSocket URLs. The bot uses `getProgramAccounts` to find your position, so pick a provider that allows it.
-- A new wallet used only by this bot. With the settings below it deposits 0.1 SOL and 15 USDC. Keep at least 0.1 SOL more for rent and transaction fees.
+The bot also needs:
 
-<Warning>
-  The bot sends real transactions with the funds in this wallet. Start with small amounts.
-</Warning>
+- An RPC endpoint that allows `getProgramAccounts`, which it uses to find your position. The local copy does.
+- A wallet used only by this bot. With the settings below it deposits 0.1 SOL and 15 USDC. Keep at least 0.1 SOL more for rent and transaction fees.
 
 Create a project and install the packages:
 
@@ -42,43 +46,79 @@ Create a project and install the packages:
 mkdir dlmm-bot && cd dlmm-bot
 npm init -y
 npm pkg set type=module
-npm install @meteora-ag/dlmm@2 @solana/kit@8
+npm install @meteora-ag/dlmm@2 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
 npm install -D tsx typescript @types/node
 ```
 
-Add your endpoints and wallet to a `.env` file. `PRIVATE_KEY` is the secret key as a JSON array of 64 bytes, the format of a Solana CLI keypair file. Never commit this file.
+Save your settings in `.env`. They point at the local copy of mainnet:
 
-```bash .env
-RPC_URL=https://your-rpc-endpoint
-RPC_WS_URL=wss://your-rpc-endpoint
-PRIVATE_KEY=[12,34,...]
+<Env />
+
+Add a `tsconfig.json`, so your editor and `npx tsc --noEmit` check your code:
+
+<Tsconfig />
+
+<KitWallet />
+
+## Connect and Send Transactions
+
+Save this as `setup.ts`. It loads your wallet, connects to the RPC and gives you `send`, which sets the compute unit limit from a simulation.
+
+<KitSetup />
+
+## Get Test USDC
+
+Your new wallet holds test SOL but no USDC. This script sells SOL in the bot's pool on the local copy. You use it again later to move the price.
+
+```typescript sell-sol.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+if (!process.env.RPC_URL!.includes("127.0.0.1")) throw new Error("This test tool is for the local copy");
+
+const POOL = address("BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y"); // SOL/USDC, bin step 10
+const amountIn = BigInt(process.argv[2] ?? 1) * 1_000_000_000n; // whole SOL
+const pool = await DLMM.create(rpc, POOL, { cluster: "mainnet-beta" });
+
+const binArrays = await pool.getBinArrayForSwap(true, 8); // true sells SOL (token X)
+const quote = pool.swapQuote(amountIn, true, 100, binArrays); // 100 is 1% slippage
+const { instructions } = await pool.swap({
+  inToken: pool.tokenX.publicKey,
+  outToken: pool.tokenY.publicKey,
+  inAmount: amountIn,
+  minOutAmount: quote.minOutAmount,
+  lbPair: POOL,
+  user: wallet,
+  binArraysPubkey: quote.binArraysPubkey,
+});
+await send(instructions);
+console.log(`Sold ${Number(amountIn) / 1e9} SOL for about ${(Number(quote.outAmount) / 1e6).toFixed(2)} USDC`);
+```
+
+```bash
+npx tsx --env-file=.env sell-sol.ts 1
+```
+
+```text
+Confirmed: 44C9KonacxJRUyJ89FVz8KHBe8q8eH579ZFgoBfPTSoWFMSxhXM1LDkpo8i1H2jxp561KdNEmFLSCvSzs9UTUJJK
+Sold 1 SOL for about 58.39 USDC
 ```
 
 ## Set Up the Bot
+
+The code blocks from here to [Run It](#run-it) make up one file, `bot.ts`. Paste them in order.
+
+<Visibility for="humans">
+To skip ahead, copy the [complete file](#run-it).
+</Visibility>
 
 The settings at the top decide how the bot behaves. A DLMM pool splits prices into bins. In this pool each bin is 0.1% wide, so 10 bins on each side of the price is a range of about 1% up and 1% down. [Range width and check interval](#choose-the-range-and-interval) explains how to change them.
 
 ```typescript bot.ts
 import DLMM, { StrategyType } from "@meteora-ag/dlmm";
-import {
-  address,
-  appendTransactionMessageInstructions,
-  assertIsTransactionWithBlockhashLifetime,
-  createKeyPairSignerFromBytes,
-  createSolanaRpc,
-  createSolanaRpcSubscriptions,
-  createTransactionMessage,
-  generateKeyPairSigner,
-  getSignatureFromTransaction,
-  pipe,
-  sendAndConfirmTransactionFactory,
-  setTransactionMessageComputeUnitLimit,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
-  type Address,
-  type Instruction,
-} from "@solana/kit";
+import { address, generateKeyPairSigner, type Address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
 const POOL = address("BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y"); // SOL/USDC, bin step 10
 const DEPOSIT_SOL = 100_000_000n; // 0.1 SOL
@@ -88,28 +128,7 @@ const EDGE_BINS = 3;
 const CHECK_EVERY_MS = 30_000;
 const MIN_MS_BETWEEN_REBALANCES = 15 * 60_000;
 
-const rpc = createSolanaRpc(process.env.RPC_URL!);
-const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
-const sendAndConfirm = sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions });
-const user = await createKeyPairSignerFromBytes(
-  new Uint8Array(JSON.parse(process.env.PRIVATE_KEY!)),
-);
 const pool = await DLMM.create(rpc, POOL, { cluster: "mainnet-beta" });
-
-async function send(instructions: Instruction[]) {
-  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-  const message = pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayerSigner(user, m),
-    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-    (m) => appendTransactionMessageInstructions(instructions, m),
-    (m) => setTransactionMessageComputeUnitLimit(600_000, m),
-  );
-  const transaction = await signTransactionMessageWithSigners(message);
-  assertIsTransactionWithBlockhashLifetime(transaction);
-  await sendAndConfirm(transaction, { commitment: "confirmed" });
-  return getSignatureFromTransaction(transaction);
-}
 
 async function printPosition(positionAddress: Address) {
   const { positionData } = await pool.getPosition(positionAddress);
@@ -130,7 +149,7 @@ async function openPosition(activeBinId: number) {
   const position = await generateKeyPairSigner();
   const { instructions } = await pool.initializePositionAndAddLiquidityByStrategy({
     positionPubKey: position,
-    user,
+    user: wallet,
     totalXAmount: DEPOSIT_SOL,
     totalYAmount: DEPOSIT_USDC,
     strategy: {
@@ -141,7 +160,8 @@ async function openPosition(activeBinId: number) {
     slippage: 0.5,
   });
 
-  console.log(`opened ${position.address}: ${await send(instructions)}`);
+  await send(instructions);
+  console.log(`opened ${position.address}`);
   await printPosition(position.address);
 }
 ```
@@ -167,12 +187,13 @@ async function rebalance(positionAddress: Address) {
     0, // share of the USDC to take out, in basis points
   );
   const { initBinArrayInstructions, rebalancePositionInstruction } =
-    await pool.rebalancePosition(simulation, 3, user, user, 1);
+    await pool.rebalancePosition(simulation, 3, wallet, wallet, 1);
 
   for (const instruction of initBinArrayInstructions) {
     await send([instruction]);
   }
-  console.log(`rebalanced: ${await send(rebalancePositionInstruction)}`);
+  await send(rebalancePositionInstruction);
+  console.log("rebalanced");
   await printPosition(positionAddress);
 }
 ```
@@ -190,7 +211,7 @@ let lastRebalance = 0;
 
 async function check() {
   await pool.refetchStates();
-  const { activeBin, userPositions } = await pool.getPositionsByUserAndLbPair(user.address);
+  const { activeBin, userPositions } = await pool.getPositionsByUserAndLbPair(wallet.address);
   const price = Number(pool.fromPricePerLamport(Number(activeBin.price))).toFixed(2);
 
   if (userPositions.length === 0) {
@@ -225,26 +246,151 @@ while (true) {
 
 ## Run It
 
-Save the code blocks above, in order, as `bot.ts`, then start the bot:
+<Visibility for="humans">
+<Accordion title="Complete bot.ts">
+```typescript bot.ts
+import DLMM, { StrategyType } from "@meteora-ag/dlmm";
+import { address, generateKeyPairSigner, type Address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const POOL = address("BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y"); // SOL/USDC, bin step 10
+const DEPOSIT_SOL = 100_000_000n; // 0.1 SOL
+const DEPOSIT_USDC = 15_000_000n; // 15 USDC
+const BINS_PER_SIDE = 10;
+const EDGE_BINS = 3;
+const CHECK_EVERY_MS = 30_000;
+const MIN_MS_BETWEEN_REBALANCES = 15 * 60_000;
+
+const pool = await DLMM.create(rpc, POOL, { cluster: "mainnet-beta" });
+
+async function printPosition(positionAddress: Address) {
+  const { positionData } = await pool.getPosition(positionAddress);
+  console.log(
+    `  bins ${positionData.lowerBinId} to ${positionData.upperBinId}, ` +
+      `${Number(positionData.totalXAmount) / 1e9} SOL, ` +
+      `${Number(positionData.totalYAmount) / 1e6} USDC`,
+  );
+}
+
+async function openPosition(activeBinId: number) {
+  const position = await generateKeyPairSigner();
+  const { instructions } = await pool.initializePositionAndAddLiquidityByStrategy({
+    positionPubKey: position,
+    user: wallet,
+    totalXAmount: DEPOSIT_SOL,
+    totalYAmount: DEPOSIT_USDC,
+    strategy: {
+      minBinId: activeBinId - BINS_PER_SIDE,
+      maxBinId: activeBinId + BINS_PER_SIDE,
+      strategyType: StrategyType.Spot,
+    },
+    slippage: 0.5,
+  });
+
+  await send(instructions);
+  console.log(`opened ${position.address}`);
+  await printPosition(position.address);
+}
+
+async function rebalance(positionAddress: Address) {
+  const position = await pool.getPosition(positionAddress);
+  const simulation = await pool.simulateRebalancePositionWithBalancedStrategy(
+    positionAddress,
+    position.positionData,
+    StrategyType.Spot,
+    0n, // extra SOL to add from your wallet
+    0n, // extra USDC to add from your wallet
+    0, // share of the SOL to take out, in basis points
+    0, // share of the USDC to take out, in basis points
+  );
+  const { initBinArrayInstructions, rebalancePositionInstruction } =
+    await pool.rebalancePosition(simulation, 3, wallet, wallet, 1);
+
+  for (const instruction of initBinArrayInstructions) {
+    await send([instruction]);
+  }
+  await send(rebalancePositionInstruction);
+  console.log("rebalanced");
+  await printPosition(positionAddress);
+}
+
+let lastRebalance = 0;
+
+async function check() {
+  await pool.refetchStates();
+  const { activeBin, userPositions } = await pool.getPositionsByUserAndLbPair(wallet.address);
+  const price = Number(pool.fromPricePerLamport(Number(activeBin.price))).toFixed(2);
+
+  if (userPositions.length === 0) {
+    await openPosition(activeBin.binId);
+    return;
+  }
+
+  const { publicKey, positionData } = userPositions[0];
+  const { lowerBinId, upperBinId } = positionData;
+  const nearEdge =
+    activeBin.binId < lowerBinId + EDGE_BINS || activeBin.binId > upperBinId - EDGE_BINS;
+  console.log(`${price} USDC, active bin ${activeBin.binId}, range ${lowerBinId} to ${upperBinId}`);
+
+  if (!nearEdge) return;
+  if (Date.now() - lastRebalance < MIN_MS_BETWEEN_REBALANCES) {
+    console.log("near the edge, waiting before the next rebalance");
+    return;
+  }
+  await rebalance(publicKey);
+  lastRebalance = Date.now();
+}
+
+while (true) {
+  try {
+    await check();
+  } catch (error) {
+    console.error("check failed, retrying:", error);
+  }
+  await new Promise((resolve) => setTimeout(resolve, CHECK_EVERY_MS));
+}
+```
+</Accordion>
+</Visibility>
+
+With `bot.ts` saved, start the bot:
 
 ```bash
 npx tsx --env-file=.env bot.ts
 ```
 
-The output below is from a run on a local copy of mainnet, where large test swaps moved the price. Signatures are shortened.
+It opens a position and starts checking:
 
 ```text
-opened 4erYTBuXg8hEye9X5y9hcBZ91dk9enx5gSViqENnUrqo: 2BUAsBSN...
-  bins -2823 to -2803, 0.122655164 SOL, 13.636839 USDC
-60.11 USDC, active bin -2813, range -2823 to -2803
-61.08 USDC, active bin -2797, range -2823 to -2803
-rebalanced: 2zwgsn8t...
-  bins -2807 to -2787, 0.017457593 SOL, 19.982557 USDC
-60.35 USDC, active bin -2809, range -2807 to -2787
-near the edge, waiting before the next rebalance
+Confirmed: mPQHygzQzofLtsa7myZb4i9V97T7VnxFCbe9aMGyf3QdSpNyG57AS3adamJDoE3oSdJU6B3yuFnogqYJZw7vRD9
+opened 5RRCTxZ6mmHgACLpmwnDRCaeg1ZnkoE7LMhfLwRUW2k1
+  bins -2851 to -2831, 0.10019997 SOL, 14.988285 USDC
+58.45 USDC, active bin -2841, range -2851 to -2831
 ```
 
-The price rose past the top of the range and the bot moved it from bins -2823 to -2803 up to -2807 to -2787. Then the price fell back below the new range within 15 minutes, so the bot waited.
+On the local copy, the price only moves when you trade in it. After the bot opens its position, sell a large amount of SOL from a second terminal:
+
+```bash
+npx tsx --env-file=.env sell-sol.ts 2000
+```
+
+```text
+Confirmed: 4EeRYgCwhzQD1i82AW2msnd3wgfPhHfzRNcUrua9jg7Q2LR5ZPhhhz5EQNdjKXupmHqxUethehFwpsk9w482jUa4
+Sold 2000 SOL for about 115392.20 USDC
+```
+
+On its next check, the bot sees the new price and moves the range:
+
+```text
+58.45 USDC, active bin -2841, range -2851 to -2831
+56.78 USDC, active bin -2870, range -2851 to -2831
+Confirmed: 5MhevecjqQyLZWGKu8SZTTqbD53NfF7keb1Gpwhb9h1Dtg5PS5W6Co3gXvj4q4aGaR9sk8PfvRRQost9Yf7sMTiU
+rebalanced
+  bins -2880 to -2860, 0.358185067 SOL, 0 USDC
+56.78 USDC, active bin -2870, range -2880 to -2860
+```
+
+The price fell below the range, so the bot moved it from bins -2851 to -2831 down to -2880 to -2860. The new position holds only SOL, because the price left through the bottom. For the next 15 minutes the bot does not move again. If the price nears an edge in that time, it prints `near the edge, waiting before the next rebalance`.
 
 Stop the bot with `Ctrl+C`. Your position stays open and keeps earning while the price is in its range. When you start the bot again, it finds the position and carries on.
 
@@ -274,9 +420,27 @@ One position created this way holds up to 70 bins, so keep `BINS_PER_SIDE` at 34
 
 You may not need a bot. A [dynamic position](/core-products/dlmm/dynamic-positions) can grow to 1,400 bins, so it stays in range through bigger price moves and earns less per dollar in each bin.
 
+<Visibility for="humans">
+<Prompt description="Let your AI agent build on this guide." icon="robot" actions={["copy", "cursor"]}>
+Read `https://docs.meteora.ag/developer-guides/build/rebalancing-bot.md`, create the files exactly as shown and run them on the local copy of mainnet. Check them with `npx tsc --noEmit`. Then change it: [DESCRIBE WHAT YOU WANT]
+
+- Import `rpc`, `send` and `wallet` from `setup.ts`. Do not write your own.
+- Keep a minimum time between rebalances, so a choppy market cannot drain the wallet in fees.
+- `sell-sol.ts` is a test tool for the local copy. Do not run it or call it from the bot anywhere else.
+- Do not send mainnet transactions and do not ask for my private key.
+</Prompt>
+</Visibility>
+
 ## Before You Go Live
 
-- Set a priority fee on your transaction message so rebalances land when the network is busy.
+<Warning>
+  On mainnet the bot sends real transactions with the funds in this wallet. Start with small amounts.
+</Warning>
+
+<KitMainnet />
+
+The wallet needs the USDC before the bot starts. Then, for a bot that runs unattended:
+
 - Store `lastRebalance` on disk or in a database. It resets when the process restarts.
 - Add a daily limit on rebalances and an alert when `check failed` repeats.
 - Run the bot under a process manager that restarts it.

@@ -113,7 +113,9 @@ Feature pages: what the feature does for the reader, how it works, an example wi
 
 Integration guides: introduction, prerequisites, installation, code examples with explanations, common configurations, then troubleshooting.
 
-Build guides (`developer-guides/build`): one complete program. Name the file on every code block, list every package in an `npm install` line and show real output. Joined in order, the blocks must still run.
+Build guides (`developer-guides/build`): one complete program. Name the file on every code block, list every package in an `npm install` line and show real output. Joined in order, the blocks must still run. A guide that builds a file in steps repeats the whole file under Run It, in an accordion titled `Complete bot.ts`. Change both together, because the checker fails when they differ.
+
+SDK pages (Getting Started, Examples and the quickstart on each product overview): one complete, named file per task, with every import. No placeholders such as `"..."` or `POOL_ADDRESS` in a file: use a live mainnet address, find the account through the SDK or take `process.argv[2]`. Follow each file with its run command and its real output. Do not invent output: if you cannot run the file, leave the old output and say so in the pull request. Shared blocks such as `setup.ts` live in `snippets/sdk`. `developer-guides/dlmm/typescript-sdk` is the model.
 
 ## Code
 

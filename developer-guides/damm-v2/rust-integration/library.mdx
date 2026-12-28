@@ -2,35 +2,98 @@
 title: "Quote DAMM v2 Swaps in Rust"
 sidebarTitle: "Library"
 description: "Quote DAMM v2 swaps and compute a new pool's starting price in Rust, from the same math the program runs."
-llmsDescription: "Explains the DAMM v2 Rust integration library in the public damm-v2 rust-sdk crate. Covers installation, provided quote modules, quote inputs, cp-amm program ID, relationship to pool account state, initial price helper functions, quote_exact_in, quote_exact_out, quote_partial_fill_in, calculate_initial_sqrt_price, public fixtures and tests and when to use the Rust SDK instead of Anchor CPI or the TypeScript SDK."
+llmsDescription: "Explains the DAMM v2 Rust integration library in the public damm-v2 rust-sdk crate. Covers installation, provided quote modules, quote inputs, cp-amm program ID, relationship to pool account state, initial price helper functions, quote_exact_in, quote_exact_out, quote_partial_fill_in, calculate_initial_sqrt_price, public fixtures and tests and when to use the Rust SDK instead of Anchor CPI or the TypeScript SDK. Includes a complete Cargo.toml and main.rs that quote a live SOL-USDC pool."
 ---
 
 The `rust-sdk` crate lets your Rust code quote a DAMM v2 swap and work out a new pool's starting price. It reads the `cp-amm` account structs and runs the program's own math. It does not build or send transactions.
 
 ## Install
 
-If your project is in the same workspace as `damm-v2`, depend on the local crate by path:
+The crate is not published to crates.io. Depend on it from the [damm-v2](https://github.com/MeteoraAg/damm-v2) repository, pinned to the commit of release `0.2.6`:
 
 ```toml
 [dependencies]
-rust-sdk = { path = "../damm-v2/rust-sdk" }
-cp-amm = { path = "../damm-v2/programs/cp-amm", features = ["no-entrypoint", "no-custom-entrypoint"] }
+rust-sdk = { git = "https://github.com/MeteoraAg/damm-v2", rev = "0a8006e" }
+cp-amm = { git = "https://github.com/MeteoraAg/damm-v2", rev = "0a8006e", features = ["no-entrypoint", "no-custom-entrypoint"] }
 ```
 
-If you vendor or pin it from Git, keep the `rust-sdk` and `cp-amm` revisions aligned so account structs, fee logic and quote math match.
+Keep the `rust-sdk` and `cp-amm` revisions aligned so account structs, fee logic and quote math match.
+
 ## Quote a Swap
 
-Deserialize the pool account, then pass it with the current time and slot:
+This program deserializes the live SOL-USDC pool, then quotes a sale of 0.1 SOL at the current time and slot. Create a project with these two files:
 
-```rust
+```toml Cargo.toml
+[package]
+name = "damm-v2-quote"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rust-sdk = { git = "https://github.com/MeteoraAg/damm-v2", rev = "0a8006e" }
+cp-amm = { git = "https://github.com/MeteoraAg/damm-v2", rev = "0a8006e", features = ["no-entrypoint", "no-custom-entrypoint"] }
+anchor-lang = { version = "1.2.1", default-features = false, features = ["solana-v4"] }
+anyhow = "1"
+bincode = "1.3"
+solana-clock = { version = "3", features = ["serde"] }
+solana-rpc-client = "4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust src/main.rs
+use anchor_lang::{prelude::Pubkey, pubkey, AccountDeserialize};
 use cp_amm::state::Pool;
 use rust_sdk::quote_exact_in::get_quote;
+use solana_clock::Clock;
+use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 
-fn quote_a_to_b(pool: &Pool, timestamp: u64, slot: u64) -> anyhow::Result<u64> {
-    // 1_000_000 smallest units of token A, no referral
-    let result = get_quote(pool, timestamp, slot, 1_000_000, true, false)?;
-    Ok(result.output_amount)
+const POOL: Pubkey = pubkey!("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
+const CLOCK: Pubkey = pubkey!("SysvarC1ock11111111111111111111111111111111");
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let url = std::env::var("RPC_URL")
+        .unwrap_or_else(|_| "https://api.mainnet-beta.solana.com".to_string());
+    let rpc = RpcClient::new(url);
+
+    let account = rpc.get_account(&POOL).await?;
+    let pool = Pool::try_deserialize(&mut account.data.as_slice())?;
+
+    let accounts = rpc
+        .get_multiple_accounts(&[CLOCK, pool.token_a_mint, pool.token_b_mint])
+        .await?;
+    let [Some(clock), Some(mint_a), Some(mint_b)] = accounts.as_slice() else {
+        anyhow::bail!("clock or mint account not found");
+    };
+    let clock: Clock = bincode::deserialize(&clock.data)?;
+
+    let amount_in = 100_000_000; // 0.1 SOL
+    let a_to_b = true; // sell token A (SOL) for token B (USDC)
+    let quote = get_quote(
+        &pool,
+        clock.unix_timestamp as u64,
+        clock.slot,
+        amount_in,
+        a_to_b,
+        false, // no referral
+    )?;
+
+    // A mint stores its decimals at byte 44
+    let out = quote.output_amount as f64 / 10f64.powi(mint_b.data[44].into());
+    let amount_in = amount_in as f64 / 10f64.powi(mint_a.data[44].into());
+    println!("{amount_in} SOL -> {out} USDC");
+    Ok(())
 }
+```
+
+Run it. Set `RPC_URL` to use your own RPC instead of the public mainnet endpoint.
+
+```bash
+cargo run
+```
+
+```text
+0.1 SOL -> 5.802602 USDC
 ```
 
 The quote fails if the pool is disabled or not yet active. It works on amounts the pool receives and sends: for a Token 2022 mint with a transfer fee, subtract the fee from your input first and from the output afterward.

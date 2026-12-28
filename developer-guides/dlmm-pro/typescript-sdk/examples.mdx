@@ -1,11 +1,14 @@
 ---
 title: "DLMM Pro TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Complete TypeScript flows for DLMM Pro: create a pool, open a multi-range position, add and remove liquidity, claim fees, swap, place limit orders and run a reward."
-llmsDescription: "Complete DLMM Pro TypeScript SDK flows with @meteora-ag/dlmm-pro-sdk on @solana/kit: a shared setup file that signs, estimates compute units, sends and names program errors; initializePoolWithStaticConfig from a published config and a UI price; initializeLaunchPool with fixedBaseFeeParameters, getDynamicFeeParams, OnlyY fees and liquidity mining; openPosition and addLiquidityByWeight with a Curve shape from buildLiquidityShape and multiplierFromAmounts; addLiquidity with getLiquidityFromAmounts, removeLiquidity, removeLiquidityByBps and closePosition; getClaimableFees, claimFee and compoundFees; quoteExactIn and swap with slippage, referral and wrapped SOL; quotePartialFill and swapPartialFill up to a tickIdLimit; a relative Bid-Ask limit order ladder with openLimitOrder, cancelLimitOrder and closeLimitOrder; initializeReward, setRewardEmission and claimReward."
+description: "Copy a file, run it: create a pool, open a multi-range position, add and remove liquidity, claim fees, swap, place limit orders and run a reward."
+llmsDescription: "Complete, runnable @meteora-ag/dlmm-pro-sdk 0.3 TypeScript files on @solana/kit 8, one per task, that share one setup.ts (rpc, wallet, send). Covers create-token.ts, create-pool.ts (static config), create-launch-pool.ts, open-position.ts with a Curve shape, add-liquidity.ts, remove-liquidity.ts, close-position.ts, claim-fees.ts, compound-fees.ts, swap.ts with slippage and referral, swap-partial.ts, limit-order.ts, cancel-limit-order.ts, create-reward.ts and claim-rewards.ts, each with full imports, the run command and sample output."
 ---
 
-Copy a complete script for the task you need. Every example shares the setup file below and reads its settings from environment variables.
+import Env from "/snippets/sdk/env.mdx";
+import KitSetup from "/snippets/sdk/kit-setup.mdx";
+
+Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. Swaps, positions and limit orders use a live SOL-USDC pool unless you pass another one. For every method, see the [SDK Reference](/developer-guides/dlmm-pro/typescript-sdk/reference).
 
 | Task | Example |
 | --- | --- |
@@ -16,165 +19,128 @@ Copy a complete script for the task you need. Every example shares the setup fil
 
 ## Setup
 
-Save this file as `setup.mts` next to the scripts. It builds the client from `RPC_URL`, loads signers and sends the instructions a builder returns. Before it sends, it simulates the transaction to set the compute unit limit, because builders add no compute budget instructions and a position with many ranges needs more than the default 200,000 units. When the program rejects a transaction, it prints the error name.
+If you followed [Getting Started](/developer-guides/dlmm-pro/typescript-sdk/getting-started), you already have most of this. Add `@solana-program/token@0.19` for `create-token.ts` and go to the first task.
 
-```typescript
-// setup.mts
-import {
-  address,
-  appendTransactionMessageInstructions,
-  assertIsTransactionWithBlockhashLifetime,
-  createKeyPairSignerFromBytes,
-  createSolanaRpc,
-  createSolanaRpcSubscriptions,
-  createTransactionMessage,
-  estimateResourceLimitsFactory,
-  getSignatureFromTransaction,
-  pipe,
-  sendAndConfirmTransactionFactory,
-  setTransactionMessageComputeUnitLimit,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
-  type Instruction,
-  type TransactionSigner,
-} from "@solana/kit";
-import {
-  DlmmProClient,
-  PoolErrorCode,
-  isDlmmProError,
-} from "@meteora-ag/dlmm-pro-sdk";
+In a new folder, install the packages:
 
-const url = process.env.RPC_URL!;
-export const rpc = createSolanaRpc(url);
-const rpcSubscriptions = createSolanaRpcSubscriptions(
-  url.replace(/^http/, "ws"),
-);
-export const client = new DlmmProClient(rpc);
-
-const sendAndConfirm = sendAndConfirmTransactionFactory({
-  rpc,
-  rpcSubscriptions,
-});
-const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
-
-export const envAddress = (name: string) => address(process.env[name]!);
-
-export const loadSigner = (name: string) =>
-  createKeyPairSignerFromBytes(
-    Uint8Array.from(JSON.parse(process.env[name]!)),
-  );
-
-export async function send(
-  instructions: Instruction[],
-  feePayer: TransactionSigner,
-) {
-  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-  const message = pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
-    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-    (m) => appendTransactionMessageInstructions(instructions, m),
-  );
-  try {
-    const { computeUnitLimit } = await estimateResourceLimits(message);
-    const transaction = await signTransactionMessageWithSigners(
-      setTransactionMessageComputeUnitLimit(
-        Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
-        message,
-      ),
-    );
-    assertIsTransactionWithBlockhashLifetime(transaction);
-    await sendAndConfirm(transaction, { commitment: "confirmed" });
-    const signature = getSignatureFromTransaction(transaction);
-    console.log("signature", signature);
-    return signature;
-  } catch (error) {
-    // The program's error sits in the chain of causes
-    for (let cause = error; cause instanceof Error; cause = cause.cause) {
-      if (isDlmmProError(cause, message)) {
-        console.error("DLMM Pro error", PoolErrorCode[cause.context.code]);
-      }
-    }
-    throw error;
-  }
-}
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/dlmm-pro-sdk@0.3 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24 @solana-program/token-2022@0.20 @solana-program/token@0.19
+npm install -D tsx typescript @types/node
 ```
 
-| Variable | Value |
-| --- | --- |
-| `RPC_URL` | A mainnet or devnet RPC endpoint |
-| `WALLET_SECRET_KEY` | The signer's secret key as a JSON byte array |
-| `POOL_ADDRESS` | The DLMM Pro pool to act on |
-| `POSITION_NFT` | A position's NFT mint |
-| `TOKEN_X_MINT` | Token X of a new pool |
-| `TOKEN_Y_MINT` | Token Y of a new pool |
-| `REWARD_MINT` | The reward token's mint |
+Save your settings and the shared file that every task imports:
 
-All amounts are in atoms (the token's smallest unit). The scripts use top-level `await`, so run them as ES modules: save each one with an `.mts` extension and run it with `npx tsx script.mts`. [Getting Started](/developer-guides/dlmm-pro/typescript-sdk/getting-started) has the install command and the `tsconfig.json`.
+<Env />
 
-A builder throws `PoolError` before anything is sent when an argument is invalid. [Program Errors](/developer-guides/dlmm-pro/program/errors) lists every code. Builders return instructions, not results, so the amounts a swap, deposit or claim moved are in the events the program emits, see [Reading Events](/developer-guides/dlmm-pro/program/events#reading-events).
+<KitSetup />
+
+Then [create a wallet and start the network](/developer-guides/dlmm-pro/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/dlmm-pro/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
+
+All amounts are in atoms (the token's smallest unit). `send` sets the compute unit limit from a simulation, because builders add no compute budget instructions and a position with many ranges needs more than the default 200,000 units. A builder throws `PoolError` before anything is sent when an argument is invalid. When the program rejects a transaction, [Errors](/developer-guides/dlmm-pro/typescript-sdk/getting-started#errors) shows how to read the error name, and [Program Errors](/developer-guides/dlmm-pro/program/errors) lists every code. Builders return instructions, not results, so the amounts a swap, deposit or claim moved are in the events the program emits, see [Reading Events](/developer-guides/dlmm-pro/program/events#reading-events).
 
 ## Create a Pool From a Static Config
 
-A static config fixes a pool's tick spacing, base fee schedule, dynamic fee, fee token, activation type and extensions, so a pool needs only the config, the two mints and a starting price. This script creates a pool from config 0: tick spacing 1, a fixed 0.01% base fee, fees in the output token, the dynamic fee on and no extension. [Pool Fee Configs](/developer-guides/dlmm-pro/pool-fee-configs) lists every published config. It also reads `UI_PRICE`, the price of one whole token X in whole token Y, and optionally `CONFIG_INDEX`.
+A static config fixes a pool's tick spacing, base fee schedule, dynamic fee, fee token, activation type and extensions, so a pool needs only the config, the two mints and a starting price. This example creates a pool from config 0: tick spacing 1, a fixed 0.01% base fee, fees in the output token, the dynamic fee on and no extension. [Pool Fee Configs](/developer-guides/dlmm-pro/pool-fee-configs) lists every published config. The script also takes `uiPrice`, the price of one whole token X in whole token Y, and `configIndex`.
 
-```typescript
+You need a token first. If you do not have one, make a test token:
+
+```typescript create-token.ts
+import { generateKeyPairSigner } from "@solana/kit";
+import { tokenProgram } from "@solana-program/token";
+import { client, wallet } from "./setup.ts";
+
+const { token } = client.use(tokenProgram());
+const mint = await generateKeyPairSigner();
+const decimals = 6;
+
+await token.instructions
+  .createMint({ newMint: mint, decimals, mintAuthority: wallet.address })
+  .sendTransaction();
+await token.instructions
+  .mintToATA({
+    mint: mint.address,
+    owner: wallet.address,
+    mintAuthority: wallet,
+    amount: 1_000_000_000n * 10n ** BigInt(decimals), // 1 billion tokens
+    decimals,
+  })
+  .sendTransaction();
+console.log(`Token: ${mint.address}`);
+```
+
+```bash
+npx tsx --env-file=.env create-token.ts
+```
+
+```text
+Token: 4nvaoz26qwU3EjzP6EkV69k2BGKNMHASWzTkAahYK1mG
+```
+
+Pass its address to create the pool against SOL:
+
+```typescript create-pool.ts
 import { fetchMint } from "@solana-program/token-2022";
 import {
   DEFAULT_ADDRESS,
+  deriveStaticConfig,
+  DlmmProClient,
+  getSqrtPriceFromTickId,
   MAX_TICK_ID,
   MIN_TICK_ID,
-  deriveStaticConfig,
-  getSqrtPriceFromTickId,
+  NATIVE_MINT,
   tickUiPrice,
 } from "@meteora-ag/dlmm-pro-sdk";
-import { client, rpc, send, loadSigner, envAddress } from "./setup.mjs";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const creator = await loadSigner("WALLET_SECRET_KEY");
-const tokenXMint = envAddress("TOKEN_X_MINT");
-const tokenYMint = envAddress("TOKEN_Y_MINT");
-const uiPrice = Number(process.env.UI_PRICE!); // token Y per token X
+const client = new DlmmProClient(rpc);
+const tokenXMint = address(process.argv[2]!); // your token
+const tokenYMint = NATIVE_MINT; // SOL
+const uiPrice = 0.000008; // token Y per token X
+const configIndex = 0; // Pool Fee Configs lists every published config
 
 // 1. Read the config and check that anyone may create pools from it
-const config = await deriveStaticConfig(Number(process.env.CONFIG_INDEX ?? 0));
-const { poolCreatorAuthority, tickSpacing } =
-  await client.state.fetchStaticConfig(config);
+const config = await deriveStaticConfig(configIndex);
+const { poolCreatorAuthority, tickSpacing } = await client.state.fetchStaticConfig(config);
 if (poolCreatorAuthority !== DEFAULT_ADDRESS) {
   throw new Error("This config is restricted to its pool creator authority");
 }
 
 // 2. Turn the UI price into a starting tick. The pool prices atoms of Y per
-// atom of X, so scale by 10^(decimalsY - decimalsX).
-const [mintX, mintY] = await Promise.all([
-  fetchMint(rpc, tokenXMint),
-  fetchMint(rpc, tokenYMint),
-]);
+// atom of X, so scale by 10^(decimalsY - decimalsX)
+const [mintX, mintY] = await Promise.all([fetchMint(rpc, tokenXMint), fetchMint(rpc, tokenYMint)]);
 const { decimals: decimalsX } = mintX.data;
 const { decimals: decimalsY } = mintY.data;
 const atomPrice = uiPrice * 10 ** (decimalsY - decimalsX);
-const tick =
-  Math.round(Math.log(atomPrice) / Math.log(1.0001) / tickSpacing) *
-  tickSpacing;
+const tick = Math.round(Math.log(atomPrice) / Math.log(1.0001) / tickSpacing) * tickSpacing;
 if (tick < MIN_TICK_ID || tick > MAX_TICK_ID) {
   throw new Error(`Price ${uiPrice} is outside the supported range`);
 }
-console.log(
-  `start at tick ${tick}, ~${tickUiPrice(tick, decimalsX, decimalsY).toFixed(6)} Y per X`,
-);
+console.log(`Start at tick ${tick}, about ${tickUiPrice(tick, decimalsX, decimalsY).toPrecision(4)} Y per X`);
 
 // 3. Create the pool
-const { instructions, pool } =
-  await client.pool.initializePoolWithStaticConfig({
-    config,
-    tokenXMint,
-    tokenYMint,
-    creator: creator.address,
-    payer: creator,
-    initialSqrtPrice: getSqrtPriceFromTickId(tick),
-  });
-await send(instructions, creator);
-console.log("pool", pool);
+const { instructions, pool } = await client.pool.initializePoolWithStaticConfig({
+  config,
+  tokenXMint,
+  tokenYMint,
+  creator: wallet.address,
+  payer: wallet,
+  initialSqrtPrice: getSqrtPriceFromTickId(tick),
+});
+await send(instructions);
+console.log(`Pool: ${pool}`);
+```
+
+```bash
+npx tsx --env-file=.env create-pool.ts TOKEN_ADDRESS
+```
+
+```text
+Start at tick -48286, about 0.000008000 Y per X
+Confirmed: 2XuzGzQtJXnwXyYpf2iaJmANjoVqB4HcKDhQ5NiQUyoqL538t8DHKLKv2qVp6c8TBSA9f7s455QxwcnXTwBeyYNP
+Pool: Ar6taZq8bB8ws7xFvkq6jK8QrKdfV7BLFzYeqgpg77Yq
 ```
 
 What to check:
@@ -188,37 +154,35 @@ A dynamic config instead authorizes one wallet to create pools with settings pas
 
 ## Create a Launch Pool
 
-A launch pool needs no config and anyone can create one, as long as the payer holds some of both tokens. This one charges a fixed 0.8% plus a dynamic fee, collects fees in token Y only and turns on liquidity mining. Set `TOKEN_Y_MINT` to USDC on mainnet or to wrapped SOL on devnet.
+A launch pool needs no config and anyone can create one, as long as the payer holds some of both tokens. This one charges a fixed 0.8% plus a dynamic fee, collects fees in token Y only and turns on liquidity mining. Token Y is wrapped SOL here, which the builder wraps for you. On mainnet you can use USDC instead. Pass the token from `create-token.ts`, and keep the launch pool address for the reward example.
 
-```typescript
+```typescript create-launch-pool.ts
 import { fetchMint } from "@solana-program/token-2022";
 import {
   ActivationType,
   CollectFeeMode,
-  PoolExtension,
+  DlmmProClient,
   encodePoolExtensions,
   fixedBaseFeeParameters,
   getDynamicFeeParams,
   getSqrtPriceFromTickId,
+  NATIVE_MINT,
+  PoolExtension,
   type InitializePoolWithDynamicParameters,
   type NullableOptions,
 } from "@meteora-ag/dlmm-pro-sdk";
-import { client, rpc, send, loadSigner, envAddress } from "./setup.mjs";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const creator = await loadSigner("WALLET_SECRET_KEY");
-const tokenXMint = envAddress("TOKEN_X_MINT");
-const tokenYMint = envAddress("TOKEN_Y_MINT");
+const client = new DlmmProClient(rpc);
+const tokenXMint = address(process.argv[2]!); // your token
+const tokenYMint = NATIVE_MINT; // SOL. The builder wraps what the program checks for
 
-// Start at 0.05 token Y per token X. Prices are in atoms, so scale by the decimals.
-const [mintX, mintY] = await Promise.all([
-  fetchMint(rpc, tokenXMint),
-  fetchMint(rpc, tokenYMint),
-]);
+// Start at 0.05 token Y per token X. Prices are in atoms, so scale by the decimals
+const [mintX, mintY] = await Promise.all([fetchMint(rpc, tokenXMint), fetchMint(rpc, tokenYMint)]);
 const atomPrice = 0.05 * 10 ** (mintY.data.decimals - mintX.data.decimals);
 const tickSpacing = 80;
-const tick =
-  Math.round(Math.log(atomPrice) / Math.log(1.0001) / tickSpacing) *
-  tickSpacing;
+const tick = Math.round(Math.log(atomPrice) / Math.log(1.0001) / tickSpacing) * tickSpacing;
 
 const parameters: NullableOptions<InitializePoolWithDynamicParameters> = {
   poolFees: {
@@ -237,12 +201,21 @@ const parameters: NullableOptions<InitializePoolWithDynamicParameters> = {
 const { instructions, pool } = await client.pool.initializeLaunchPool({
   tokenXMint,
   tokenYMint,
-  creator: creator.address,
-  payer: creator,
+  creator: wallet.address,
+  payer: wallet,
   parameters,
 });
-await send(instructions, creator);
-console.log("launch pool", pool);
+await send(instructions);
+console.log(`Launch pool: ${pool}`);
+```
+
+```bash
+npx tsx --env-file=.env create-launch-pool.ts TOKEN_ADDRESS
+```
+
+```text
+Confirmed: 2PXtW7UticEqiHz33JwdCA45VM4N8sgRuzZpogjnhfJSLyVspazeSh4P6fjpEC63CKZn8JkvopJUUpU7GcGU7Lcu
+Launch pool: HfnJ1E6N5nJhGiy7rfRfsVLHSVXdrVdhiXEvfA16PnV3
 ```
 
 What to check:
@@ -255,21 +228,25 @@ What to check:
 
 A position holds up to 45 ranges, each with its own liquidity. Build the shape first: its ranges become the position's slots, and one by-weight deposit funds them all. `multiplierFromAmounts` finds the largest deposit that fits both budgets, including Token 2022 transfer fees.
 
-```typescript
-import { generateKeyPairSigner } from "@solana/kit";
+The default pool holds SOL and USDC, so your wallet needs USDC: run [`swap.ts`](#quote-and-swap) first. The script prints the position's NFT mint, which the next examples take.
+
+```typescript open-position.ts
 import { fetchMint } from "@solana-program/token-2022";
 import {
-  LiquidityLayout,
-  StrategyType,
   buildLiquidityShape,
+  DlmmProClient,
   encodeAddLiquidityByWeight,
+  LiquidityLayout,
   multiplierFromAmounts,
   readClock,
+  StrategyType,
 } from "@meteora-ag/dlmm-pro-sdk";
-import { client, rpc, send, loadSigner, envAddress } from "./setup.mjs";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const owner = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS");
+const client = new DlmmProClient(rpc);
+// SOL-USDC, or the pool you pass on the command line
+const pool = address(process.argv[2] ?? "ArMDGpTekEFqcg1nxjxrf3h8A2a8TnNSUecmg9irBQdD");
 
 const poolState = await client.state.fetchPool(pool);
 const { tickSpacing, tickCurrentId, sqrtPrice } = poolState;
@@ -289,17 +266,17 @@ const shape = buildLiquidityShape({
 const nft = await generateKeyPairSigner();
 const opened = await client.position.openPosition({
   pool,
-  owner: owner.address,
-  payer: owner,
+  owner: wallet.address,
+  payer: wallet,
   nftMint: nft,
   tickRanges: shape.ranges,
 });
-await send(opened.instructions, owner);
-console.log("position NFT", nft.address);
+await send(opened.instructions);
+console.log(`Position NFT: ${nft.address}`);
 
 // 2. Size the deposit to the budget, transfer fees included
-const amountX = 1_000_000_000n;
-const amountY = 100_000_000n;
+const amountX = 50_000_000n; // 0.05 SOL in the default pool
+const amountY = 3_000_000n; // 3 USDC in the default pool
 const [mintX, mintY, { epoch }] = await Promise.all([
   fetchMint(rpc, poolState.tokenXMint),
   fetchMint(rpc, poolState.tokenYMint),
@@ -321,8 +298,8 @@ const multiplier = multiplierFromAmounts({
 const added = await client.position.addLiquidityByWeight({
   pool,
   nftMint: nft.address,
-  owner: owner.address,
-  signer: owner,
+  owner: wallet.address,
+  signer: wallet,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
   tickRanges: shape.ranges,
@@ -333,7 +310,19 @@ const added = await client.position.addLiquidityByWeight({
     multiplier,
   }),
 });
-await send(added.instructions, owner);
+await send(added.instructions);
+console.log(`Ranges: ${shape.ranges.length}`);
+```
+
+```bash
+npx tsx --env-file=.env open-position.ts
+```
+
+```text
+Confirmed: 31HDNBfowzZiWzmJ9p2YSLeJrVqbji1X4HXT4wjnQcxtJDqTn9UyVzRRq94TCYhfDqxLM9bXHKRrv2oq5LSAMuRt
+Position NFT: 3zrS8pfhbRR3EKex4ivyK9XsaSttyY4QQiTNXvrLRSwB
+Confirmed: v2tDfPX3nKwbWCC1LBm6fpL98ux7q7qHAH8TtKGdQawVXgSyCG76GsPq5tVyKZrZEagdxCmCk66hebkiqKXxwrd
+Ranges: 21
 ```
 
 What to check:
@@ -344,55 +333,43 @@ What to check:
 
 ## Add and Remove Liquidity
 
-A deposit or withdrawal names the slots it touches in a bitmap. This script adds to slot 0 of an existing position, then takes 25% of the unlocked liquidity out of every slot. With `CLOSE` set, it also withdraws the rest, claims what the position earned and closes it.
+A deposit or withdrawal names the slots it touches in a bitmap. These scripts add to slot 0 of an existing position, take 25% of the unlocked liquidity out of every slot, and then withdraw the rest, claim what the position earned and close it. Each takes the position's NFT mint and finds its pool.
 
 ### Deposit With Explicit Liquidity
 
 `getLiquidityFromAmounts` turns a budget into the liquidity of one range.
 
-```typescript
+```typescript add-liquidity.ts
 import {
-  DEFAULT_ADDRESS,
-  PoolExtension,
   derivePosition,
+  DlmmProClient,
   getLiquidityFromAmounts,
-  isSupportExtension,
   liquidityBitmap,
 } from "@meteora-ag/dlmm-pro-sdk";
-import { client, send, loadSigner, envAddress } from "./setup.mjs";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const owner = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS");
-const nftMint = envAddress("POSITION_NFT");
-
-const { pool: poolState, extensions } =
-  await client.state.fetchPoolWithExtensions(pool);
-const withReward = isSupportExtension(
-  poolState.extensions,
-  PoolExtension.LiquidityMining,
-);
+const client = new DlmmProClient(rpc);
+const nftMint = address(process.argv[2]!);
 const position = await derivePosition(nftMint);
-const read = () =>
-  client.state.fetchPositionArrayWithPositions(position, { withReward });
-const accounts = {
+const { pool } = await client.state.fetchPositionArray(position);
+const { pool: poolState, positionArray, positions } = await client.state.fetchPoolAndPositionArray(
+  pool,
+  position,
+);
+
+// Add to slot 0
+const slot = positions[0]!;
+const maxAmountX = 1_000_000n; // 0.001 SOL in the default pool
+const maxAmountY = 1_000_000n; // 1 USDC in the default pool
+const { instructions } = await client.position.addLiquidity({
   pool,
   nftMint,
-  owner: owner.address,
-  signer: owner,
+  owner: wallet.address,
+  signer: wallet,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
-};
-
-// 1. Add to slot 0
-let { positionArray, positions } = await read();
-const slot = positions[0]!;
-const maxAmountX = 1_000_000n;
-const maxAmountY = 1_000_000n;
-const added = await client.position.addLiquidity({
-  ...accounts,
-  tickRanges: [
-    { tickLowerId: slot.tickLowerId, tickUpperId: slot.tickUpperId },
-  ],
+  tickRanges: [{ tickLowerId: slot.tickLowerId, tickUpperId: slot.tickUpperId }],
   parameters: {
     maxAmountX,
     maxAmountY,
@@ -410,104 +387,270 @@ const added = await client.position.addLiquidity({
     ],
   },
 });
-await send(added.instructions, owner);
+await send(instructions);
+```
 
-// 2. Take a share of the unlocked liquidity of every slot
-({ positionArray, positions } = await read());
-const tickRanges = positions.map(({ tickLowerId, tickUpperId }) => ({
-  tickLowerId,
-  tickUpperId,
-}));
-const withdraw = async (bps: number) => {
-  const { instructions } = await client.position.removeLiquidityByBps({
-    ...accounts,
-    tickRanges,
-    parameters: {
-      minAmountX: 0n, // set real minimums in production
-      minAmountY: 0n,
-      expectedLayoutVersion: positionArray.layoutVersion,
-      bps,
-      bitmap: null, // every slot
-    },
-  });
-  await send(instructions, owner);
+```bash
+npx tsx --env-file=.env add-liquidity.ts POSITION_NFT
+```
+
+```text
+Confirmed: 28hXf3SxydzM89Xxy5K8TJaSh4wggTmRVdUfhwudsHien1Pp3bWLG5kjihrW9hQAiKApBuNPWVZsBwrhqorzmZcD
+```
+
+### Withdraw a Share
+
+```typescript remove-liquidity.ts
+import {
+  derivePosition,
+  DlmmProClient,
+  getAmountsFromLiquidity,
+  getSqrtPriceFromTickId,
+} from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DlmmProClient(rpc);
+const nftMint = address(process.argv[2]!);
+const position = await derivePosition(nftMint);
+const { pool } = await client.state.fetchPositionArray(position);
+const { pool: poolState, positionArray, positions } = await client.state.fetchPoolAndPositionArray(
+  pool,
+  position,
+);
+
+const bps = 2_500; // take 25% of the unlocked liquidity out of every slot
+
+// Accept a price move of 50 ticks, about 0.5%. A higher price pays out less X, a lower one less Y
+const toleranceTicks = 50;
+const amountsAt = (tick: number) =>
+  positions.map(({ tickLowerId, tickUpperId, unlockedLiquidity }) =>
+    getAmountsFromLiquidity({
+      tickLowerId,
+      tickUpperId,
+      tickCurrentId: tick,
+      currentSqrtPrice: getSqrtPriceFromTickId(tick),
+      liquidity: -(unlockedLiquidity * BigInt(bps)) / 10_000n, // negative rounds the amounts down
+    }),
+  );
+const { tickCurrentId } = poolState;
+const minAmountX = amountsAt(tickCurrentId + toleranceTicks).reduce((sum, { amountX }) => sum + amountX, 0n);
+const minAmountY = amountsAt(tickCurrentId - toleranceTicks).reduce((sum, { amountY }) => sum + amountY, 0n);
+
+const { instructions } = await client.position.removeLiquidityByBps({
+  pool,
+  nftMint,
+  owner: wallet.address,
+  signer: wallet,
+  tokenXMint: poolState.tokenXMint,
+  tokenYMint: poolState.tokenYMint,
+  tickRanges: positions.map(({ tickLowerId, tickUpperId }) => ({ tickLowerId, tickUpperId })),
+  parameters: {
+    minAmountX,
+    minAmountY,
+    expectedLayoutVersion: positionArray.layoutVersion,
+    bps,
+    bitmap: null, // every slot
+  },
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env remove-liquidity.ts POSITION_NFT
+```
+
+```text
+Confirmed: 5znjfh9D8exQUp2Aav4YrLwyLNg8efE44JJznbJkcYj1G5WbjYhybpvrF7kVZXo36x1tXmZABcVn1LK5CYAYuYSB
+```
+
+### Close the Position
+
+Run this last, after you have tried [Claim Fees](#claim-fees), because it removes the position.
+
+```typescript close-position.ts
+import {
+  DEFAULT_ADDRESS,
+  derivePosition,
+  DlmmProClient,
+  getAmountsFromLiquidity,
+  getSqrtPriceFromTickId,
+} from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DlmmProClient(rpc);
+const nftMint = address(process.argv[2]!);
+const position = await derivePosition(nftMint);
+const { pool } = await client.state.fetchPositionArray(position);
+const { pool: poolState, extensions } = await client.state.fetchPoolWithExtensions(pool);
+const { positionArray, positions } = await client.state.fetchPoolAndPositionArray(pool, position);
+
+const tickRanges = positions.map(({ tickLowerId, tickUpperId }) => ({ tickLowerId, tickUpperId }));
+const accounts = {
+  pool,
+  nftMint,
+  owner: wallet.address,
+  signer: wallet,
+  tokenXMint: poolState.tokenXMint,
+  tokenYMint: poolState.tokenYMint,
 };
-await withdraw(2_500);
 
-if (process.env.CLOSE) {
-  // 3. Withdraw the rest, then claim fees and rewards
-  await withdraw(10_000);
-  const claimable = await client.position.getClaimableFees({ pool, nftMint });
-  const claim = {
-    ...accounts,
-    bitmap: claimable.bitmap,
-    tickRanges: claimable.tickRanges,
-  };
-  const fees = await client.position.claimFee(claim);
-  await send(fees.instructions, owner);
+const bps = 10_000; // 100%
 
-  for (const [rewardIndex, reward] of (extensions.rewards ?? []).entries()) {
-    if (reward.mint === DEFAULT_ADDRESS) continue;
-    const { instructions } = await client.reward.claimReward({
-      ...claim,
-      rewardMint: reward.mint,
-      rewardIndex,
-    });
-    await send(instructions, owner);
-  }
+// Accept a price move of 50 ticks, about 0.5%. A higher price pays out less X, a lower one less Y
+const toleranceTicks = 50;
+const amountsAt = (tick: number) =>
+  positions.map(({ tickLowerId, tickUpperId, unlockedLiquidity }) =>
+    getAmountsFromLiquidity({
+      tickLowerId,
+      tickUpperId,
+      tickCurrentId: tick,
+      currentSqrtPrice: getSqrtPriceFromTickId(tick),
+      liquidity: -(unlockedLiquidity * BigInt(bps)) / 10_000n, // negative rounds the amounts down
+    }),
+  );
+const { tickCurrentId } = poolState;
+const minAmountX = amountsAt(tickCurrentId + toleranceTicks).reduce((sum, { amountX }) => sum + amountX, 0n);
+const minAmountY = amountsAt(tickCurrentId - toleranceTicks).reduce((sum, { amountY }) => sum + amountY, 0n);
 
-  // 4. Burn the NFT and reclaim rent
-  const closed = await client.position.closePosition({
-    pool,
-    nftMint,
-    owner,
-    rentReceiver: owner.address,
-    tickRanges,
-  });
-  await send(closed.instructions, owner);
+// 1. Withdraw everything that is left
+const removed = await client.position.removeLiquidityByBps({
+  ...accounts,
+  tickRanges,
+  parameters: {
+    minAmountX,
+    minAmountY,
+    expectedLayoutVersion: positionArray.layoutVersion,
+    bps,
+    bitmap: null, // every slot
+  },
+});
+await send(removed.instructions);
+
+// 2. Claim fees and rewards
+const claimable = await client.position.getClaimableFees({ pool, nftMint });
+const claim = { ...accounts, bitmap: claimable.bitmap, tickRanges: claimable.tickRanges };
+const fees = await client.position.claimFee(claim);
+await send(fees.instructions);
+
+for (const [rewardIndex, reward] of (extensions.rewards ?? []).entries()) {
+  if (reward.mint === DEFAULT_ADDRESS) continue;
+  const { instructions } = await client.reward.claimReward({ ...claim, rewardMint: reward.mint, rewardIndex });
+  await send(instructions);
 }
+
+// 3. Burn the NFT and reclaim rent
+const closed = await client.position.closePosition({
+  pool,
+  nftMint,
+  owner: wallet,
+  rentReceiver: wallet.address,
+  tickRanges,
+});
+await send(closed.instructions);
+```
+
+```bash
+npx tsx --env-file=.env close-position.ts POSITION_NFT
+```
+
+```text
+Confirmed: Ghb9JC1fCiGVpjSAM5qJYhH3oMnw9ZxBZNh8h6SczeJXH6d5yzEp4QPJFyM1vRcgkqVmMscsDVA2S4nuzzs18Y8
+Confirmed: 5HNKemT4osAV8WguxYRergfHQmVrLNNzSVZAZMTS2ri8Mcwyc64p7akxwsu8fkSFSokvseh6C8HpSpRUb91fCe8n
+Confirmed: 5wBY86Cf3QxAzVQXhmVVuR9pozsFjtzgECscRF4eRWt1QL6T6hLizYBnCgtYF7BWdh2TaZu6ViGY1kvqrMjskCJ8
 ```
 
 What to check:
 
 - `maxAmountX` and `maxAmountY` cap what a deposit takes, transfer fee included. A deposit above a cap fails with `ExceededSlippage`.
+- The withdrawals work out `minAmountX` and `minAmountY` from a price tolerance, because a price move changes how much of each token a slot holds. The minimums are compared with what arrives after any Token 2022 transfer fee, so lower them by the fee for a token that has one.
 - `removeLiquidity` withdraws liquidity amounts you choose instead of a share. An entry above the slot's unlocked liquidity fails with `MathOverflow`.
 - `InvalidLayoutVersion` means slots were added or removed since you read `layoutVersion`. Read the position again.
 - A position can only be closed when every slot has no liquidity, no unclaimed fees and no unclaimed rewards. Permanently locked liquidity can never be withdrawn, so a position that holds any cannot be closed. Vesting liquidity becomes withdrawable as it vests, see [Locks](/core-products/dlmm-pro/positions#locks).
 
 ## Claim Fees
 
-`getClaimableFees` refreshes nothing on-chain. It computes what a claim would pay right now and returns the slot bitmap and ranges to pass to `claimFee`. With `COMPOUND` set, the script instead claims and deposits the fees back into slot 0 in one transaction.
+`getClaimableFees` refreshes nothing on-chain. It computes what a claim would pay right now and returns the slot bitmap and ranges to pass to `claimFee`. On your local copy nobody else trades, so you make the trades that pay fees. Your [launch pool](#create-a-launch-pool) is the easiest place to see them, because you are its only liquidity provider. Open a position there, then sell 0.01 of your token into it:
 
-```typescript
-import { client, send, loadSigner, envAddress } from "./setup.mjs";
+```bash
+npx tsx --env-file=.env open-position.ts LAUNCH_POOL
+npx tsx --env-file=.env swap.ts LAUNCH_POOL 10000
+```
 
-const owner = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS");
-const nftMint = envAddress("POSITION_NFT");
+```typescript claim-fees.ts
+import { derivePosition, DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const poolState = await client.state.fetchPool(pool);
-const accounts = {
-  pool,
-  nftMint,
-  owner: owner.address,
-  signer: owner,
-  tokenXMint: poolState.tokenXMint,
-  tokenYMint: poolState.tokenYMint,
-};
+const client = new DlmmProClient(rpc);
+const nftMint = address(process.argv[2]!);
+const { pool } = await client.state.fetchPositionArray(await derivePosition(nftMint));
+const { tokenXMint, tokenYMint } = await client.state.fetchPool(pool);
 
 // What claimFee would pay right now, across every slot
 const claimable = await client.position.getClaimableFees({ pool, nftMint });
-console.log("fees", claimable.feeX, claimable.feeY);
+console.log(`Fees: ${claimable.feeX} of token X, ${claimable.feeY} of token Y`);
 
-const { instructions } = process.env.COMPOUND
-  ? await client.position.compoundFees({ ...accounts, index: 0 })
-  : await client.position.claimFee({
-      ...accounts,
-      bitmap: claimable.bitmap,
-      tickRanges: claimable.tickRanges,
-    });
-await send(instructions, owner);
+const { instructions } = await client.position.claimFee({
+  pool,
+  nftMint,
+  owner: wallet.address,
+  signer: wallet,
+  tokenXMint,
+  tokenYMint,
+  bitmap: claimable.bitmap,
+  tickRanges: claimable.tickRanges,
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env claim-fees.ts POSITION_NFT
+```
+
+```text
+Fees: 0 of token X, 1580 of token Y
+Confirmed: 3ZqJFQPC6xXwuqJVxpekoahD3HY4DHN3DxanqgUFQjD1smiNpDRiUmHwm7QqNZaYvZ5cKNEvZGnXQvjino4Yq5mt
+```
+
+To claim and deposit the fees back into slot 0 in one transaction, compound them instead. Run the swap again first, so there are fees to compound:
+
+```typescript compound-fees.ts
+import { derivePosition, DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DlmmProClient(rpc);
+const nftMint = address(process.argv[2]!);
+const { pool } = await client.state.fetchPositionArray(await derivePosition(nftMint));
+const { tokenXMint, tokenYMint } = await client.state.fetchPool(pool);
+
+const claimable = await client.position.getClaimableFees({ pool, nftMint });
+console.log(`Fees: ${claimable.feeX} of token X, ${claimable.feeY} of token Y`);
+if (claimable.feeY === 0n) throw new Error("No fees to compound yet. Run swap.ts with a larger amount");
+
+// Claim the fees and deposit them into slot 0, in one transaction
+const { instructions } = await client.position.compoundFees({
+  pool,
+  nftMint,
+  owner: wallet.address,
+  signer: wallet,
+  tokenXMint,
+  tokenYMint,
+  index: 0,
+  maxAmountX: 1_000_000n, // token X from your wallet, at most 1 token in your launch pool
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env compound-fees.ts POSITION_NFT
+```
+
+```text
+Fees: 0 of token X, 1572 of token Y
+Confirmed: 5rjJQ3oSUTKrcNLBVJnJhxL8eMhrW5YJ8oaHxgX7G9BxQFTj8CMyauFd2bDaZkGWiSrnHNVxyRy5Z3x4x833JuBs
 ```
 
 What to check:
@@ -519,52 +662,57 @@ What to check:
 
 ## Quote and Swap
 
-This script sells `INPUT_AMOUNT` atoms of token X, or token Y with `SWAP_FOR_Y=false`, with 0.5% slippage. Set `REFERRAL_TOKEN_ACCOUNT` to a token account of the fee mint to send it the host fee.
+This script sells `inputAmount` atoms of token X, or token Y with `swapForY` set to `false`, with 0.5% slippage. Set `referral` to a token account of the fee mint to send it the host fee. Pass a pool address and an amount to trade elsewhere.
 
-```typescript
-import { address } from "@solana/kit";
-import { client, send, loadSigner, envAddress } from "./setup.mjs";
+```typescript swap.ts
+import { DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import { address, type Address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const user = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS");
-const swapForY = process.env.SWAP_FOR_Y !== "false";
-const inputAmount = BigInt(process.env.INPUT_AMOUNT!);
-const referral = process.env.REFERRAL_TOKEN_ACCOUNT
-  ? address(process.env.REFERRAL_TOKEN_ACCOUNT)
-  : null;
+const client = new DlmmProClient(rpc);
+// SOL-USDC, or the pool you pass on the command line
+const pool = address(process.argv[2] ?? "ArMDGpTekEFqcg1nxjxrf3h8A2a8TnNSUecmg9irBQdD");
+const inputAmount = BigInt(process.argv[3] ?? 100_000_000n); // 0.1 SOL in the default pool
+const swapForY = true; // sell token X for token Y. false swaps the other way
+const referral: Address | null = null; // a token account of the fee mint, to receive the host fee
 
 const poolState = await client.state.fetchPool(pool);
-const { quote, tickArrays, tickArrayBitmapExtension } =
-  await client.pool.quoteExactIn({
-    pool,
-    inputAmount,
-    swapForY,
-    swapper: user.address,
-    hasReferral: referral !== null,
-  });
-if (quote.amountLeft !== 0n) {
-  throw new Error("Not enough liquidity for this input");
-}
+const { quote, tickArrays, tickArrayBitmapExtension } = await client.pool.quoteExactIn({
+  pool,
+  inputAmount,
+  swapForY,
+  swapper: wallet.address,
+  hasReferral: referral !== null,
+});
+if (quote.amountLeft !== 0n) throw new Error("Not enough liquidity for this input");
 console.log(
-  `receives ${quote.transferFeeExcludedOutAmount}, pool tick ${poolState.tickCurrentId} to ${quote.nextTickId}`,
+  `Receives ${quote.transferFeeExcludedOutAmount}, pool tick ${poolState.tickCurrentId} to ${quote.nextTickId}`,
 );
 
 const { instructions } = await client.pool.swap({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
-  user,
+  user: wallet,
   swapForY,
   tickArrays,
   tickArrayBitmapExtension,
   referral,
   parameters: {
     inputAmount,
-    minimumOutputAmount:
-      (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n,
+    minimumOutputAmount: (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n, // 0.5% slippage
   },
 });
-await send(instructions, user);
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env swap.ts
+```
+
+```text
+Receives 5839229, pool tick -28404 to -28407
+Confirmed: 5wX5wFUrGeKtVTxQcogGwi1paQu1V8yQUad6XHc7sR8LyHVSWyV5NGKKN4gUcfCLgVCwYUMoN6bMn3v1FEm8cXUC
 ```
 
 What to check:
@@ -575,42 +723,41 @@ What to check:
 
 ## Swap With a Partial Fill
 
-`swapPartialFill` fills as much of the input as the pool can take without moving the price past `tickIdLimit`, and takes only the input it fills. The rest stays in the wallet. Use it to trade up to a price and no further. The script reads `INPUT_AMOUNT`, `TICK_ID_LIMIT` and optionally `SWAP_FOR_Y`.
+`swapPartialFill` fills as much of the input as the pool can take without moving the price past `tickIdLimit`, and takes only the input it fills. The rest stays in the wallet. Use it to trade up to a price and no further. The script sells up to 1 SOL and stops 3 ticks below the current price. Set `inputAmount`, `tickIdLimit` and `swapForY` for your trade.
 
-```typescript
-import { client, send, loadSigner, envAddress } from "./setup.mjs";
+```typescript swap-partial.ts
+import { DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const user = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS");
-const swapForY = process.env.SWAP_FOR_Y !== "false";
-const inputAmount = BigInt(process.env.INPUT_AMOUNT!);
-const tickIdLimit = Number(process.env.TICK_ID_LIMIT!);
-
+const client = new DlmmProClient(rpc);
+const pool = address("ArMDGpTekEFqcg1nxjxrf3h8A2a8TnNSUecmg9irBQdD"); // SOL-USDC
 const poolState = await client.state.fetchPool(pool);
-const { quote, tickArrays, tickArrayBitmapExtension } =
-  await client.pool.quotePartialFill({
-    pool,
-    inputAmount,
-    swapForY,
-    tickIdLimit,
-    swapper: user.address,
-  });
-console.log(
-  `fills ${quote.amountIn} of ${inputAmount}, ${quote.amountLeft} stays in the wallet`,
-);
+
+const swapForY = true; // SOL (token X) to USDC (token Y)
+const inputAmount = 1_000_000_000n; // 1 SOL
+const tickIdLimit = poolState.tickCurrentId - 3; // stop 3 ticks below the current tick
+
+const { quote, tickArrays, tickArrayBitmapExtension } = await client.pool.quotePartialFill({
+  pool,
+  inputAmount,
+  swapForY,
+  tickIdLimit,
+  swapper: wallet.address,
+});
+console.log(`Fills ${quote.amountIn} of ${inputAmount}, ${quote.amountLeft} stays in the wallet`);
 
 const { instructions } = await client.pool.swapPartialFill({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
-  user,
+  user: wallet,
   swapForY,
   tickArrays,
   tickArrayBitmapExtension,
   parameters: {
     inputAmount,
-    minimumOutputAmount:
-      (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n,
+    minimumOutputAmount: (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n, // 0.5% slippage
     tickIdLimit,
     feeLimit: {
       maxTransferFeeInputMintBps: null,
@@ -619,7 +766,16 @@ const { instructions } = await client.pool.swapPartialFill({
     },
   },
 });
-await send(instructions, user);
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env swap-partial.ts
+```
+
+```text
+Fills 22279709 of 1000000000, 977720291 stays in the wallet
+Confirmed: 2U98PTgmX5gicxHBj5Kewh2qAo58GEirT3hmT782sQvwhFrz5CBqze25GEhN2sJa6CD3JX4JB9DyeLiqctcM4JN4
 ```
 
 What to check:
@@ -632,21 +788,21 @@ What to check:
 
 ## Place and Cancel a Limit Order
 
-This places five bids below the price, sized by a Bid-Ask shape so the deepest bids are the largest, then cancels them and closes the order. The order is relative, so if the price moves more than two tick spacings before it lands, it fails instead of resting at the wrong prices.
+This places five bids below the price, sized by a Bid-Ask shape so the deepest bids are the largest, and a second script cancels them and closes the order. The bids are in USDC, so run `swap.ts` first. The order is relative, so if the price moves more than two tick spacings before it lands, it fails instead of resting at the wrong prices.
 
-```typescript
-import { generateKeyPairSigner } from "@solana/kit";
+```typescript limit-order.ts
 import {
-  StrategyType,
   buildLiquidityShape,
+  DlmmProClient,
   limitOrderTicksFromShape,
   relativeTickFromSlippage,
+  StrategyType,
 } from "@meteora-ag/dlmm-pro-sdk";
-import { client, send, loadSigner, envAddress } from "./setup.mjs";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const owner = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS");
-
+const client = new DlmmProClient(rpc);
+const pool = address("ArMDGpTekEFqcg1nxjxrf3h8A2a8TnNSUecmg9irBQdD"); // SOL-USDC
 const poolState = await client.state.fetchPool(pool);
 const { tickSpacing, tickCurrentId } = poolState;
 const aligned = Math.floor(tickCurrentId / tickSpacing) * tickSpacing;
@@ -662,16 +818,16 @@ const shape = buildLiquidityShape({
 const bid = limitOrderTicksFromShape({
   shape,
   side: "bid",
-  totalAmount: 500_000_000n, // token Y, before transfer fee
+  totalAmount: 5_000_000n, // 5 USDC, before any transfer fee
   relative: true,
 });
 
 const nft = await generateKeyPairSigner();
-const opened = await client.limitOrder.openLimitOrder({
+const { instructions } = await client.limitOrder.openLimitOrder({
   pool,
   nftMint: nft,
-  owner,
-  payer: owner,
+  owner: wallet,
+  payer: wallet,
   tokenMint: poolState.tokenYMint, // bids pay in token Y
   parameters: {
     isAskSide: false,
@@ -685,28 +841,59 @@ const opened = await client.limitOrder.openLimitOrder({
     ticks: bid.ticks,
   },
 });
-await send(opened.instructions, owner);
-console.log("limit order NFT", nft.address);
+await send(instructions);
+console.log(`Limit order NFT: ${nft.address}`);
+```
 
-// Later: cancel every tick to collect proceeds, unfilled amounts and fees
+```bash
+npx tsx --env-file=.env limit-order.ts
+```
+
+```text
+Confirmed: 3wnrEa83pVNigMzhXxNPHJfnf676YvakHmKuowS5Vkbe5FCAeuZZGCzoqSEEWdrucdh8z3EkiVhJJVWddkmKh227
+Limit order NFT: 7ZU6rSgNLZ1qpJW2ERaweRebLSa9LozcZNSm2qWdKnG8
+```
+
+Later, cancel every tick and close the order with its NFT mint:
+
+```typescript cancel-limit-order.ts
+import { deriveLimitOrder, DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DlmmProClient(rpc);
+const nftMint = address(process.argv[2]!);
+const { pool } = await client.state.fetchLimitOrder(await deriveLimitOrder(nftMint));
+const { tokenXMint, tokenYMint } = await client.state.fetchPool(pool);
+
+// Cancel every tick to collect proceeds, unfilled amounts and fees
 const canceled = await client.limitOrder.cancelLimitOrder({
   pool,
-  nftMint: nft.address,
-  owner: owner.address,
-  signer: owner,
-  tokenXMint: poolState.tokenXMint,
-  tokenYMint: poolState.tokenYMint,
+  nftMint,
+  owner: wallet.address,
+  signer: wallet,
+  tokenXMint,
+  tokenYMint,
 });
-await send(canceled.instructions, owner);
+await send(canceled.instructions);
 
 // Then burn the NFT and reclaim rent
 const closed = await client.limitOrder.closeLimitOrder({
   pool,
-  nftMint: nft.address,
-  owner,
-  rentReceiver: owner.address,
+  nftMint,
+  owner: wallet,
+  rentReceiver: wallet.address,
 });
-await send(closed.instructions, owner);
+await send(closed.instructions);
+```
+
+```bash
+npx tsx --env-file=.env cancel-limit-order.ts LIMIT_ORDER_NFT
+```
+
+```text
+Confirmed: u4NUSpTL15KL7BEMS28cTXevBHGZRXCuSThP3sF2HHqiSftqRsKHxpvUXwjgDc8wjVXYSd6xws7HwogAT3QntAQ
+Confirmed: 64yx9LtWc1GugT4iFgeGbZrJ2fSU7Etj6phQQzXUjbs5ruioQPu3hWMrq2g694sMC3jHZaPimkiYKFC5gXVzKPvE
 ```
 
 What to check:
@@ -720,87 +907,103 @@ What to check:
 
 The pool must have been created with the `LiquidityMining` extension. The pool creator sets up slot 0. The whole emission is funded upfront, and the reward authority signs the funding transaction. Unless it has a token badge (passed as `tokenBadge`), the reward mint cannot have a freeze authority. Wrapped SOL and USDC are always accepted. See [Reward Mints](/core-products/dlmm-pro/liquidity-mining#reward-mints).
 
-```typescript
-import {
-  CREATOR_REWARD_INDEX,
-  Rounding,
-  calculateRewardAmount,
-  readClock,
-} from "@meteora-ag/dlmm-pro-sdk";
-import { client, rpc, send, loadSigner, envAddress } from "./setup.mjs";
+Use the launch pool from [Create a Launch Pool](#create-a-launch-pool) and a token you hold, such as the one from `create-token.ts`. The script streams 1,000 tokens of it over 7 days.
 
-const creator = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS"); // created with the LiquidityMining extension
-const rewardMint = envAddress("REWARD_MINT");
+```typescript create-reward.ts
+import {
+  calculateRewardAmount,
+  CREATOR_REWARD_INDEX,
+  DlmmProClient,
+  readClock,
+  Rounding,
+} from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DlmmProClient(rpc);
+const pool = address(process.argv[2]!); // your launch pool
+const rewardMint = address(process.argv[3]!); // your token, with 6 decimals
 
 // 1. Set up slot 0 with the reward mint, with the creator as reward authority
 const initialized = await client.reward.initializeReward({
   pool,
   rewardMint,
-  rewardAuthority: creator.address,
-  creator,
-  payer: creator,
+  rewardAuthority: wallet.address,
+  creator: wallet,
+  payer: wallet,
 });
-await send(initialized.instructions, creator);
+await send(initialized.instructions);
 
-// 2. Stream 1,000 tokens (6 decimals) over 7 days, starting in 10 minutes
+// 2. Stream 1,000 tokens over 7 days, starting in 10 minutes
 const { timestamp } = await readClock(rpc);
 const openTime = timestamp + 600n;
 const endTime = openTime + 7n * 86_400n;
-const emissionPerSecond = (1_000_000_000n << 64n) / (endTime - openTime); // Q64.64
+const emissionPerSecond = (1_000_000_000n << 64n) / (endTime - openTime); // 1,000 tokens, Q64.64
 const funded = await client.reward.setRewardEmission({
   pool,
   rewardMint,
-  funder: creator,
-  authority: creator,
+  funder: wallet,
+  authority: wallet,
   parameters: {
     index: CREATOR_REWARD_INDEX,
     openTime,
     endTime,
     emissionPerSecond,
     // Add the transfer fee here if the reward mint has one
-    maxAmount: calculateRewardAmount(
-      endTime - openTime,
-      emissionPerSecond,
-      Rounding.Up,
-    ),
+    maxAmount: calculateRewardAmount(endTime - openTime, emissionPerSecond, Rounding.Up),
   },
 });
-await send(funded.instructions, creator);
+await send(funded.instructions);
 ```
 
-A position earns while its slots hold liquidity in range. This second script claims every reward slot that is set up. `POSITION_NFT` is the position's NFT mint.
+```bash
+npx tsx --env-file=.env create-reward.ts LAUNCH_POOL TOKEN_ADDRESS
+```
 
-```typescript
-import { DEFAULT_ADDRESS } from "@meteora-ag/dlmm-pro-sdk";
-import { client, send, loadSigner, envAddress } from "./setup.mjs";
+```text
+Confirmed: 5hqsZDd85YntnQBwuoss6537567pWjQ9NijoPKNsA3vCuUBXDzc1iJDwjzz6fLuGp8pvCz2PceZYCKF4dq9VSW6i
+Confirmed: 263sUQmQ11eNEHFvfSnWba4T6EKnc7SVn8WPRUikRnqERMxMasNiJPfhSVvFhM6i8Mq5ZhN9q7r7EqABQJUVUSqL
+```
 
-const owner = await loadSigner("WALLET_SECRET_KEY");
-const pool = envAddress("POOL_ADDRESS");
-const nftMint = envAddress("POSITION_NFT");
+A position earns while its slots hold liquidity in range. Open one in the launch pool with `npx tsx --env-file=.env open-position.ts LAUNCH_POOL`. This script then claims every reward slot that is set up:
 
+```typescript claim-rewards.ts
+import { DEFAULT_ADDRESS, derivePosition, DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DlmmProClient(rpc);
+const nftMint = address(process.argv[2]!);
+const { pool } = await client.state.fetchPositionArray(await derivePosition(nftMint));
 const { extensions } = await client.state.fetchPoolWithExtensions(pool);
 // Every slot, and the ranges of the slots holding liquidity
-const { bitmap, tickRanges } = await client.position.getClaimableFees({
-  pool,
-  nftMint,
-});
+const { bitmap, tickRanges } = await client.position.getClaimableFees({ pool, nftMint });
 
 for (const [rewardIndex, reward] of (extensions.rewards ?? []).entries()) {
   if (reward.mint === DEFAULT_ADDRESS) continue;
   const { instructions } = await client.reward.claimReward({
     pool,
     nftMint,
-    owner: owner.address,
-    signer: owner,
+    owner: wallet.address,
+    signer: wallet,
     rewardMint: reward.mint,
     rewardIndex,
     bitmap,
     tickRanges,
   });
-  await send(instructions, owner);
+  await send(instructions);
 }
 ```
+
+```bash
+npx tsx --env-file=.env claim-rewards.ts POSITION_NFT
+```
+
+```text
+Confirmed: 61NvngocZRjESU5F695NWn2CAoavviJzfMr94c2U556W9uTsedZ2T9Tev2FUqxBHBk3GQDCfBbu35Bafv38nek5c
+```
+
+Rewards start 10 minutes after you set the emission, so an earlier claim pays nothing.
 
 What to check:
 

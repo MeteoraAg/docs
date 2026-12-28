@@ -1,30 +1,71 @@
 ---
 title: "Get Started With the Met Lock TypeScript SDK"
 sidebarTitle: "Getting Started"
-description: "Lock tokens, watch them unlock and claim them in one script that finishes in a minute."
-llmsDescription: "Getting started with @meteora-ag/met-lock-sdk 2.0.0 on @solana/kit: installation and dependency versions, creating LockClient with a send helper, a complete script that locks 100 tokens with a 30 second cliff and ten second periods, waits, claims what has unlocked and reads the lock, who signs and pays for each transaction, and where to go next."
+description: "Go from an empty folder to a lock you created and claimed from, on a local copy of mainnet that costs nothing."
+llmsDescription: "Getting started with @meteora-ag/met-lock-sdk 2 on @solana/kit 8. Creates a project with npm, pnpm or yarn, a throwaway wallet and a local copy of mainnet with Surfpool, then defines setup.ts (Kit client with rpc, wallet and a send helper), read-lock.ts to read a live lock, create-token.ts for a test token, create-lock.ts that locks 100 tokens with a 30 second cliff and ten second periods and claim.ts that claims what has unlocked. Every file is complete and runs with npx tsx. Also covers dependency versions, who signs and pays, the program ID, what to check before using real tokens, moving to mainnet or devnet, troubleshooting and testing the SDK."
 ---
 
-Build a working lock: create it, wait for the first unlocks, claim them and read what is left. The SDK builds instructions, and your code puts them in a transaction, signs and sends it.
+import Env from "/snippets/sdk/env.mdx";
+import KitMainnet from "/snippets/sdk/kit-mainnet.mdx";
+import KitSetup from "/snippets/sdk/kit-setup.mdx";
+import KitTroubleshooting from "/snippets/sdk/kit-troubleshooting.mdx";
+import KitWallet from "/snippets/sdk/kit-wallet.mdx";
+import Requirements from "/snippets/sdk/requirements.mdx";
+import Tsconfig from "/snippets/sdk/tsconfig.mdx";
 
-## Install
+Build a working lock: create it, wait for the first unlocks, claim them and read what is left. Everything runs on a local copy of mainnet, so it costs nothing. Every file on this page is complete: copy it, save it under the name shown and run it.
 
-Install [`@meteora-ag/met-lock-sdk`](https://www.npmjs.com/package/@meteora-ag/met-lock-sdk) ([source](https://github.com/MeteoraAg/met-lock-sdk)) with the libraries your code uses.
+<Visibility for="humans">
+<Prompt description="Let your AI agent set this up, then build your idea on top." icon="robot" actions={["copy", "cursor"]}>
+Read `https://docs.meteora.ag/developer-guides/met-lock/typescript-sdk/getting-started.md` and `https://docs.meteora.ag/developer-guides/met-lock/typescript-sdk/examples.md`.
+
+In an empty folder, set up the project as Getting Started shows, then run create-token.ts, create-lock.ts and claim.ts against the local copy of mainnet. After they work, build this with the Met Lock SDK: [DESCRIBE WHAT YOU WANT TO BUILD]
+
+- Import rpc, wallet and send from setup.ts. Do not write your own.
+- Take method names and parameters from those pages and from the types in node_modules/@meteora-ag/met-lock-sdk. Do not guess.
+- The SDK uses @solana/kit. Addresses come from address() and amounts are bigint in the token's smallest unit. Times are in seconds. Do not use @solana/web3.js or BN.
+- Before you say it works, run npx tsc --noEmit, run the script against the local copy and show me the output.
+- Do not send mainnet transactions and do not ask for my private key.
+</Prompt>
+</Visibility>
+
+## Before You Start
+
+<Requirements />
+
+## Installation
+
+Create a project and install [`@meteora-ag/met-lock-sdk`](https://www.npmjs.com/package/@meteora-ag/met-lock-sdk) ([source](https://github.com/MeteoraAg/met-lock-sdk)) with the Kit packages that connect, sign and send:
 
 <Tabs>
   <Tab title="npm">
     ```bash
-    npm install @meteora-ag/met-lock-sdk @solana/kit
+    mkdir meteora-met-lock && cd meteora-met-lock
+    npm init -y
+    npm pkg set type=module
+    npm install @meteora-ag/met-lock-sdk@2 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24 @solana-program/token@0.19
+    npm install -D tsx typescript @types/node
     ```
   </Tab>
   <Tab title="pnpm">
     ```bash
-    pnpm add @meteora-ag/met-lock-sdk @solana/kit
+    mkdir meteora-met-lock && cd meteora-met-lock
+    pnpm init
+    pnpm pkg set type=module
+    pnpm config set strictDepBuilds false --location project
+    pnpm add @meteora-ag/met-lock-sdk@2 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24 @solana-program/token@0.19
+    pnpm add -D tsx typescript @types/node
     ```
+
+    In the commands below, use `pnpm` in place of `npx`.
   </Tab>
   <Tab title="yarn">
     ```bash
-    yarn add @meteora-ag/met-lock-sdk @solana/kit
+    mkdir meteora-met-lock && cd meteora-met-lock
+    yarn init -y
+    npm pkg set type=module
+    yarn add @meteora-ag/met-lock-sdk@2 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24 @solana-program/token@0.19
+    yarn add -D tsx typescript @types/node
     ```
   </Tab>
 </Tabs>
@@ -37,137 +78,242 @@ The SDK is built on `@solana/kit`, a peer dependency. SDK `2.0.0` depends on:
 | `@solana-program/system` | `^0.16.0` |
 | `@solana-program/token-2022` | `^0.20.2` |
 
-## Connect
+`@solana-program/token` is only for the test token on this page.
 
-The client takes a Kit RPC, and reads use its default commitment. The `send` helper puts instructions in a transaction, signs with the fee payer and every signer the instructions carry, and sends it.
+Save your settings in `.env`. They point at the local copy of mainnet:
 
-```typescript
-import {
-  appendTransactionMessageInstructions,
-  assertIsTransactionWithBlockhashLifetime,
-  createSolanaRpc,
-  createSolanaRpcSubscriptions,
-  createTransactionMessage,
-  pipe,
-  sendAndConfirmTransactionFactory,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
-  type Instruction,
-  type TransactionSigner,
-} from "@solana/kit";
-import { LockClient } from "@meteora-ag/met-lock-sdk";
+<Env />
 
-const rpc = createSolanaRpc("https://api.devnet.solana.com");
-const rpcSubscriptions = createSolanaRpcSubscriptions(
-  "wss://api.devnet.solana.com",
+Add a `tsconfig.json`, so your editor and `npx tsc --noEmit` check your code:
+
+<Tsconfig />
+
+## Create a Wallet and Start the Network
+
+<KitWallet />
+
+## Connect and Send Transactions
+
+Every script imports this file. It loads your wallet, connects to the RPC and gives you `send`. The SDK builds instructions, and `send` puts them in a transaction, signs with the fee payer and every signer the instructions carry, and sends it.
+
+<KitSetup />
+
+## Read a Lock
+
+A `LockClient` takes a Kit RPC, and reads use its default commitment. This reads a live lock and sends nothing:
+
+```typescript read-lock.ts
+import { address } from "@solana/kit";
+import { calculateTotalLockedVestingAmount, LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+
+// A live lock of MET. Pass another lock address to read it instead
+const lockAddress = address(process.argv[2] ?? "HGDXwUmGjkJqxLQzc21Ws1joFGeLAWSurJ4RJNQyQ6tw");
+const lock = await locks.getEscrow(lockAddress);
+
+const total = calculateTotalLockedVestingAmount(
+  lock.cliffUnlockAmount,
+  lock.amountPerPeriod,
+  lock.numberOfPeriod,
 );
-const sendAndConfirm = sendAndConfirmTransactionFactory({
-  rpc,
-  rpcSubscriptions,
-});
-const client = new LockClient(rpc);
 
-async function send(instructions: Instruction[], feePayer: TransactionSigner) {
-  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-  const message = pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
-    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-    (m) => appendTransactionMessageInstructions(instructions, m),
-  );
-  const transaction = await signTransactionMessageWithSigners(message);
-  assertIsTransactionWithBlockhashLifetime(transaction);
-  await sendAndConfirm(transaction, { commitment: "confirmed" });
-}
+// Amounts are in the token's smallest unit
+console.log("Token:      ", lock.tokenMint);
+console.log("Recipient:  ", lock.recipient);
+console.log("Cliff:      ", new Date(Number(lock.cliffTime) * 1000).toISOString());
+console.log("Locked:     ", total);
+console.log("Claimed:    ", lock.totalClaimedAmount);
+console.log("Cancel mode:", lock.cancelMode);
 ```
+
+```bash
+npx tsx --env-file=.env read-lock.ts
+```
+
+```text
+Token:       METvsvVRapdj9cFLzq4Tr43xK4tAjQfwX76z3n6mWQL
+Recipient:   HEaNyNukefWaK1EF9A6jCDsLfsFfhVKoTqWUhcWeVUXf
+Cliff:       2026-05-08T04:00:00.000Z
+Locked:      8962500000000n
+Claimed:     6973561643313n
+Cancel mode: 1
+```
+
+`getEscrow` throws if the account does not exist, for example after the lock was closed.
 
 The program ID is the same on mainnet and devnet and is exported as `LOCKER_PROGRAM_ADDRESS`.
 
 ## Create a Lock
 
-You need a `creator` with SOL and tokens, and a `recipient` with a little SOL for claims. This locks 100 tokens: 10 unlock after 30 seconds, then 10 more every 10 seconds.
+You need a creator with SOL and tokens, and a recipient with a little SOL for claims. Here your wallet is both. First make a test token:
 
-```typescript
-import {
-  address,
-  createKeyPairSignerFromBytes,
-  generateKeyPairSigner,
-} from "@solana/kit";
-import {
-  CancelMode,
-  deriveEscrow,
-  UpdateRecipientMode,
-} from "@meteora-ag/met-lock-sdk";
+```typescript create-token.ts
+import { generateKeyPairSigner } from "@solana/kit";
+import { tokenProgram } from "@solana-program/token";
+import { client, wallet } from "./setup.ts";
 
-const loadSigner = (name: string) =>
-  createKeyPairSignerFromBytes(
-    new Uint8Array(JSON.parse(process.env[name]!)),
-  );
+const { token } = client.use(tokenProgram());
+const mint = await generateKeyPairSigner();
+const decimals = 6;
 
-const creator = await loadSigner("CREATOR_KEY"); // as a JSON byte array
-const recipient = await loadSigner("RECIPIENT_KEY");
-const tokenMint = address("TOKEN_MINT"); // SPL Token mint with 6 decimals
+await token.instructions
+  .createMint({ newMint: mint, decimals, mintAuthority: wallet.address })
+  .sendTransaction();
+await token.instructions
+  .mintToATA({
+    mint: mint.address,
+    owner: wallet.address,
+    mintAuthority: wallet,
+    amount: 1_000_000_000n * 10n ** BigInt(decimals), // 1 billion tokens
+    decimals,
+  })
+  .sendTransaction();
+console.log(`Token: ${mint.address}`);
+```
+
+```bash
+npx tsx --env-file=.env create-token.ts
+```
+
+```text
+Token: ALJYS98J7oxrqNGkjk2druHbgYGeWhEq6odbECarntiw
+```
+
+Then lock 100 of them. 10 unlock after 30 seconds, then 10 more every 10 seconds. Pass the token address:
+
+```typescript create-lock.ts
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { CancelMode, deriveEscrow, LockClient, UpdateRecipientMode } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const tokenMint = address(process.argv[2]!); // a token with 6 decimals
 
 const base = await generateKeyPairSigner();
 const escrow = await deriveEscrow(base.address); // the address of the lock
-const now = Math.floor(Date.now() / 1000);
+const now = Math.floor(Date.now() / 1000); // seconds
 
-const { instructions } = await client.createVestingEscrowV2({
+const { instructions } = await locks.createVestingEscrowV2({
   base,
-  sender: creator,
-  recipient: recipient.address,
+  sender: wallet,
+  recipient: wallet.address, // the wallet that will claim
   tokenMint,
   vestingStartTime: now,
   cliffTime: now + 30,
   cliffUnlockAmount: 10_000_000n, // 10 tokens
-  frequency: 10,
-  amountPerPeriod: 10_000_000n,
+  frequency: 10, // seconds
+  amountPerPeriod: 10_000_000n, // 10 tokens
   numberOfPeriod: 9,
   updateRecipientMode: UpdateRecipientMode.NONE,
   cancelMode: CancelMode.NONE,
 });
 
-await send(instructions, creator);
-console.log("Lock:", escrow);
+await send(instructions);
+console.log(`Lock: ${escrow}`);
+```
+
+```bash
+npx tsx --env-file=.env create-lock.ts TOKEN_ADDRESS
+```
+
+```text
+Confirmed: 2Krw83MqWR5haJoBmkogBVgtEANrfiG68XkzBJYu98UsGS4hvGJjSyEjzDYuXS4zHZjKHRYkuWXcYQH8qwomqZEM
+Lock: 3ExEKPf9x5LV6JHc7heeNxSHW4YBS2FWbDphrFFK7978
 ```
 
 The full 100 tokens leave the creator's token account now. The new `base` keypair signs only this once and gives the lock its address.
 
 ## Claim
 
-Wait until some tokens have unlocked, then claim. The recipient signs, and `payer`, which defaults to the recipient, covers the rent of the recipient's token account when it does not exist yet.
+This waits until some tokens have unlocked, then claims. The recipient signs, and `payer`, which defaults to the recipient, covers the rent of the recipient's token account when it does not exist yet.
 
-```typescript
+```typescript claim.ts
+import { address } from "@solana/kit";
+import { LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const escrow = address(process.argv[2]!); // your lock
+
 await new Promise((resolve) => setTimeout(resolve, 45_000));
 
-const claim = await client.claimV2({
+const { instructions } = await locks.claimV2({
   escrow,
-  recipient,
+  recipient: wallet,
   maxAmount: 100_000_000n, // at most 100 tokens
 });
+await send(instructions);
 
-await send(claim.instructions, recipient);
+const lock = await locks.getEscrow(escrow);
+console.log(`Claimed: ${lock.totalClaimedAmount}`);
 ```
 
-`maxAmount` is a limit. The recipient receives what has unlocked so far, which is about 20 tokens after 45 seconds.
+```bash
+npx tsx --env-file=.env claim.ts LOCK_ADDRESS
+```
+
+```text
+Confirmed: 3hdJZf1JY9TpmHqdABTeFo7X31csQmznYiYqb9879R6imkeePUYY1BpcR914Akn6t3v34aiq68DD6ZjYwnbZaafU
+Claimed: 20000000
+```
+
+`maxAmount` is a limit. The recipient receives what has unlocked so far. Run the script again to claim more.
 
 ## Read the Lock
 
-```typescript
-const lock = await client.getEscrow(escrow);
+Run `read-lock.ts` again with your lock address to see the claimed amount and the rest of its settings:
 
-console.log(lock.totalClaimedAmount); // 20000000n
-console.log(lock.recipient, lock.cancelMode); // recipient, 0
+```bash
+npx tsx --env-file=.env read-lock.ts LOCK_ADDRESS
 ```
 
-`getEscrow` throws if the account does not exist, for example after the lock was closed.
+```text
+Token:       ALJYS98J7oxrqNGkjk2druHbgYGeWhEq6odbECarntiw
+Recipient:   BZ6Wf5otNoE98Bp4FWfZ7x55Gb8Z6usWrj1QjWXRDMiA
+Cliff:       2026-12-28T10:38:59.000Z
+Locked:      100000000n
+Claimed:     20000000n
+Cancel mode: 0
+```
 
 ## Before You Use Real Tokens
 
 - Pass times in seconds. `Date.now()` returns milliseconds.
 - Pass amounts in base units. 1 token with 6 decimals is `1_000_000`.
 - Decide both permission modes. They cannot be changed, and [Permissions and Lifecycle](/helper-products/met-lock/permissions-and-lifecycle) shows what each one allows.
+
+## Move to Mainnet or Devnet
+
+<KitMainnet />
+
+## Troubleshooting
+
+<KitTroubleshooting />
+
+These errors are specific to Met Lock:
+
+| What you see | Cause | Fix |
+| --- | --- | --- |
+| `No vesting escrow at ...` | The address is not a lock on this cluster, or the lock was closed. | Check the address and `RPC_URL`. |
+| `Custom program error: #2001` with `ConstraintHasOne` on a claim | Your wallet is not the lock's recipient. | Sign with the recipient's keypair. |
+| `NotPermitToDoThisAction` (6005) | The lock's mode does not let your wallet cancel it or change its recipient. | Sign with a wallet that `cancelMode` or `updateRecipientMode` allows. |
+| `ClaimingIsNotFinished` (6019) | You tried to close a lock that is not cancelled and not fully claimed. | Claim everything or cancel the lock first. |
+
+For any other program error, see [Program Errors](/developer-guides/met-lock/program/errors).
+
+## Test the SDK
+
+If you have cloned the [SDK repository](https://github.com/MeteoraAg/met-lock-sdk), run its checks and tests from its folder:
+
+```bash
+pnpm install
+pnpm check-types
+pnpm test
+```
+
+The tests run on a local Solana virtual machine, so they need no RPC and no SOL.
 
 ## Next Steps
 

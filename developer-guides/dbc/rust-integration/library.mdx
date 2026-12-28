@@ -2,7 +2,7 @@
 title: "Quote DBC Swaps in Rust"
 sidebarTitle: "Library"
 description: "Quote DBC swaps off-chain in Rust from pool and config account state."
-llmsDescription: "DBC Rust quote crate in dynamic-bonding-curve-sdk. quote_exact_in, quote_exact_out, and quote_partial_fill take current_epoch, base_mint_transfer_fee_config, and quote_mint_transfer_fee_config, and return SwapResultWithTransferFee with included_transfer_fee_amount_in and excluded_transfer_fee_amount_out."
+llmsDescription: "DBC Rust quote crate in dynamic-bonding-curve-sdk. quote_exact_in, quote_exact_out, and quote_partial_fill take current_epoch, base_mint_transfer_fee_config, and quote_mint_transfer_fee_config, and return SwapResultWithTransferFee with included_transfer_fee_amount_in and excluded_transfer_fee_amount_out. Includes a complete Cargo.toml and main.rs that quote a live pool, a minimum output function."
 ---
 
 Quote exact in, exact out and partial fill swaps in Rust, with the same math the program runs. The `dynamic-bonding-curve` repository includes a Rust crate at `dynamic-bonding-curve-sdk`. It depends on the on-chain `dynamic-bonding-curve` crate and reuses program state and math types.
@@ -22,6 +22,98 @@ For local development inside the program repository:
 cd dynamic-bonding-curve
 cargo test -p dynamic-bonding-curve-sdk
 ```
+
+## Quote a Live Pool
+
+This program quotes a buy with 0.1 SOL on a live pool with a SOL quote mint. A quote needs the pool, its config, the clock and both mints. Create a project with these two files:
+
+```toml Cargo.toml
+[package]
+name = "dbc-quote"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dynamic-bonding-curve-sdk = { git = "https://github.com/MeteoraAg/dynamic-bonding-curve", rev = "91e696eef6a3764157220f6c104f079b7830fc04" }
+dynamic-bonding-curve = { git = "https://github.com/MeteoraAg/dynamic-bonding-curve", rev = "91e696eef6a3764157220f6c104f079b7830fc04", features = ["no-entrypoint"] }
+anchor-lang = "1.0.2"
+anchor-spl = "1.0.2"
+anyhow = "1"
+bincode = "1.3"
+solana-clock = { version = "3", features = ["serde"] }
+solana-rpc-client = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust src/main.rs
+use anchor_lang::{prelude::Pubkey, pubkey, AccountDeserialize};
+use anchor_spl::token_2022::spl_token_2022::{
+    extension::{transfer_fee::TransferFeeConfig, BaseStateWithExtensions, StateWithExtensions},
+    state::Mint,
+};
+use dynamic_bonding_curve::state::{PoolConfig, VirtualPool};
+use dynamic_bonding_curve_sdk::quote_exact_in::quote_exact_in;
+use solana_clock::Clock;
+use solana_rpc_client::nonblocking::rpc_client::RpcClient;
+
+const POOL: Pubkey = pubkey!("1pj9QBZADMwgcCeCyx5vz1XcA6R93YRbXuJtjRoSXKT"); // a SOL pool
+const CLOCK: Pubkey = pubkey!("SysvarC1ock11111111111111111111111111111111");
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let url = std::env::var("RPC_URL")
+        .unwrap_or_else(|_| "https://api.mainnet-beta.solana.com".to_string());
+    let rpc = RpcClient::new(url);
+
+    let account = rpc.get_account(&POOL).await?;
+    let pool = VirtualPool::try_deserialize(&mut account.data.as_slice())?.pool_state;
+    let account = rpc.get_account(&pool.config).await?;
+    let config = PoolConfig::try_deserialize(&mut account.data.as_slice())?;
+
+    let accounts = rpc
+        .get_multiple_accounts(&[CLOCK, pool.base_mint, config.quote_mint])
+        .await?;
+    let [Some(clock), Some(base_mint), Some(quote_mint)] = accounts.as_slice() else {
+        anyhow::bail!("clock or mint account not found");
+    };
+    let clock: Clock = bincode::deserialize(&clock.data)?;
+    let base_mint = StateWithExtensions::<Mint>::unpack(&base_mint.data)?;
+    let quote_mint = StateWithExtensions::<Mint>::unpack(&quote_mint.data)?;
+
+    let amount_in = 100_000_000; // 0.1 SOL
+    let quote = quote_exact_in(
+        &pool,
+        &config,
+        false, // buy the base token with the quote token
+        clock.unix_timestamp as u64,
+        clock.slot,
+        clock.epoch,
+        base_mint.get_extension::<TransferFeeConfig>().ok(),
+        quote_mint.get_extension::<TransferFeeConfig>().ok(),
+        amount_in,
+        false, // no referral
+        false, // not the first swap bundled with pool creation
+    )?;
+
+    let out = quote.excluded_transfer_fee_amount_out as f64
+        / 10f64.powi(base_mint.base.decimals.into());
+    let amount_in = amount_in as f64 / 10f64.powi(quote_mint.base.decimals.into());
+    println!("{amount_in} SOL -> {out} base tokens");
+    Ok(())
+}
+```
+
+Run it. Set `RPC_URL` to use your own RPC instead of the public mainnet endpoint.
+
+```bash
+cargo run
+```
+
+```text
+0.1 SOL -> 4639488.244629398 base tokens
+```
+
+A completed curve returns `virtual pool is completed`. Set `POOL` to another pool from the [Data API](/api-reference/dbc/overview).
 
 ## What It Provides
 
@@ -69,6 +161,49 @@ pub fn quote_exact_in(
 ```
 
 Use this for `swap2` exact-in mode, then apply your slippage policy before building the transaction.
+
+This function applies the slippage for you. It takes accounts you already deserialized:
+
+```rust
+use anchor_spl::token_2022::spl_token_2022::{
+    extension::{transfer_fee::TransferFeeConfig, BaseStateWithExtensions, StateWithExtensions},
+    state::Mint,
+};
+use dynamic_bonding_curve::state::{PoolConfig, PoolState};
+use dynamic_bonding_curve_sdk::quote_exact_in::quote_exact_in;
+use solana_clock::Clock;
+
+/// Smallest output to accept when buying the base token with `quote_amount_in`
+fn minimum_base_out(
+    pool: &PoolState,
+    config: &PoolConfig,
+    clock: &Clock,
+    base_mint_data: &[u8],
+    quote_mint_data: &[u8],
+    quote_amount_in: u64,
+    slippage_bps: u64,
+) -> anyhow::Result<u64> {
+    let base_mint = StateWithExtensions::<Mint>::unpack(base_mint_data)?;
+    let quote_mint = StateWithExtensions::<Mint>::unpack(quote_mint_data)?;
+
+    let quote = quote_exact_in(
+        pool,
+        config,
+        false, // buy the base token with the quote token
+        clock.unix_timestamp as u64,
+        clock.slot,
+        clock.epoch,
+        base_mint.get_extension::<TransferFeeConfig>().ok(),
+        quote_mint.get_extension::<TransferFeeConfig>().ok(),
+        quote_amount_in,
+        false, // no referral
+        false, // not the first swap bundled with pool creation
+    )?;
+
+    let out = u128::from(quote.excluded_transfer_fee_amount_out);
+    Ok((out * u128::from(10_000u64.saturating_sub(slippage_bps)) / 10_000) as u64)
+}
+```
 
 ## Exact-Out Quote
 

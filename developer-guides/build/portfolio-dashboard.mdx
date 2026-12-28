@@ -35,6 +35,10 @@ npm install --save-dev typescript@7 @types/node@24
 
 Put every `dashboard.ts` block below into one file, in order.
 
+<Visibility for="humans">
+To skip ahead, copy the [complete file](#run-it).
+</Visibility>
+
 ## Type the Responses
 
 Type only the fields you read. Every amount arrives as a decimal string such as `"5912.78298302339"`, so keep it a string until you display it.
@@ -255,6 +259,181 @@ if (process.argv[1]?.endsWith("dashboard.ts")) {
 ```
 
 ## Run It
+
+<Visibility for="humans">
+<Accordion title="Complete dashboard.ts">
+```typescript dashboard.ts
+/// <reference types="node" />
+
+const PORTFOLIO_API = "https://portfolio.datapi.meteora.ag";
+const DLMM_API = "https://dlmm.datapi.meteora.ag";
+
+type Flows = { total_deposit_usd: string; total_withdraw_usd: string };
+type PositionTotals = Flows & { total_fee_earned_usd: string };
+type TotalResponse = PositionTotals & {
+  dlmm?: PositionTotals | null;
+  dlmm_pro?: PositionTotals | null;
+  damm_v2?: PositionTotals | null;
+  limit_orders?: (Flows & { total_bonus_usd: string }) | null;
+  dlmm_pro_limit_orders?: (Flows & { total_fee_usd: string }) | null;
+};
+
+type Balance = { balance_usd: string; unclaimed_fee_usd: string };
+type BalancesResponse = Balance & {
+  dlmm?: Balance | null;
+  dlmm_pro?: Balance | null;
+  damm_v2?: Balance | null;
+  limit_orders?: { balance_usd: string; bonus_usd: string } | null;
+  dlmm_pro_limit_orders?: { balance_usd: string; fee_usd: string } | null;
+};
+
+type ChartResponse = {
+  data_points: { timestamp: number; pnl_usd: string; cumulative_pnl_usd: string }[];
+};
+
+type OpenPortfolioResponse = {
+  hasNext: boolean;
+  totalPositions: number;
+  pools: {
+    tokenX: string;
+    tokenY: string;
+    binStep: number;
+    balances: string;
+    unclaimedFees: string;
+    listPositions: string[];
+    positionsOutOfRange: string[];
+  }[];
+};
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function get<T>(url: string, params: Record<string, string> = {}): Promise<T> {
+  const target = `${url}?${new URLSearchParams(params)}`;
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(target, { signal: AbortSignal.timeout(10_000) });
+    if (response.ok) return (await response.json()) as T;
+    if (response.status !== 429 || attempt === 5) {
+      throw new ApiError(response.status, `${response.status} ${await response.text()}`);
+    }
+    const reset = Number(response.headers.get("x-ratelimit-reset"));
+    const seconds = reset ? reset - Date.now() / 1000 : attempt;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(seconds, 1), 10) * 1000));
+  }
+}
+
+export async function loadPortfolio(wallet: string, timezone: string) {
+  const [total, balances, chart] = await Promise.all([
+    get<TotalResponse>(`${PORTFOLIO_API}/total/${wallet}`),
+    get<BalancesResponse>(`${PORTFOLIO_API}/balances/${wallet}`),
+    get<ChartResponse>(`${PORTFOLIO_API}/chart/cumulative/${wallet}`, { time_range: "30d", timezone }),
+  ]);
+  return { total, balances, chart };
+}
+
+type Portfolio = Awaited<ReturnType<typeof loadPortfolio>>;
+
+const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const usd = (amount = "0") => money.format(Number(amount));
+const row = (label: string, ...cells: string[]) =>
+  console.log(label.padEnd(22) + cells.map((cell) => cell.padStart(16)).join(""));
+
+function printTotals({ total, balances }: Portfolio) {
+  console.log("\nLifetime");
+  row("", "Deposits", "Withdrawals", "Fees earned");
+  const lifetime = [
+    ["DLMM", total.dlmm, total.dlmm?.total_fee_earned_usd],
+    ["DLMM Pro", total.dlmm_pro, total.dlmm_pro?.total_fee_earned_usd],
+    ["DAMM v2", total.damm_v2, total.damm_v2?.total_fee_earned_usd],
+    ["DLMM limit orders", total.limit_orders, total.limit_orders?.total_bonus_usd],
+    ["DLMM Pro limit orders", total.dlmm_pro_limit_orders, total.dlmm_pro_limit_orders?.total_fee_usd],
+    ["All", total, total.total_fee_earned_usd],
+  ] as const;
+  for (const [label, flows, fees] of lifetime) {
+    if (flows) row(label, usd(flows.total_deposit_usd), usd(flows.total_withdraw_usd), usd(fees));
+  }
+
+  console.log("\nOpen now");
+  row("", "Balance", "Unclaimed fees");
+  const open = [
+    ["DLMM", balances.dlmm, balances.dlmm?.unclaimed_fee_usd],
+    ["DLMM Pro", balances.dlmm_pro, balances.dlmm_pro?.unclaimed_fee_usd],
+    ["DAMM v2", balances.damm_v2, balances.damm_v2?.unclaimed_fee_usd],
+    ["DLMM limit orders", balances.limit_orders, balances.limit_orders?.bonus_usd],
+    ["DLMM Pro limit orders", balances.dlmm_pro_limit_orders, balances.dlmm_pro_limit_orders?.fee_usd],
+    ["All", balances, balances.unclaimed_fee_usd],
+  ] as const;
+  for (const [label, held, fees] of open) {
+    if (held) row(label, usd(held.balance_usd), usd(fees));
+  }
+}
+
+function printPnl({ chart }: Portfolio, timeZone: string) {
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone, month: "2-digit", day: "2-digit" });
+  const largest = Math.max(0, ...chart.data_points.map((point) => Math.abs(Number(point.pnl_usd))));
+
+  console.log(`\nRealized PnL, last 30 days (${timeZone})`);
+  if (largest === 0) return console.log("No realized PnL in this range.");
+  for (const point of chart.data_points) {
+    const pnl = Number(point.pnl_usd);
+    const length = Math.round((Math.abs(pnl) / largest) * 30);
+    const bar = (pnl < 0 ? "-" : "+").repeat(length);
+    console.log(`${day.format(point.timestamp * 1000)} ${usd(point.pnl_usd).padStart(12)}  ${bar}`);
+  }
+  console.log(`Total: ${usd(chart.data_points.at(-1)?.cumulative_pnl_usd)}`);
+}
+
+async function printPositions(wallet: string) {
+  for (let page = 1, hasNext = true; hasNext; page++) {
+    const open = await get<OpenPortfolioResponse>(`${DLMM_API}/portfolio/open`, {
+      user: wallet,
+      page: String(page),
+      page_size: "50",
+    });
+    if (page === 1) console.log(`\nOpen DLMM positions: ${open.totalPositions}`);
+    for (const pool of open.pools) {
+      const name = `${pool.tokenX}-${pool.tokenY} (bin step ${pool.binStep})`;
+      console.log(`${name}: ${usd(pool.balances)}, ${usd(pool.unclaimedFees)} unclaimed`);
+      for (const position of pool.listPositions) {
+        const outOfRange = pool.positionsOutOfRange.includes(position);
+        console.log(`  ${position}${outOfRange ? "  out of range" : ""}`);
+      }
+    }
+    hasNext = open.hasNext;
+  }
+}
+
+async function main(wallet: string, timeZone: string) {
+  const portfolio = await loadPortfolio(wallet, timeZone);
+  const { total, balances } = portfolio;
+  const amounts = [total.total_deposit_usd, balances.balance_usd, balances.unclaimed_fee_usd];
+  if (amounts.every((amount) => Number(amount) === 0)) {
+    console.log("No Meteora activity for this wallet.");
+    return;
+  }
+  printTotals(portfolio);
+  printPnl(portfolio, timeZone);
+  await printPositions(wallet);
+}
+
+if (process.argv[1]?.endsWith("dashboard.ts")) {
+  const [wallet, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone] = process.argv.slice(2);
+  try {
+    if (!wallet) throw new Error("Usage: node dashboard.ts <WALLET_ADDRESS> [TIME_ZONE]");
+    await main(wallet, timeZone);
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 1;
+  }
+}
+```
+</Accordion>
+</Visibility>
 
 Pass a wallet address and, if you like, a time zone. Without one, the script uses your computer's.
 

@@ -22,6 +22,12 @@ node .github/scripts/check-redirects.mjs origin/main HEAD
 
 The last command compares commits, so commit first.
 
+`check-guides.mjs` type-checks the code on the developer pages. To run that code yourself, keep the files of a page and run them on a local copy of mainnet with [Surfpool](https://github.com/solana-foundation/surfpool):
+
+```bash
+node .github/scripts/check-guides.mjs --out /tmp/pages dlmm/typescript-sdk/examples
+```
+
 The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https://vale.sh) and run `vale --glob='*.{md,mdx}' .` to check your wording.
 
 ## What Lives Where
@@ -35,6 +41,7 @@ The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https:
 | `invent`, `agents`, `protocol`, `resources` | Meteora Invent, agent tools, MET and audits |
 | `snippets/replica`, `assets/replica`, `app-replica.css` | The app replicas |
 | `snippets/widgets` | Interactive fee, curve and allocation charts |
+| `snippets/sdk` | The setup files and tables that every SDK page shares |
 | `.github/scripts` | The scripts that generate and check pages |
 | `.github/replica` | The build for the app replica styles |
 | `.mintlify/skills` | The skill that agents install from `docs.meteora.ag` |

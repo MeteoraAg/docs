@@ -2,7 +2,7 @@
 name: meteora-docs
 description: Build on Meteora, Solana's liquidity layer. Use when choosing between DLMM, DLMM Pro, DAMM v2 and Dynamic Bonding Curve (DBC), launching a token or a launchpad, quoting and sending swaps, managing liquidity positions, placing limit orders, claiming or sharing fees, running a presale or an Alpha Vault, zapping, or reading pool, position and PnL data from Meteora's SDKs and REST APIs.
 license: MIT
-compatibility: The TypeScript SDKs need Node.js and a Solana RPC endpoint. The REST APIs need no key.
+compatibility: The TypeScript SDKs need Node.js 20.18 or later and a Solana RPC endpoint. The REST APIs need no key.
 metadata:
   author: MeteoraAg
   homepage: https://docs.meteora.ag
@@ -51,18 +51,65 @@ If the user is unsure, compare the pools at https://docs.meteora.ag/get-started/
 
 Current versions, program addresses and older majors that support `@solana/web3.js`: https://docs.meteora.ag/developer-guides.
 
+## Set Up a Project
+
+This is the setup for the SDKs on `@solana/kit`, here with DLMM. Every example in the docs imports `rpc`, `wallet` and `send` from this `setup.ts`. Reuse it and do not write another send function. For the SDKs on `@solana/web3.js`, copy `setup.ts` from the Getting Started page of the product.
+
+```bash
+npm init -y && npm pkg set type=module
+npm install @meteora-ag/dlmm@2 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
+npm install -D tsx typescript @types/node
+```
+
+```typescript setup.ts
+import { createClient, type Instruction } from "@solana/kit";
+import { solanaRpc } from "@solana/kit-plugin-rpc";
+import { signerFromFile } from "@solana/kit-plugin-signer";
+
+export const client = await createClient()
+  .use(signerFromFile(process.env.KEYPAIR_PATH!))
+  .use(solanaRpc({ rpcUrl: process.env.RPC_URL!, rpcSubscriptionsUrl: process.env.RPC_WS_URL }));
+
+export const rpc = client.rpc;
+export const wallet = client.payer;
+
+// Sets the compute unit limit from a simulation, signs, sends and waits for confirmation
+export async function send(instructions: Instruction[]) {
+  const { context } = await client.sendTransaction(instructions);
+  console.log(`Confirmed: ${context.signature}`);
+  return context.signature;
+}
+```
+
+`.env` for a local copy of mainnet:
+
+```bash
+RPC_URL=http://127.0.0.1:8899
+RPC_WS_URL=ws://127.0.0.1:8900
+KEYPAIR_PATH=keypair.json
+```
+
+`wallet.ts`, which creates `keypair.json`, and `tsconfig.json` are on https://docs.meteora.ag/developer-guides/dlmm/typescript-sdk/getting-started.md.
+
+## Test What You Write
+
+1. `npx tsc --noEmit`
+2. Start a local copy of mainnet in the background, with Surfpool 1.12.0 or later. It gives the wallet test SOL: `NO_DNA=1 surfpool start --ci --network mainnet --no-deploy --airdrop-keypair-path keypair.json`
+3. `npx tsx --env-file=.env your-script.ts`
+4. Show the user the output. Do not say that it works before the transaction is confirmed.
+
 ## Start From Working Code
 
 - Token launchpad: https://docs.meteora.ag/developer-guides/build/token-launchpad
 - Swap integration: https://docs.meteora.ag/developer-guides/build/swap-integration
 - DLMM rebalancing bot: https://docs.meteora.ag/developer-guides/build/rebalancing-bot
 - Portfolio dashboard: https://docs.meteora.ag/developer-guides/build/portfolio-dashboard
-- Code for a single task: https://docs.meteora.ag/developer-guides/build
+- One complete file per task, for each SDK: https://docs.meteora.ag/developer-guides/build
 
 ## Rules
 
 - Check the installed SDK version before you write code. `@meteora-ag/dlmm` 2, `@meteora-ag/cp-amm-sdk` 2, `@meteora-ag/dynamic-bonding-curve-sdk` 3 and `@meteora-ag/dlmm-pro-sdk` 0.3 take Kit signers, addresses and RPC clients. Code for earlier versions does not compile against them.
-- Kit builders return `{ instructions }`. Your code sets the fee payer and blockhash, signs and sends.
+- Kit builders return `{ instructions }`, or several groups of them. Pass each group to `send` as its own transaction, in order.
 - Token amounts are integers in the token's smallest unit. Read the decimals from the mint.
 - Quote right before you send, and always set a minimum output or a slippage limit.
 - Refresh the pool state before each quote or transaction.

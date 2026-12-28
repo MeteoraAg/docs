@@ -1,109 +1,77 @@
 ---
 title: "DAMM v2 TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Copy working TypeScript for DAMM v2: swap, add and remove liquidity, claim fees and rewards, lock and create pools."
-llmsDescription: "Explains practical DAMM v2 TypeScript SDK examples using @meteora-ag/cp-amm-sdk. Covers setup with @solana/kit, pool state reads, user position discovery, getQuote2 and swap2, createPositionAndAddLiquidity, addLiquidity, removeAllLiquidityAndClosePosition, claimPositionFee2, permanentLockPosition, scheduled lockPosition vesting, initializeAndFundReward, claimReward, createCustomPool, dynamic fee parameters and Token 2022 transfer-fee quote inputs."
+description: "Copy a file, run it: swap, add and remove liquidity, claim fees and rewards, lock liquidity and create a DAMM v2 pool."
+llmsDescription: "Complete, runnable @meteora-ag/cp-amm-sdk 2 TypeScript files on @solana/kit 8, one per task, that share one setup.ts (rpc, wallet, send). Covers positions.ts, swap.ts with getQuote2 and swap2, open-position.ts, add-liquidity.ts, close-position.ts, claim-fees.ts, create-token.ts, create-pool.ts with createCustomPool and dynamic fees, lock-position.ts for scheduled vesting, permanent-lock.ts, initialize-reward.ts, claim-reward.ts and quote-token-2022.ts for transfer fee quote inputs, each with full imports, the run command and sample output."
 ---
 
-Copy the task you need: each example builds and sends one transaction with `@meteora-ag/cp-amm-sdk`. New to the SDK? Start with [Getting Started](/developer-guides/damm-v2/typescript-sdk/getting-started). Every method is in the [SDK Reference](/developer-guides/damm-v2/typescript-sdk/reference).
+import Env from "/snippets/sdk/env.mdx";
+import KitSetup from "/snippets/sdk/kit-setup.mdx";
+
+Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. Trading and liquidity tasks use the live SOL-USDC pool, so nothing needs filling in. Locks and rewards run on a pool you create on this page. New to the SDK? Start with [Getting Started](/developer-guides/damm-v2/typescript-sdk/getting-started). Every method is in the [SDK Reference](/developer-guides/damm-v2/typescript-sdk/reference).
 
 ## Setup
 
-Every example below uses these imports, clients and the `send` helper. The builders wrap and unwrap SOL for swaps and deposits, so you work with token amounts in their smallest unit.
+If you followed [Getting Started](/developer-guides/damm-v2/typescript-sdk/getting-started), you already have most of this. Add the two token packages:
 
-```typescript
-import {
-  ActivationType,
-  BaseFeeMode,
-  CollectFeeMode,
-  CpAmm,
-  MAX_SQRT_PRICE,
-  MIN_SQRT_PRICE,
-  SwapMode,
-  derivePositionAddress,
-  derivePositionNftAccount,
-  getBaseFeeParams,
-  getCurrentPoint,
-  getDynamicFeeParams,
-  getSqrtPriceFromPrice,
-  getTokenProgram,
-  type PoolFeesParams,
-} from "@meteora-ag/cp-amm-sdk";
-import {
-  address,
-  appendTransactionMessageInstructions,
-  assertIsTransactionWithBlockhashLifetime,
-  createKeyPairSignerFromBytes,
-  createSolanaRpc,
-  createSolanaRpcSubscriptions,
-  createTransactionMessage,
-  generateKeyPairSigner,
-  getSignatureFromTransaction,
-  pipe,
-  sendAndConfirmTransactionFactory,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
-  type Address,
-  type Instruction,
-} from "@solana/kit";
-import {
-  TOKEN_2022_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ADDRESS,
-  fetchMint,
-} from "@solana-program/token-2022";
-
-const rpc = createSolanaRpc(process.env.RPC_URL!);
-const rpcSubscriptions = createSolanaRpcSubscriptions(process.env.RPC_WS_URL!);
-const sendAndConfirm = sendAndConfirmTransactionFactory({
-  rpc,
-  rpcSubscriptions,
-});
-const cpAmm = new CpAmm(rpc);
-
-// Replace this with your server-side signer or wallet signing flow.
-const user = await createKeyPairSignerFromBytes(
-  new Uint8Array(JSON.parse(process.env.PRIVATE_KEY!)),
-);
-const pool = address("POOL_ADDRESS");
-
-// The builders attach every other signer to its instruction.
-async function send(instructions: Instruction[]) {
-  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-  const message = pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayerSigner(user, m),
-    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-    (m) => appendTransactionMessageInstructions(instructions, m),
-  );
-  const transaction = await signTransactionMessageWithSigners(message);
-  assertIsTransactionWithBlockhashLifetime(transaction);
-  await sendAndConfirm(transaction, { commitment: "confirmed" });
-  return getSignatureFromTransaction(transaction);
-}
+```bash
+npm install @solana-program/token-2022@0.20 @solana-program/token@0.19
 ```
 
-Install `@solana-program/token-2022` next to the SDK, and use devnet while testing.
+In a new folder, install everything:
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/cp-amm-sdk@2 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
+npm install @solana-program/token-2022@0.20 @solana-program/token@0.19
+npm install -D tsx typescript @types/node
+```
+
+Save your settings and the shared file that every task imports:
+
+<Env />
+
+<KitSetup />
+
+Then [create a wallet and start the network](/developer-guides/damm-v2/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/damm-v2/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
+
+The builders wrap and unwrap SOL for swaps and deposits, so you work with token amounts in their smallest unit. They also attach every other signer to its instruction.
 
 ## Fetch a Pool and Your Positions
 
 Start here before acting on a position. `getUserPositionByPool` returns your positions in one pool, largest first.
 
-```typescript
+```typescript positions.ts
+import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
+import { rpc, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
 const poolState = await cpAmm.fetchPoolState(pool);
+const userPositions = await cpAmm.getUserPositionByPool(pool, wallet.address);
 
-const userPositions = await cpAmm.getUserPositionByPool(
-  pool,
-  user.address,
-);
+console.log(`Token A: ${poolState.tokenAMint}`);
+console.log(`Token B: ${poolState.tokenBMint}`);
+console.log(`Positions: ${userPositions.length}`);
+for (const { position, positionState } of userPositions) {
+  console.log(`${position} holds ${positionState.unlockedLiquidity} unlocked liquidity`);
+}
+```
 
-const largestPosition = userPositions[0];
+```bash
+npx tsx --env-file=.env positions.ts
+```
 
-console.log({
-  tokenA: poolState.tokenAMint,
-  tokenB: poolState.tokenBMint,
-  position: largestPosition?.position,
-});
+A new wallet has no positions. This is the output after `open-position.ts`, for a wallet that also ran Getting Started:
+
+```text
+Token A: So11111111111111111111111111111111111111112
+Token B: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+Positions: 2
+GSSZzusTW1yAuHeX1piXFsCNL3Lc9TVLWVUo3utEmjKc holds 221753932646175251643756720 unlocked liquidity
+C251eCMNocoJNebVfRds7LSWieVJd3fe8ZVxdowKc7AK holds 0 unlocked liquidity
 ```
 
 Use `getPositionsByUser(user)` when you need a wallet-level position view across all pools.
@@ -112,14 +80,17 @@ Use `getPositionsByUser(user)` when you need a wallet-level position view across
 
 Quote with `getQuote2`, then pass its limit to `swap2`. Fetch the pool state and the current point just before quoting, because both change the result. Set the decimals to those of your two mints.
 
-```typescript
-const poolState = await cpAmm.fetchPoolState(pool);
-const currentPoint = await getCurrentPoint(
-  rpc,
-  poolState.activationType as ActivationType,
-);
+```typescript swap.ts
+import { ActivationType, CpAmm, SwapMode, getCurrentPoint, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const amountIn = 1_000_000n;
+const cpAmm = new CpAmm(rpc);
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
+const poolState = await cpAmm.fetchPoolState(pool);
+const currentPoint = await getCurrentPoint(rpc, poolState.activationType as ActivationType);
+
+const amountIn = 100_000_000n; // 0.1 SOL
 
 const quote = cpAmm.getQuote2({
   inputTokenMint: poolState.tokenAMint,
@@ -128,13 +99,14 @@ const quote = cpAmm.getQuote2({
   amountIn,
   slippage: 50, // 0.5%, in basis points
   swapMode: SwapMode.ExactIn,
-  tokenADecimal: 6,
+  tokenADecimal: 9,
   tokenBDecimal: 6,
   hasReferral: false,
 });
+console.log(`Receive at least ${Number(quote.minimumAmountOut) / 1e6} USDC`);
 
 const { instructions } = await cpAmm.swap2({
-  payer: user,
+  payer: wallet,
   pool,
   inputTokenMint: poolState.tokenAMint,
   outputTokenMint: poolState.tokenBMint,
@@ -149,8 +121,16 @@ const { instructions } = await cpAmm.swap2({
   amountIn,
   minimumAmountOut: quote.minimumAmountOut!,
 });
+await send(instructions);
+```
 
-console.log("Swap signature", await send(instructions));
+```bash
+npx tsx --env-file=.env swap.ts
+```
+
+```text
+Receive at least 5.779459 USDC
+Confirmed: tPaRvmUQeus7H6ggiXYW3BvLx8fJJkkTGEi3JMWCBYkq8yAfxdQRkaajaV6MEqAjAGSQfSv3NCTDF4JBDZDFqV4
 ```
 
 <Tip>
@@ -159,19 +139,27 @@ console.log("Swap signature", await send(instructions));
 
 ## Create a Position and Add Liquidity
 
-Use this for a first deposit: `createPositionAndAddLiquidity` mints the position NFT and deposits in one transaction. The two thresholds are the most you are willing to pay.
+Use this for a first deposit: `createPositionAndAddLiquidity` mints the position NFT and deposits in one transaction. The two thresholds are the most you are willing to pay, so they sit 1% above your amounts and a small price move does not fail the deposit. This one deposits USDC too, so run `swap.ts` first.
 
-```typescript
+```typescript open-position.ts
+import { CpAmm, derivePositionAddress, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
 const poolState = await cpAmm.fetchPoolState(pool);
 const positionNft = await generateKeyPairSigner();
-const position = await derivePositionAddress(positionNft.address);
 
-const maxAmountTokenA = 1_000_000n;
-const maxAmountTokenB = 1_000_000n;
+const amountA = 50_000_000n; // 0.05 SOL
+const amountB = 3_000_000n; // 3 USDC
+const slippageBps = 100n; // 1%
+const maxAmountTokenA = (amountA * (10_000n + slippageBps)) / 10_000n;
+const maxAmountTokenB = (amountB * (10_000n + slippageBps)) / 10_000n;
 
 const liquidityDelta = cpAmm.getLiquidityDelta({
-  maxAmountTokenA,
-  maxAmountTokenB,
+  maxAmountTokenA: amountA,
+  maxAmountTokenB: amountB,
   sqrtPrice: poolState.sqrtPrice,
   sqrtMinPrice: poolState.sqrtMinPrice,
   sqrtMaxPrice: poolState.sqrtMaxPrice,
@@ -182,7 +170,7 @@ const liquidityDelta = cpAmm.getLiquidityDelta({
 });
 
 const { instructions } = await cpAmm.createPositionAndAddLiquidity({
-  owner: user,
+  owner: wallet,
   pool,
   positionNft,
   liquidityDelta,
@@ -195,27 +183,38 @@ const { instructions } = await cpAmm.createPositionAndAddLiquidity({
   tokenAProgram: getTokenProgram(poolState.tokenAFlag),
   tokenBProgram: getTokenProgram(poolState.tokenBFlag),
 });
-
 await send(instructions);
+console.log(`Position: ${await derivePositionAddress(positionNft.address)}`);
+```
 
-console.log("Created position", position);
+```bash
+npx tsx --env-file=.env open-position.ts
+```
+
+```text
+Confirmed: 5rYRvgaoE4zd5E7ZWnXTup7ACFxbDPPHL8CZ5FNyzVtuExTti35TybEe93s7TTzWYm268AFbMCW9MCPub3xU3jQE
+Position: CUucxZHoygnwzj9mT2c9Kdsqt4vuFZcYztxd4Z2hb5iN
 ```
 
 For compounding pools, include `tokenAAmount`, `tokenBAmount` and `liquidity` when calculating liquidity so the quote uses the current pool reserves.
 
 ## Add Liquidity to a Position
 
-Use `getDepositQuote` to turn an amount of one token into a liquidity delta and the matching amount of the other. Replace the `address("...")` placeholders with your own accounts.
+Use `getDepositQuote` to turn an amount of one token into a liquidity delta and the matching amount of the other. The thresholds sit 1% above the quoted amounts, so a small price move does not fail the deposit. This adds to your largest position in the pool.
 
-```typescript
+```typescript add-liquidity.ts
+import { CpAmm, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
 const poolState = await cpAmm.fetchPoolState(pool);
-const positionNftMint = address("...");
-const position = await derivePositionAddress(positionNftMint);
-const positionNftAccount = await derivePositionNftAccount(positionNftMint);
+const [userPosition] = await cpAmm.getUserPositionByPool(pool, wallet.address);
+if (!userPosition) throw new Error("No position in this pool. Run open-position.ts first");
 
-const inAmount = 1_000_000n;
 const depositQuote = cpAmm.getDepositQuote({
-  inAmount,
+  inAmount: 10_000_000n, // 0.01 SOL
   isTokenA: true,
   sqrtPrice: poolState.sqrtPrice,
   minSqrtPrice: poolState.sqrtMinPrice,
@@ -225,17 +224,22 @@ const depositQuote = cpAmm.getDepositQuote({
   tokenBAmount: poolState.tokenBAmount,
   liquidity: poolState.liquidity,
 });
+console.log(`Also deposits ${Number(depositQuote.outputAmount) / 1e6} USDC`);
+
+const slippageBps = 100n; // 1%
+const maxAmountTokenA = (depositQuote.actualInputAmount * (10_000n + slippageBps)) / 10_000n;
+const maxAmountTokenB = (depositQuote.outputAmount * (10_000n + slippageBps)) / 10_000n;
 
 const { instructions } = await cpAmm.addLiquidity({
-  owner: user,
+  owner: wallet,
   pool,
-  position,
-  positionNftAccount,
+  position: userPosition.position,
+  positionNftAccount: userPosition.positionNftAccount,
   liquidityDelta: depositQuote.liquidityDelta,
-  maxAmountTokenA: depositQuote.actualInputAmount,
-  maxAmountTokenB: depositQuote.outputAmount,
-  tokenAAmountThreshold: depositQuote.actualInputAmount,
-  tokenBAmountThreshold: depositQuote.outputAmount,
+  maxAmountTokenA,
+  maxAmountTokenB,
+  tokenAAmountThreshold: maxAmountTokenA,
+  tokenBAmountThreshold: maxAmountTokenB,
   tokenAMint: poolState.tokenAMint,
   tokenBMint: poolState.tokenBMint,
   tokenAVault: poolState.tokenAVault,
@@ -243,63 +247,106 @@ const { instructions } = await cpAmm.addLiquidity({
   tokenAProgram: getTokenProgram(poolState.tokenAFlag),
   tokenBProgram: getTokenProgram(poolState.tokenBFlag),
 });
-
 await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env add-liquidity.ts
+```
+
+```text
+Also deposits 0.577463 USDC
+Confirmed: 5yxok3APVPU176g3rayxAVWSkzJSSrryQzio8J7rr1DAbv7ZSmijYFRXorr8qGdqf3oTzxqegRqvrZZmNWmp4L8R
 ```
 
 ## Remove Liquidity and Close a Position
 
-`removeAllLiquidityAndClosePosition` claims fees and rewards, removes all liquidity and closes the position. A position with locked liquidity cannot be closed, so it needs the vesting accounts and the current point. The SDK throws only when you pass vesting accounts, so check `permanentLockedLiquidity` and `vestedLiquidity` first. The zero thresholds below accept any amount out: set real minimums in production.
+`removeAllLiquidityAndClosePosition` claims fees and rewards, removes all liquidity and closes the position. A position with locked liquidity cannot be closed, so it needs the vesting accounts and the current point. The SDK throws only when you pass vesting accounts, so check `permanentLockedLiquidity` and `vestedLiquidity` first. This quotes the withdrawal with `getWithdrawQuote` and sets both minimums 1% below the quoted amounts. The minimums cover the liquidity you withdraw, not the fees and rewards claimed with it.
 
-```typescript
+```typescript close-position.ts
+import { ActivationType, CpAmm, getCurrentPoint } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
 const poolState = await cpAmm.fetchPoolState(pool);
-const position = address("...");
-const positionNftAccount = address("...");
-const positionState = await cpAmm.fetchPositionState(position);
-const currentPoint = await getCurrentPoint(
-  rpc,
-  poolState.activationType as ActivationType,
-);
+const [userPosition] = await cpAmm.getUserPositionByPool(pool, wallet.address);
+if (!userPosition) throw new Error("No position in this pool. Run open-position.ts first");
 
-const vestings = (await cpAmm.getAllVestingsByPosition(position)).map(
-  ({ publicKey, account }) => ({
-    account: publicKey,
-    vestingState: account,
-  }),
-);
+const { position, positionNftAccount, positionState } = userPosition;
+if (positionState.permanentLockedLiquidity > 0n || positionState.vestedLiquidity > 0n) {
+  throw new Error("This position has locked liquidity");
+}
+if (positionState.unlockedLiquidity === 0n) {
+  throw new Error("No position with liquidity in this pool. Run open-position.ts first");
+}
+const currentPoint = await getCurrentPoint(rpc, poolState.activationType as ActivationType);
+
+const quote = cpAmm.getWithdrawQuote({
+  liquidityDelta: positionState.unlockedLiquidity,
+  sqrtPrice: poolState.sqrtPrice,
+  minSqrtPrice: poolState.sqrtMinPrice,
+  maxSqrtPrice: poolState.sqrtMaxPrice,
+  collectFeeMode: poolState.collectFeeMode,
+  tokenAAmount: poolState.tokenAAmount,
+  tokenBAmount: poolState.tokenBAmount,
+  liquidity: poolState.liquidity,
+});
+const slippageBps = 100n; // 1%
+
+const vestings = (await cpAmm.getAllVestingsByPosition(position)).map(({ publicKey, account }) => ({
+  account: publicKey,
+  vestingState: account,
+}));
 
 const { instructions } = await cpAmm.removeAllLiquidityAndClosePosition({
-  owner: user,
+  owner: wallet,
   position,
   positionNftAccount,
   poolState,
   positionState,
-  tokenAAmountThreshold: 0n,
-  tokenBAmountThreshold: 0n,
+  tokenAAmountThreshold: (quote.outAmountA * (10_000n - slippageBps)) / 10_000n,
+  tokenBAmountThreshold: (quote.outAmountB * (10_000n - slippageBps)) / 10_000n,
   vestings,
   currentPoint,
 });
-
 await send(instructions);
+console.log(`Closed: ${position}`);
+```
+
+```bash
+npx tsx --env-file=.env close-position.ts
+```
+
+```text
+Confirmed: 4KGvJhUg7xzKiJF18bFra7S5qoWTEZE9rCwaVLLRk1LUTNLPiHbL4498JfwHa4NytwqWvebWwvKai9znE5drvM9G
+Closed: CUucxZHoygnwzj9mT2c9Kdsqt4vuFZcYztxd4Z2hb5iN
 ```
 
 Use `removeLiquidity` when you only want to remove a specific liquidity delta and keep the position open.
 
 ## Claim Position Fees
 
-Fees build up on the position until you claim them. `claimPositionFee2` sends both sides to a `receiver` you choose.
+Fees build up on the position until you claim them. `claimPositionFee2` sends both sides to a `receiver` you choose. You need an open position, so run `open-position.ts` again if you closed yours, then `swap.ts` to earn some fees.
 
-```typescript
+```typescript claim-fees.ts
+import { CpAmm, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
 const poolState = await cpAmm.fetchPoolState(pool);
-const userPositions = await cpAmm.getUserPositionByPool(pool, user.address);
-const { position, positionNftAccount } = userPositions[0];
+const [userPosition] = await cpAmm.getUserPositionByPool(pool, wallet.address);
+if (!userPosition) throw new Error("No position in this pool. Run open-position.ts first");
 
 const { instructions } = await cpAmm.claimPositionFee2({
-  receiver: user.address,
-  owner: user,
+  receiver: wallet.address,
+  owner: wallet,
   pool,
-  position,
-  positionNftAccount,
+  position: userPosition.position,
+  positionNftAccount: userPosition.positionNftAccount,
   tokenAMint: poolState.tokenAMint,
   tokenBMint: poolState.tokenBMint,
   tokenAVault: poolState.tokenAVault,
@@ -307,106 +354,79 @@ const { instructions } = await cpAmm.claimPositionFee2({
   tokenAProgram: getTokenProgram(poolState.tokenAFlag),
   tokenBProgram: getTokenProgram(poolState.tokenBFlag),
 });
-
 await send(instructions);
 ```
 
-## Lock Liquidity
-
-Locked liquidity keeps earning fees and rewards. `permanentLockPosition` cannot be undone.
-
-```typescript
-const positionNftMint = address("...");
-const position = await derivePositionAddress(positionNftMint);
-const positionNftAccount = await derivePositionNftAccount(positionNftMint);
-const unlockedLiquidity = 1000000000000n;
-
-const { instructions } = await cpAmm.permanentLockPosition({
-  owner: user,
-  pool,
-  position,
-  positionNftAccount,
-  unlockedLiquidity,
-});
-
-await send(instructions);
+```bash
+npx tsx --env-file=.env claim-fees.ts
 ```
 
-For a lock that releases over time, use `lockPosition` with a new vesting account. This schedule releases 1000000000000 units of liquidity in four equal parts, one per day on a pool that activates by timestamp. On a slot-activated pool `periodFrequency` counts slots.
-
-```typescript
-const vestingAccount = await generateKeyPairSigner();
-
-const { instructions: vestingInstructions } = await cpAmm.lockPosition({
-  owner: user,
-  payer: user,
-  pool,
-  position,
-  positionNftAccount,
-  cliffPoint: null,
-  periodFrequency: 86_400n,
-  cliffUnlockLiquidity: 0n,
-  liquidityPerPeriod: 250000000000n,
-  numberOfPeriod: 4,
-  vestingAccount,
-});
-
-await send(vestingInstructions);
+```text
+Confirmed: 5GusX3buFhLKBe5QQNdN1HJfVQdeCXN3xC4VZJ7yWUVAyZUcwQpqDfAdfcs3vqb8mCxPW5yZU1MScUN6KkqZbC2p
 ```
-
-## Initialize and Claim Rewards
-
-`initializeAndFundReward` opens a reward slot and funds its first campaign in one transaction. The pool creator can do this for slot `0`. Slot `1` needs a Meteora operator.
-
-```typescript
-const rewardMint = address("...");
-const rewardIndex = 0;
-
-const { instructions } = await cpAmm.initializeAndFundReward({
-  rewardIndex,
-  rewardDuration: 86_400n,
-  pool,
-  creator: user,
-  payer: user,
-  rewardMint,
-  carryForward: false,
-  amount: 1_000_000_000n,
-  rewardMintProgram: TOKEN_PROGRAM_ADDRESS,
-});
-
-await send(instructions);
-```
-
-As a position holder, claim with the current pool and position state. Set `isSkipReward` to `true` only to give up a reward held in a frozen vault.
-
-```typescript
-const position = address("...");
-const positionNftAccount = address("...");
-const poolState = await cpAmm.fetchPoolState(pool);
-const positionState = await cpAmm.fetchPositionState(position);
-
-const { instructions: claimInstructions } = await cpAmm.claimReward({
-  user,
-  position,
-  poolState,
-  positionState,
-  positionNftAccount,
-  rewardIndex: 0,
-  isSkipReward: false,
-});
-
-await send(claimInstructions);
-```
-
-Use `initializeReward` plus `fundReward` when initialization and funding should be separate admin actions.
 
 ## Create a Customizable Pool
 
 Launch a pool with your own fees and no config. This one starts at price 1 and opens immediately. Its base fee falls from 50% to 0.25% over an hour, with a dynamic fee on top. Set `isLockLiquidity` to lock the first position forever, and pass `creator` as a signer.
 
-```typescript
-const tokenAMint = address("...");
-const tokenBMint = address("...");
+You need two tokens of your own. This file makes a test token with 6 decimals and mints 1 billion to your wallet:
+
+```typescript create-token.ts
+import { generateKeyPairSigner } from "@solana/kit";
+import { tokenProgram } from "@solana-program/token";
+import { client, wallet } from "./setup.ts";
+
+const { token } = client.use(tokenProgram());
+const mint = await generateKeyPairSigner();
+const decimals = 6;
+
+await token.instructions
+  .createMint({ newMint: mint, decimals, mintAuthority: wallet.address })
+  .sendTransaction();
+await token.instructions
+  .mintToATA({
+    mint: mint.address,
+    owner: wallet.address,
+    mintAuthority: wallet,
+    amount: 1_000_000_000n * 10n ** BigInt(decimals), // 1 billion tokens
+    decimals,
+  })
+  .sendTransaction();
+console.log(`Token: ${mint.address}`);
+```
+
+Run it twice, once for token A and once for token B:
+
+```bash
+npx tsx --env-file=.env create-token.ts
+```
+
+```text
+Token: 7KQBTgj54qRUvfNnsgN5oApGu9qNZ2ivpEm3wFDydrP
+```
+
+Then pass both addresses to create the pool:
+
+```typescript create-pool.ts
+import {
+  ActivationType,
+  BaseFeeMode,
+  CollectFeeMode,
+  CpAmm,
+  MAX_SQRT_PRICE,
+  MIN_SQRT_PRICE,
+  getBaseFeeParams,
+  getDynamicFeeParams,
+  getSqrtPriceFromPrice,
+  type PoolFeesParams,
+} from "@meteora-ag/cp-amm-sdk";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const tokenAMint = address(process.argv[2]!);
+const tokenBMint = address(process.argv[3]!);
 const tokenADecimals = 6;
 const tokenBDecimals = 6;
 
@@ -429,7 +449,7 @@ const baseFee = getBaseFeeParams({
     startingFeeBps: 5000,
     endingFeeBps: 25,
     numberOfPeriod: 60,
-    totalDuration: 3600,
+    totalDuration: 3600, // seconds
   },
 });
 
@@ -442,13 +462,9 @@ const poolFees: PoolFeesParams = {
 
 const positionNft = await generateKeyPairSigner();
 
-const {
-  instructions,
-  pool: newPool,
-  position: initialPosition,
-} = await cpAmm.createCustomPool({
-  payer: user,
-  creator: user.address,
+const { instructions, pool, position } = await cpAmm.createCustomPool({
+  payer: wallet,
+  creator: wallet.address,
   positionNft,
   tokenAMint,
   tokenBMint,
@@ -467,31 +483,191 @@ const {
   tokenBProgram: TOKEN_PROGRAM_ADDRESS,
   isLockLiquidity: false,
 });
-
 await send(instructions);
 
-console.log({
-  pool: newPool,
-  position: initialPosition,
-});
+console.log(`Pool: ${pool}`);
+console.log(`Position: ${position}`);
+```
+
+```bash
+npx tsx --env-file=.env create-pool.ts TOKEN_A_ADDRESS TOKEN_B_ADDRESS
+```
+
+```text
+Confirmed: 5AdCxMLnZtrFsgdjsQdW4ZvY3gNZ6rpcN81QwfcXtKua6m6EnrUFw6wr2dR4XQ3gWEJyNSwRUhJ5zhL8uFyzf2q8
+Pool: J4uXVsfkHsMrYVbVUtTKingdVPV6S3im8aXQzSnkTcFC
+Position: AJi5Xg6NXaSPfiaKsrL5xvoA4xa9VhpMd4m2QuYFBd9e
 ```
 
 Use `createPool` instead when you are creating against an existing DAMM v2 config account. Use `createCustomPoolWithDynamicConfig` when your flow needs to create through a dynamic config account.
 
+## Lock Liquidity
+
+Locked liquidity keeps earning fees and rewards. `permanentLockPosition` cannot be undone. Both files take the address of the pool from `create-pool.ts` and lock part of your position in it.
+
+Use `lockPosition` with a new vesting account for a lock that releases over time. This schedule locks about a tenth of the unlocked liquidity and releases it in four equal parts, one per day on a pool that activates by timestamp. On a slot-activated pool `periodFrequency` counts slots.
+
+```typescript lock-position.ts
+import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address(process.argv[2]!);
+const [userPosition] = await cpAmm.getUserPositionByPool(pool, wallet.address);
+if (!userPosition) throw new Error("No position in this pool. Run create-pool.ts first");
+
+const { position, positionNftAccount, positionState } = userPosition;
+const vestingAccount = await generateKeyPairSigner();
+
+const { instructions } = await cpAmm.lockPosition({
+  owner: wallet,
+  payer: wallet,
+  pool,
+  position,
+  positionNftAccount,
+  cliffPoint: null, // starts now
+  periodFrequency: 86_400n, // one day in seconds
+  cliffUnlockLiquidity: 0n,
+  liquidityPerPeriod: positionState.unlockedLiquidity / 40n,
+  numberOfPeriod: 4,
+  vestingAccount,
+});
+await send(instructions);
+console.log(`Vesting: ${vestingAccount.address}`);
+```
+
+```bash
+npx tsx --env-file=.env lock-position.ts POOL_ADDRESS
+```
+
+```text
+Confirmed: 49FYGLhbk6PY2EqX7bsaFJu2VPYRg44sC8nPWe53AtQWwV1LA8qqd9LuAieAzechGdUmZer73N7ijQKdQ5gEP3tR
+Vesting: Aborprhi5PXswguJzYgpLHEESaU9amFgwUCt1XgkMZTH
+```
+
+A permanent lock takes an amount of liquidity. This one locks a tenth of what is still unlocked:
+
+```typescript permanent-lock.ts
+import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address(process.argv[2]!);
+const [userPosition] = await cpAmm.getUserPositionByPool(pool, wallet.address);
+if (!userPosition) throw new Error("No position in this pool. Run create-pool.ts first");
+
+const { position, positionNftAccount, positionState } = userPosition;
+
+const { instructions } = await cpAmm.permanentLockPosition({
+  owner: wallet,
+  pool,
+  position,
+  positionNftAccount,
+  unlockedLiquidity: positionState.unlockedLiquidity / 10n,
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env permanent-lock.ts POOL_ADDRESS
+```
+
+```text
+Confirmed: 36JfbUoSzjZebGpv2XHMmcYBBQnWMJQg1oHTtPP6hun44ZK2Qk9rCkUD8dmNgRxjzehQhSnhTjHJqNPQoKj84Azt
+```
+
+## Initialize and Claim Rewards
+
+`initializeAndFundReward` opens a reward slot and funds its first campaign in one transaction. The pool creator can do this for slot `0`. Slot `1` needs a Meteora operator. Run it on the pool you created, with a reward token from `create-token.ts`.
+
+```typescript initialize-reward.ts
+import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address(process.argv[2]!);
+const rewardMint = address(process.argv[3]!); // a token with 6 decimals
+
+const { instructions } = await cpAmm.initializeAndFundReward({
+  rewardIndex: 0,
+  rewardDuration: 86_400n, // one day in seconds
+  pool,
+  creator: wallet,
+  payer: wallet,
+  rewardMint,
+  carryForward: false,
+  amount: 1_000_000_000n, // 1,000 tokens
+  rewardMintProgram: TOKEN_PROGRAM_ADDRESS,
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env initialize-reward.ts POOL_ADDRESS REWARD_TOKEN_ADDRESS
+```
+
+```text
+Confirmed: 4fDMqGRniZHoR8mWSoebiY1Wn8y1RPJKDpQZ5aphJtZMusogkTi4HhrdixeDFwVpHkjFNU29FrQFoLeAkXCRLJQK
+```
+
+As a position holder, claim with the current pool and position state. Set `isSkipReward` to `true` only to give up a reward held in a frozen vault.
+
+```typescript claim-reward.ts
+import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address(process.argv[2]!);
+const poolState = await cpAmm.fetchPoolState(pool);
+const [userPosition] = await cpAmm.getUserPositionByPool(pool, wallet.address);
+if (!userPosition) throw new Error("No position in this pool. Run create-pool.ts first");
+
+const { instructions } = await cpAmm.claimReward({
+  user: wallet,
+  position: userPosition.position,
+  poolState,
+  positionState: userPosition.positionState,
+  positionNftAccount: userPosition.positionNftAccount,
+  rewardIndex: 0,
+  isSkipReward: false,
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env claim-reward.ts POOL_ADDRESS
+```
+
+```text
+Confirmed: 2V7qaGg1UahaRnbWDVexykvibu5dhL3yurLrguweGrGB9i38rexwrXRLZcYh5wLaLwonbqK9Z2FvfDaLYuphvqCc
+```
+
+Use `initializeReward` plus `fundReward` when initialization and funding should be separate admin actions.
+
 ## Token 2022 Transfer Fee Inputs
 
-If either mint charges a transfer fee, pass its mint account and the current epoch to the quote. Without them the quote ignores the fee.
+If either mint charges a transfer fee, pass its mint account and the current epoch to the quote. Without them the quote ignores the fee. This quotes a live pool whose token charges one. It only reads, and takes another pool address as an argument.
 
-```typescript
+```typescript quote-token-2022.ts
+import { ActivationType, CpAmm, SwapMode, getCurrentPoint, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
+import { TOKEN_2022_PROGRAM_ADDRESS, fetchMint } from "@solana-program/token-2022";
+import { address, type Address } from "@solana/kit";
+import { rpc } from "./setup.ts";
+
+const cpAmm = new CpAmm(rpc);
+const pool = address(process.argv[2] ?? "DxUB19khkvd3FehY8sovQ1FTTcEktPL4CM6yc49coWQH"); // AMBA-SOL
+
 async function getTransferFeeInfo(mint: Address, tokenProgram: Address) {
   if (tokenProgram !== TOKEN_2022_PROGRAM_ADDRESS) {
     return undefined;
   }
 
-  const [mintAccount, epochInfo] = await Promise.all([
-    fetchMint(rpc, mint),
-    rpc.getEpochInfo().send(),
-  ]);
+  const [mintAccount, epochInfo] = await Promise.all([fetchMint(rpc, mint), rpc.getEpochInfo().send()]);
 
   return {
     mint: mintAccount,
@@ -502,25 +678,35 @@ async function getTransferFeeInfo(mint: Address, tokenProgram: Address) {
 const poolState = await cpAmm.fetchPoolState(pool);
 const tokenAProgram = getTokenProgram(poolState.tokenAFlag);
 const tokenBProgram = getTokenProgram(poolState.tokenBFlag);
+const [mintA, mintB] = await Promise.all([
+  fetchMint(rpc, poolState.tokenAMint),
+  fetchMint(rpc, poolState.tokenBMint),
+]);
 
 const quote = cpAmm.getQuote2({
   inputTokenMint: poolState.tokenAMint,
   poolState,
-  currentPoint: await getCurrentPoint(
-    rpc,
-    poolState.activationType as ActivationType,
-  ),
-  amountIn: 1_000_000n,
+  currentPoint: await getCurrentPoint(rpc, poolState.activationType as ActivationType),
+  amountIn: 10n ** BigInt(mintA.data.decimals), // 1 token A
   slippage: 50, // 0.5%, in basis points
   swapMode: SwapMode.ExactIn,
-  tokenADecimal: 6,
-  tokenBDecimal: 6,
+  tokenADecimal: mintA.data.decimals,
+  tokenBDecimal: mintB.data.decimals,
   hasReferral: false,
   inputTokenInfo: await getTransferFeeInfo(poolState.tokenAMint, tokenAProgram),
   outputTokenInfo: await getTransferFeeInfo(poolState.tokenBMint, tokenBProgram),
 });
 
-console.log(quote.minimumAmountOut?.toString());
+const minimumOut = Number(quote.minimumAmountOut) / 10 ** mintB.data.decimals;
+console.log(`1 token A returns at least ${minimumOut} token B`);
+```
+
+```bash
+npx tsx --env-file=.env quote-token-2022.ts
+```
+
+```text
+1 token A returns at least 0.00000924 token B
 ```
 
 ## Next Steps

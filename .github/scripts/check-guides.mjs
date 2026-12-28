@@ -1,48 +1,107 @@
-// Type-checks the build guides. Each guide's code blocks are joined by file name and compiled against the
-// packages its own `npm install` lines name, so a guide fails here when an SDK release breaks it.
-// Usage: node .github/scripts/check-guides.mjs [guide...]
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+// Type-checks the code on the developer pages. A page's named code blocks are joined by file name and compiled
+// against the packages its own `npm install` lines name, so a page fails here when an SDK release breaks it.
+// Usage: node .github/scripts/check-guides.mjs [--out folder] [page...]
+//   page   A path under developer-guides, such as dlmm/typescript-sdk/examples. All pages when left out.
+//   --out  Keeps each page's files in this folder, installed and ready to run.
+import { execFile } from "node:child_process";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs, promisify } from "node:util";
 
-const DIR = "developer-guides/build";
-const only = process.argv.slice(2);
-const guides = readdirSync(DIR)
-  .map((file) => file.replace(/\.mdx$/, ""))
-  .filter((guide) => guide !== "index" && (!only.length || only.includes(guide)));
+const DIR = "developer-guides";
+const PAGES = ["build/!(index).mdx", "*/index.mdx", "*/typescript-sdk/!(reference).mdx"];
+const TSCONFIG = {
+  compilerOptions: {
+    target: "es2022",
+    module: "esnext",
+    moduleResolution: "bundler",
+    allowImportingTsExtensions: true,
+    types: ["node"],
+    strict: true,
+    skipLibCheck: true,
+    noEmit: true,
+  },
+};
+// A value the reader would have to fill in: "...", "POOL_ADDRESS"
+const PLACEHOLDER = /["'](?:\.\.\.|[A-Z]+(?:_[A-Z]+)+)["']/;
 
-let failed = false;
-for (const guide of guides) {
-  const page = readFileSync(`${DIR}/${guide}.mdx`, "utf8");
+const run = promisify(execFile);
+const { values, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: "string" } } });
+const pages = positionals.length
+  ? positionals.map((page) => page.replace(/\.mdx$/, ""))
+  : PAGES.flatMap((pattern) => globSync(pattern, { cwd: DIR }))
+      .map((file) => file.replace(/\.mdx$/, ""))
+      .filter((page) => page !== "build/index")
+      .sort();
+
+function readPage(page) {
+  let text = readFileSync(`${DIR}/${page}.mdx`, "utf8");
+  for (const [, name, snippet] of text.matchAll(/^import (\w+) from "\/(snippets\/\S+\.mdx)";$/gm)) {
+    text = text.replaceAll(`<${name} />`, () => readFileSync(snippet, "utf8"));
+  }
+  // A guide that builds a file step by step repeats it whole in an accordion, which has to match the steps
+  const complete = {};
+  text = text.replaceAll(/<Accordion title="Complete (\S+)">\n```\w+ \S+\n([\s\S]*?)^```$/gm, (_, file, code) => {
+    complete[file] = code;
+    return "";
+  });
   const files = {};
-  for (const [, file, code] of page.matchAll(/^```typescript (\S+\.ts)\n([\s\S]*?)^```$/gm)) {
-    files[file] = `${files[file] ?? ""}${code}\n`;
+  for (const [, indent, file, code] of text.matchAll(/^( *)```\w+ (\S*\.(?:tsx?|json|env|html|css))\n([\s\S]*?)^\1```$/gm)) {
+    files[file] = `${files[file] ?? ""}${code.replaceAll(new RegExp(`^${indent}`, "gm"), "")}\n`;
   }
-  const packages = [...page.matchAll(/^npm install (.+)$/gm)].flatMap(([, args]) => args.split(" ").filter((arg) => !arg.startsWith("-")));
-  if (!Object.keys(files).length || !packages.some((name) => /^typescript(@|$)/.test(name))) {
-    console.log(`::error file=${DIR}/${guide}.mdx::No named TypeScript blocks, or no typescript in its npm install lines`);
-    failed = true;
-    continue;
+  for (const [file, code] of Object.entries(complete)) {
+    if (files[file]?.trim() !== code.trim()) throw new Error(`The complete ${file} differs from its steps`);
   }
+  const packages = [...text.matchAll(/^ *npm install (.+)$/gm)]
+    .flatMap(([, args]) => args.split(" "))
+    .filter((arg) => !arg.startsWith("-"));
+  return { files, packages: [...new Set(packages)] };
+}
 
-  const folder = mkdtempSync(join(tmpdir(), `${guide}-`));
-  const run = (command, args) => execFileSync(command, args, { cwd: folder, encoding: "utf8", stdio: "pipe" });
+async function check(page) {
+  const { files, packages } = readPage(page);
+  const scripts = Object.keys(files).filter((file) => /\.tsx?$/.test(file));
+  if (!scripts.length) throw new Error("No code block names a TypeScript file");
+  const unfinished = scripts.filter((file) => PLACEHOLDER.test(files[file]));
+  if (unfinished.length) throw new Error(`Placeholder values in ${unfinished.join(", ")}`);
+
+  const folder = values.out
+    ? resolve(values.out, page.replaceAll("/", "-"))
+    : mkdtempSync(join(tmpdir(), `${page.replaceAll("/", "-")}-`));
   try {
-    writeFileSync(join(folder, "package.json"), '{ "private": true, "type": "module" }\n');
-    for (const [file, code] of Object.entries(files)) {
+    const all = { "package.json": '{ "private": true, "type": "module" }\n', "tsconfig.json": JSON.stringify(TSCONFIG), ...files };
+    for (const [file, code] of Object.entries(all)) {
+      if (file === "package.json" && existsSync(join(folder, file))) continue;
       mkdirSync(dirname(join(folder, file)), { recursive: true });
       writeFileSync(join(folder, file), code);
     }
-    run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...packages]);
-    const options = "--noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --types node";
-    run("npx", ["--no-install", "tsc", ...options.split(" "), "--allowImportingTsExtensions", ...Object.keys(files)]);
-    console.log(`${guide}: ${Object.keys(files).join(", ")} compiles`);
-  } catch (error) {
-    console.log(`::error file=${DIR}/${guide}.mdx::${guide} does not compile\n${error.stdout ?? ""}${error.stderr ?? error.message}`);
-    failed = true;
+    const options = { cwd: folder, maxBuffer: 1 << 26 };
+    await run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...packages, "tsx", "typescript", "@types/node"], options);
+    await run("npx", ["--no-install", "tsc", "--project", "."], options);
+    return `${page}: ${scripts.join(", ")}`;
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    if (!values.out) rmSync(folder, { recursive: true, force: true });
   }
 }
+
+let failed = false;
+const fail = (page, message) => {
+  console.log(`::error file=${DIR}/${page}.mdx::${message}`);
+  failed = true;
+};
+
+const queue = [...pages];
+await Promise.all(
+  Array.from({ length: 4 }, async () => {
+    for (let page = queue.shift(); page; page = queue.shift()) {
+      try {
+        console.log(await check(page));
+      } catch (error) {
+        fail(page, `${error.message}\n${error.stdout ?? ""}`);
+      }
+    }
+  }),
+);
+
 if (failed) process.exit(1);

@@ -156,7 +156,13 @@ For product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*
 
 For feature pages: what the feature does for the reader, how it works, an example with numbers, the settings and their limits, then the SDK call. Use an interactive widget from `/snippets/widgets` where a setting changes a curve or a split.
 
-For build guides (`/developer-guides/build`): one complete program. Name the file on every code block (```` ```typescript bot.ts ````), list every package in an `npm install` line and show real output. `node .github/scripts/check-guides.mjs` joins the blocks and type-checks them against npm.
+For build guides (`/developer-guides/build`): one complete program. Name the file on every code block (```` ```typescript bot.ts ````), list every package in an `npm install` line and show real output. When a guide builds a file in steps, repeat the whole file under Run It in `<Accordion title="Complete bot.ts">` inside `<Visibility for="humans">`. The checker fails when the two differ.
+
+For SDK pages (Getting Started, Examples and the quickstart on each product overview): one complete, named file per task, with every import, that a reader can save and run. No placeholders such as `"..."` or `POOL_ADDRESS` in a file: use a live mainnet address, find the account through the SDK or take `process.argv[2]`. Follow each file with its run command and its real output. Every file imports `rpc` or `connection`, `wallet` and `send` from `setup.ts`. That file and the other shared blocks live in `/snippets/sdk`, so change them there. `developer-guides/dlmm/typescript-sdk` is the model.
+
+`node .github/scripts/check-guides.mjs` joins the named blocks of these pages and type-checks them against npm. Add `--out folder` to keep the files, then run each one on a local copy of mainnet with Surfpool `1.12.0` or later before you publish the page. Never send a mainnet transaction to test a page.
+
+Put a `<Prompt>` for AI agents at the top of each Getting Started page, inside `<Visibility for="humans">`. Put URLs, commands and file names in it in backticks, or the copy button turns the URLs into Markdown links.
 
 ### Titles
 

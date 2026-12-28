@@ -2,18 +2,18 @@
 title: "Quote DLMM Swaps in Rust"
 sidebarTitle: "Library"
 description: "Quote DLMM swaps in Rust against live pool state, then build the instruction with the same crate."
-llmsDescription: "Explains the DLMM Rust integration library in the MeteoraAg/dlmm-sdk commons crate. Covers installation, provided modules, program ID, account decoding, PDA helpers, bin arrays, swap quote math, building swap instructions, Token 2022 remaining-account handling, position and limit order reads, program-test helpers, integration testing patterns, best practices and why the library is intended for off-chain clients rather than CPI execution."
+llmsDescription: "Explains the DLMM Rust integration library in the MeteoraAg/dlmm-sdk commons crate. Covers installation, provided modules, program ID, account decoding, PDA helpers, bin arrays, swap quote math, building swap instructions, Token 2022 remaining-account handling, position and limit order reads, program-test helpers, integration testing patterns, best practices and why the library is intended for off-chain clients rather than CPI execution. Includes a program that quotes a live SOL-USDC pool with a complete Cargo.toml and main.rs."
 ---
 
 Use the `commons` crate to quote DLMM swaps, derive addresses, decode accounts and build instructions from off-chain Rust, such as a router or a backend. To call DLMM from inside a program, see [CPI](/developer-guides/dlmm/rust-integration/cpi).
 
 ## Install
 
-The crate is not published to crates.io. Clone [dlmm-sdk](https://github.com/MeteoraAg/dlmm-sdk) next to your project and depend on it by path:
+The crate is not published to crates.io. Depend on it from the [dlmm-sdk](https://github.com/MeteoraAg/dlmm-sdk) repository, pinned to a commit:
 
 ```toml
 [dependencies]
-commons = { path = "../dlmm-sdk/commons" }
+commons = { git = "https://github.com/MeteoraAg/dlmm-sdk", rev = "d495a32" }
 ```
 
 The current version is `commons` 0.3.4, built on Anchor 0.31 and Solana 2.1 crates. It includes a client generated from the DLMM IDL:
@@ -23,6 +23,106 @@ use commons::dlmm;
 use commons::dlmm::accounts::{BinArray, BinArrayBitmapExtension, LbPair};
 use commons::{derive_bin_array_pda, quote_exact_in, BinArrayExtension, LbPairExtension};
 ```
+
+## Quote a Live Pool
+
+This program quotes a sale of 1 SOL for USDC on the live SOL-USDC pool. Create a project with these two files:
+
+```toml Cargo.toml
+[package]
+name = "dlmm-quote"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+commons = { git = "https://github.com/MeteoraAg/dlmm-sdk", rev = "d495a32" }
+anyhow = "1"
+solana-client = "2.3"
+solana-sdk = "2.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust src/main.rs
+use commons::dlmm::accounts::{BinArray, BinArrayBitmapExtension, LbPair};
+use commons::quote::{get_bin_array_pubkeys_for_swap, quote_exact_in};
+use commons::{derive_bin_array_bitmap_extension, pod_read_unaligned_skip_disc};
+use solana_client::nonblocking::rpc_client::RpcClient;
+use solana_sdk::{clock::Clock, pubkey, pubkey::Pubkey, sysvar};
+
+const LB_PAIR: Pubkey = pubkey!("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"); // SOL-USDC
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let url = std::env::var("RPC_URL")
+        .unwrap_or_else(|_| "https://api.mainnet-beta.solana.com".to_string());
+    let rpc = RpcClient::new(url);
+
+    let lb_pair: LbPair = pod_read_unaligned_skip_disc(&rpc.get_account(&LB_PAIR).await?.data)?;
+    let (extension_key, _) = derive_bin_array_bitmap_extension(LB_PAIR);
+    let extension: Option<BinArrayBitmapExtension> = rpc
+        .get_multiple_accounts(&[extension_key])
+        .await?[0]
+        .as_ref()
+        .map(|account| pod_read_unaligned_skip_disc(&account.data))
+        .transpose()?;
+
+    let swap_for_y = true; // sell token X (SOL) for token Y (USDC)
+    let amount_in = 1_000_000_000; // 1 SOL
+    let bin_array_keys =
+        get_bin_array_pubkeys_for_swap(LB_PAIR, &lb_pair, extension.as_ref(), swap_for_y, 4)?;
+
+    // Read the mints, the clock and the bin arrays in one request
+    let mut keys = vec![lb_pair.token_x_mint, lb_pair.token_y_mint, sysvar::clock::ID];
+    keys.extend(&bin_array_keys);
+    let accounts = rpc
+        .get_multiple_accounts(&keys)
+        .await?
+        .into_iter()
+        .zip(&keys)
+        .map(|(account, key)| account.ok_or_else(|| anyhow::anyhow!("account {key} not found")))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let (mint_x, mint_y) = (&accounts[0], &accounts[1]);
+    let clock: Clock = accounts[2].deserialize_data()?;
+    let bin_arrays = bin_array_keys
+        .iter()
+        .zip(&accounts[3..])
+        .map(|(key, account)| {
+            Ok((*key, pod_read_unaligned_skip_disc::<BinArray>(&account.data)?))
+        })
+        .collect::<anyhow::Result<_>>()?;
+
+    let quote = quote_exact_in(
+        LB_PAIR,
+        &lb_pair,
+        amount_in,
+        swap_for_y,
+        bin_arrays,
+        extension.as_ref(),
+        &clock,
+        mint_x,
+        mint_y,
+    )?;
+
+    // A mint stores its decimals at byte 44
+    let ui = |amount: u64, decimals: u8| amount as f64 / 10f64.powi(decimals.into());
+    println!("1 SOL -> {} USDC", ui(quote.amount_out, mint_y.data[44]));
+    println!("fee {} SOL", ui(quote.fee, mint_x.data[44]));
+    Ok(())
+}
+```
+
+Run it. Set `RPC_URL` to use your own RPC instead of the public mainnet endpoint.
+
+```bash
+cargo run
+```
+
+```text
+1 SOL -> 58.458698 USDC
+fee 0.000402465 SOL
+```
+
+`fee` is the total swap fee, in the input token here.
 
 ## What It Provides
 
@@ -103,30 +203,34 @@ let (event_authority, _) = derive_event_authority_pda();
 A bin array holds 70 consecutive bins. `BinArrayExtension` converts between bin IDs and bin arrays:
 
 ```rust
-use commons::BinArrayExtension;
 use commons::dlmm::accounts::BinArray;
+use commons::BinArrayExtension;
+use solana_sdk::{instruction::AccountMeta, pubkey::Pubkey};
 
-let bin_array_index = BinArray::bin_id_to_bin_array_index(active_bin_id)?;
-let (lower_bin_id, upper_bin_id) =
-    BinArray::get_bin_array_lower_upper_bin_id(bin_array_index)?;
-
-let account_metas =
-    BinArray::get_bin_array_account_metas_coverage(lower_bin_id, upper_bin_id, lb_pair)?;
+/// Writable account metas for the bin array that holds `active_bin_id`
+fn bin_array_metas(lb_pair: Pubkey, active_bin_id: i32) -> anyhow::Result<Vec<AccountMeta>> {
+    let index = BinArray::bin_id_to_bin_array_index(active_bin_id)?;
+    let (lower_bin_id, upper_bin_id) = BinArray::get_bin_array_lower_upper_bin_id(index)?;
+    BinArray::get_bin_array_account_metas_coverage(lower_bin_id, upper_bin_id, lb_pair)
+}
 ```
 
 For a swap, `get_bin_array_pubkeys_for_swap` finds the next bin arrays with liquidity. It reads the pool bitmap and, when you pass it, the bitmap extension. The last argument is how many to return:
 
 ```rust
+use commons::dlmm::accounts::{BinArrayBitmapExtension, LbPair};
 use commons::quote::get_bin_array_pubkeys_for_swap;
+use solana_sdk::pubkey::Pubkey;
 
-let swap_for_y = true;
-let bin_arrays = get_bin_array_pubkeys_for_swap(
-    lb_pair_pubkey,
-    &lb_pair_state,
-    bitmap_extension.as_ref(),
-    swap_for_y,
-    3,
-)?;
+/// The next three bin arrays with liquidity in the swap direction
+fn swap_bin_arrays(
+    lb_pair: Pubkey,
+    state: &LbPair,
+    bitmap_extension: Option<&BinArrayBitmapExtension>,
+    swap_for_y: bool,
+) -> anyhow::Result<Vec<Pubkey>> {
+    get_bin_array_pubkeys_for_swap(lb_pair, state, bitmap_extension, swap_for_y, 3)
+}
 ```
 
 `swap_for_y` is `true` when token X goes in and token Y comes out, `false` for the other direction.
@@ -144,103 +248,148 @@ The quote functions run the swap against the accounts you decoded. They include:
 ### Exact Input
 
 ```rust
+use commons::dlmm::accounts::{BinArray, BinArrayBitmapExtension, LbPair};
 use commons::quote::quote_exact_in;
+use solana_sdk::{account::Account, clock::Clock, pubkey::Pubkey};
 use std::collections::HashMap;
 
-let quote = quote_exact_in(
-    lb_pair_pubkey,
-    &lb_pair_state,
-    amount_in,
-    swap_for_y,
-    bin_arrays_by_pubkey,
-    bitmap_extension.as_ref(),
-    &clock,
-    &mint_x_account,
-    &mint_y_account,
-)?;
-
-println!(
-    "amount_out={} fee={} protocol_fee={}",
-    quote.amount_out, quote.fee, quote.protocol_fee
-);
+#[allow(clippy::too_many_arguments)]
+fn print_exact_in_quote(
+    lb_pair: Pubkey,
+    state: &LbPair,
+    amount_in: u64,
+    swap_for_y: bool,
+    bin_arrays: HashMap<Pubkey, BinArray>,
+    bitmap_extension: Option<&BinArrayBitmapExtension>,
+    clock: &Clock,
+    mint_x: &Account,
+    mint_y: &Account,
+) -> anyhow::Result<()> {
+    let quote = quote_exact_in(
+        lb_pair,
+        state,
+        amount_in,
+        swap_for_y,
+        bin_arrays,
+        bitmap_extension,
+        clock,
+        mint_x,
+        mint_y,
+    )?;
+    println!(
+        "amount_out={} fee={} protocol_fee={}",
+        quote.amount_out, quote.fee, quote.protocol_fee
+    );
+    Ok(())
+}
 ```
 
 ### Exact Output
 
 ```rust
+use commons::dlmm::accounts::{BinArray, BinArrayBitmapExtension, LbPair};
 use commons::quote::quote_exact_out;
+use solana_sdk::{account::Account, clock::Clock, pubkey::Pubkey};
+use std::collections::HashMap;
 
-let quote = quote_exact_out(
-    lb_pair_pubkey,
-    &lb_pair_state,
-    amount_out,
-    swap_for_y,
-    bin_arrays_by_pubkey,
-    bitmap_extension.as_ref(),
-    &clock,
-    &mint_x_account,
-    &mint_y_account,
-)?;
-
-println!(
-    "amount_in={} fee={} protocol_fee={}",
-    quote.amount_in, quote.fee, quote.protocol_fee
-);
+#[allow(clippy::too_many_arguments)]
+fn print_exact_out_quote(
+    lb_pair: Pubkey,
+    state: &LbPair,
+    amount_out: u64,
+    swap_for_y: bool,
+    bin_arrays: HashMap<Pubkey, BinArray>,
+    bitmap_extension: Option<&BinArrayBitmapExtension>,
+    clock: &Clock,
+    mint_x: &Account,
+    mint_y: &Account,
+) -> anyhow::Result<()> {
+    let quote = quote_exact_out(
+        lb_pair,
+        state,
+        amount_out,
+        swap_for_y,
+        bin_arrays,
+        bitmap_extension,
+        clock,
+        mint_x,
+        mint_y,
+    )?;
+    println!(
+        "amount_in={} fee={} protocol_fee={}",
+        quote.amount_in, quote.fee, quote.protocol_fee
+    );
+    Ok(())
+}
 ```
 
-`bin_arrays_by_pubkey` is a `HashMap<Pubkey, BinArray>` of the bin arrays you fetched for the route. If the quote fails with `Active bin array not found`, fetch more bin arrays in the swap direction. `Pool out of liquidity` means the bitmaps show no more liquidity: pass the bitmap extension if the pool has one, or lower the amount.
+`bin_arrays` is a `HashMap<Pubkey, BinArray>` of the bin arrays you fetched for the route. If the quote fails with `Active bin array not found`, fetch more bin arrays in the swap direction. `Pool out of liquidity` means the bitmaps show no more liquidity: pass the bitmap extension if the pool has one, or lower the amount.
 
 ## Build a Swap Instruction
 
-`dlmm::client` builds the account metas and the instruction data. The example also needs the `spl-memo` crate for the memo program ID. For the full pattern, see the integration test [test_swap.rs](https://github.com/MeteoraAg/dlmm-sdk/blob/main/commons/tests/integration/test_swap.rs).
+`dlmm::client` builds the account metas and the instruction data. The example also needs `anchor-lang = "0.31"` for the two traits and `spl-memo = "6"` for the memo program ID. For the full pattern, see the integration test [test_swap.rs](https://github.com/MeteoraAg/dlmm-sdk/blob/main/commons/tests/integration/test_swap.rs).
 
 ```rust
-use anchor_lang::InstructionData;
-use anchor_lang::ToAccountMetas;
-use commons::dlmm;
-use commons::dlmm::types::RemainingAccountsInfo;
+use anchor_lang::{InstructionData, ToAccountMetas};
 use commons::derive_event_authority_pda;
+use commons::dlmm;
+use commons::dlmm::accounts::LbPair;
+use commons::dlmm::types::RemainingAccountsInfo;
 use solana_sdk::instruction::{AccountMeta, Instruction};
+use solana_sdk::pubkey::Pubkey;
 
-let (event_authority, _) = derive_event_authority_pda();
+#[allow(clippy::too_many_arguments)]
+fn swap2_instruction(
+    lb_pair: Pubkey,
+    state: &LbPair,
+    user: Pubkey,
+    user_token_in: Pubkey,
+    user_token_out: Pubkey,
+    token_x_program: Pubkey,
+    token_y_program: Pubkey,
+    bitmap_extension: Option<Pubkey>,
+    bin_arrays: &[Pubkey],
+    amount_in: u64,
+    min_amount_out: u64,
+) -> Instruction {
+    let (event_authority, _) = derive_event_authority_pda();
 
-let mut accounts = dlmm::client::accounts::Swap2 {
-    lb_pair,
-    oracle,
-    bin_array_bitmap_extension: Some(bitmap_extension),
-    reserve_x,
-    reserve_y,
-    user_token_in,
-    user_token_out,
-    token_x_mint,
-    token_y_mint,
-    host_fee_in: None,
-    user,
-    token_x_program,
-    token_y_program,
-    program: dlmm::ID,
-    event_authority,
-    memo_program: spl_memo::ID,
-}
-.to_account_metas(None);
-
-accounts.extend(bin_array_pubkeys.into_iter().map(|pubkey| {
-    AccountMeta::new(pubkey, false)
-}));
-
-let ix = Instruction {
-    program_id: dlmm::ID,
-    accounts,
-    data: dlmm::client::args::Swap2 {
-        amount_in,
-        min_amount_out,
-        remaining_accounts_info: RemainingAccountsInfo { slices: vec![] },
+    let mut accounts = dlmm::client::accounts::Swap2 {
+        lb_pair,
+        oracle: state.oracle,
+        bin_array_bitmap_extension: bitmap_extension,
+        reserve_x: state.reserve_x,
+        reserve_y: state.reserve_y,
+        user_token_in,
+        user_token_out,
+        token_x_mint: state.token_x_mint,
+        token_y_mint: state.token_y_mint,
+        host_fee_in: None,
+        user,
+        token_x_program,
+        token_y_program,
+        program: dlmm::ID,
+        event_authority,
+        memo_program: spl_memo::ID,
     }
-    .data(),
-};
+    .to_account_metas(None);
+
+    accounts.extend(bin_arrays.iter().map(|pubkey| AccountMeta::new(*pubkey, false)));
+
+    Instruction {
+        program_id: dlmm::ID,
+        accounts,
+        data: dlmm::client::args::Swap2 {
+            amount_in,
+            min_amount_out,
+            remaining_accounts_info: RemainingAccountsInfo { slices: vec![] },
+        }
+        .data(),
+    }
+}
 ```
 
-Set `bin_array_bitmap_extension` to `None` when the pool has none. For mints with a transfer hook, fill in `remaining_accounts_info` as the next section shows. The hook accounts go before the bin arrays.
+Pass `None` as `bitmap_extension` when the pool has none. Each token program is the owner of the mint account. For mints with a transfer hook, fill in `remaining_accounts_info` as the next section shows. The hook accounts go before the bin arrays.
 
 ## Token 2022
 
@@ -254,28 +403,31 @@ Set `bin_array_bitmap_extension` to `None` when the pool has none. For mints wit
 | `get_extra_account_metas_for_transfer_hook` | Fetch the hook accounts of one mint. |
 | `get_potential_token_2022_related_ix_data_and_accounts` | Build the slices and hook accounts for a liquidity or reward instruction. |
 
-Add the hook accounts after the named accounts and pass the matching `RemainingAccountsInfo`:
+Add the hook accounts after the named accounts and pass the matching `RemainingAccountsInfo`. The `RpcClient` comes from `solana-client = "2.3"`:
 
 ```rust
-use commons::{
-    get_potential_token_2022_related_ix_data_and_accounts, ActionType,
-};
+use commons::dlmm::accounts::LbPair;
 use commons::dlmm::types::RemainingAccountsInfo;
+use commons::{get_potential_token_2022_related_ix_data_and_accounts, ActionType};
+use solana_client::nonblocking::rpc_client::RpcClient;
+use solana_sdk::instruction::AccountMeta;
 
-let token_2022_accounts =
-    get_potential_token_2022_related_ix_data_and_accounts(
-        &lb_pair_state,
-        rpc_client,
-        ActionType::Liquidity,
-    )
-    .await?;
+/// Append the transfer hook accounts of both mints to `accounts`
+async fn add_hook_accounts(
+    state: &LbPair,
+    rpc: RpcClient,
+    accounts: &mut Vec<AccountMeta>,
+) -> anyhow::Result<RemainingAccountsInfo> {
+    let hooks =
+        get_potential_token_2022_related_ix_data_and_accounts(state, rpc, ActionType::Liquidity)
+            .await?;
 
-let remaining_accounts_info = if let Some((slices, metas)) = token_2022_accounts {
+    let Some((slices, metas)) = hooks else {
+        return Ok(RemainingAccountsInfo { slices: vec![] });
+    };
     accounts.extend(metas);
-    RemainingAccountsInfo { slices }
-} else {
-    RemainingAccountsInfo { slices: vec![] }
-};
+    Ok(RemainingAccountsInfo { slices })
+}
 ```
 
 For a reward claim, use `ActionType::Reward(index)`.
@@ -285,32 +437,39 @@ For a reward claim, use `ActionType::Reward(index)`.
 `DynamicPosition::parse` returns the token amounts, pending fees and pending rewards of a position. It reads the base account, the extra bins of a wide position, the pool and the bin arrays.
 
 ```rust
-use commons::dlmm::accounts::PositionV2;
+use commons::dlmm::accounts::{BinArray, LbPair, PositionV2};
 use commons::{pod_read_unaligned_skip_disc, DynamicPosition};
 use std::collections::HashMap;
 
-let position = pod_read_unaligned_skip_disc::<PositionV2>(&position_account.data)?;
-let parsed = DynamicPosition::parse(
-    &position,
-    &position_account.data,
-    &lb_pair_state,
-    &bin_arrays_by_index,
-    current_timestamp,
-)?;
+/// `bin_arrays` is keyed by bin array index
+fn print_position(
+    position_data: &[u8],
+    state: &LbPair,
+    bin_arrays: &HashMap<i32, BinArray>,
+    current_timestamp: i64,
+) -> anyhow::Result<()> {
+    let position = pod_read_unaligned_skip_disc::<PositionV2>(position_data)?;
+    let parsed =
+        DynamicPosition::parse(&position, position_data, state, bin_arrays, current_timestamp)?;
 
-println!(
-    "x={} y={} fee_x={} fee_y={}",
-    parsed.total_x_amount, parsed.total_y_amount, parsed.fee_x, parsed.fee_y
-);
+    println!(
+        "x={} y={} fee_x={} fee_y={}",
+        parsed.total_x_amount, parsed.total_y_amount, parsed.fee_x, parsed.fee_y
+    );
+    Ok(())
+}
 ```
 
 To find the accounts of a wallet in one pool, pass these filters to `getProgramAccounts`:
 
 ```rust
 use commons::{limit_order_filter_by_owner_and_pair, position_filter_by_wallet_and_pair};
+use solana_sdk::pubkey::Pubkey;
 
-let position_filters = position_filter_by_wallet_and_pair(owner, lb_pair);
-let limit_order_filters = limit_order_filter_by_owner_and_pair(owner, lb_pair);
+fn wallet_filters(owner: Pubkey, lb_pair: Pubkey) {
+    let position_filters = position_filter_by_wallet_and_pair(owner, lb_pair);
+    let limit_order_filters = limit_order_filter_by_owner_and_pair(owner, lb_pair);
+}
 ```
 
 `position_filter_by_wallet_and_pair` does not check the account type, so it also matches the wallet's limit orders. To get positions only, add a `memcmp` filter for `PositionV2::DISCRIMINATOR` at offset `0`.

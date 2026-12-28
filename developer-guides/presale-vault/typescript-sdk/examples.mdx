@@ -1,203 +1,289 @@
 ---
 title: "Presale Vault TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Working code for creating a sale, running an allowlist, claiming, refunding and settling."
-llmsDescription: "Presale Vault TypeScript SDK examples with @meteora-ag/presale. Covers a shared setup block, creating Fixed Price, FCFS and Pro Rata sales, Token 2022 Fixed Price creation, closing the Fixed Price params, public deposits, Merkle proof allowlists with root publishing and a proof server response, operator-approved buyers with a partly signed transaction, withdrawals, claims and escrow refresh, remaining quote refunds, closing escrows, creator withdrawal, fee collection, unsold tokens and listing sales and escrows."
+description: "Copy a file, run it: create a presale, run an allowlist, deposit, claim, refund and settle."
+llmsDescription: "Complete, runnable @meteora-ag/presale 0.1 TypeScript files on @solana/web3.js 1.x, one per task, that share one setup.ts (connection, wallet, send). Covers create-token.ts, create-presale.ts for public, Merkle proof and operator sales (Fixed Price, FCFS and Pro Rata, Token 2022 notes), close-params.ts, public-deposit.ts, merkle-deposit.ts with a proof server, operator-deposit.ts with a partly signed transaction, withdraw.ts, fill-sale.ts, claim.ts, refresh-escrow.ts, moving time on Surfpool, take-back-quote.ts, close-escrow.ts, settle.ts, close-accounts.ts and find-sales.ts, with run commands and sample output."
 ---
 
-Every builder returns an unsigned transaction. Run the Setup block first. Later blocks use its names. For every method, see the [SDK Reference](/developer-guides/presale-vault/typescript-sdk/reference).
+import Env from "/snippets/sdk/env.mdx";
+import Web3jsSetup from "/snippets/sdk/web3js-setup.mdx";
+
+Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. Every builder returns an unsigned transaction, which `send` signs and sends. For every method, see the [SDK Reference](/developer-guides/presale-vault/typescript-sdk/reference).
+
+The files follow one sale from creation to settlement, so run them in this order. `create-presale.ts` prints a sale address. Pass it to the files that come after it.
 
 ## Setup
 
-```typescript
-import { readFileSync } from "node:fs";
+If you followed [Getting Started](/developer-guides/presale-vault/typescript-sdk/getting-started), you already have the project, `.env`, `setup.ts` and `create-token.ts`. Go to the first task.
+
+In a new folder, install the packages:
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/presale@0.1 @solana/web3.js@1 @solana/spl-token@0.4 bn.js@5 decimal.js
+npm install -D tsx typescript @types/node @types/bn.js
+```
+
+Save your settings and the shared file that every task imports:
+
+<Env />
+
+<Web3jsSetup />
+
+Then [create a wallet and start the network](/developer-guides/presale-vault/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/presale-vault/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
+
+In these files your wallet is the creator and the buyer. First create a token to sell. This mints 10,000,000 tokens to your wallet:
+
+```typescript create-token.ts
+import { createMint, getOrCreateAssociatedTokenAccount, mintTo } from "@solana/spl-token";
+import { connection, wallet } from "./setup.ts";
+
+const mint = await createMint(connection, wallet, wallet.publicKey, null, 6); // 6 decimals
+const account = await getOrCreateAssociatedTokenAccount(connection, wallet, mint, wallet.publicKey);
+await mintTo(connection, wallet, mint, account.address, wallet, 10_000_000_000_000n); // 10,000,000 tokens
+console.log(`Mint: ${mint}`);
+```
+
+```bash
+npx tsx --env-file=.env create-token.ts
+```
+
+```text
+Mint: 9fH5QRCzyqPDEv536vDAsT2eviYyPc3wxtNsg1G8km9b
+```
+
+## Create a Presale
+
+The creator needs the full token supply in their token account, because the fee payer funds the vault. `baseKeypair` is a new key that makes the sale address unique, and it signs. This creates a Fixed Price sale that takes SOL and ends after an hour. Pass the mint, then `merkle` or `operator` for an allowlisted sale.
+
+```typescript create-presale.ts
 import {
-  Connection,
-  Keypair,
-  PublicKey,
-  sendAndConfirmTransaction,
-  Transaction,
-} from "@solana/web3.js";
-import BN from "bn.js";
-import Decimal from "decimal.js";
-import {
+  calculateMinimumQuoteAmountForBaseLamport,
   derivePresale,
+  getOnChainTimestamp,
   Presale,
   PRESALE_PROGRAM_ID,
   Rounding,
   UnsoldTokenAction,
   WhitelistMode,
 } from "@meteora-ag/presale";
+import { NATIVE_MINT } from "@solana/spl-token";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import Decimal from "decimal.js";
+import { connection, send, wallet } from "./setup.ts";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
+const baseMint = new PublicKey(process.argv[2]!);
+const access = process.argv[3] ?? "public"; // "public", "merkle" or "operator"
+const whitelistMode =
+  access === "merkle"
+    ? WhitelistMode.PermissionWithMerkleProof
+    : access === "operator"
+      ? WhitelistMode.PermissionWithAuthority
+      : WhitelistMode.Permissionless;
 
-const loadKeypair = (path: string) =>
-  Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(path, "utf8"))));
+const price = new Decimal(0.001); // SOL per token
+const maximumCap = new BN("100000000000"); // 100 SOL
+const baseKeypair = Keypair.generate(); // makes the sale address unique
+const now = new BN((await getOnChainTimestamp(connection)).toString());
 
-const creator = loadKeypair(process.env.CREATOR_KEYPAIR!);
-const buyer = loadKeypair(process.env.BUYER_KEYPAIR!);
-const operator = loadKeypair(process.env.OPERATOR_KEYPAIR!);
+// An allowlisted sale needs the quote for one base unit as the minimum and the maximum cap as the maximum
+const oneUnit = calculateMinimumQuoteAmountForBaseLamport(price, new BN(6), new BN(9), Rounding.Down); // decimals
+const isPublic = whitelistMode === WhitelistMode.Permissionless;
 
-const baseMint = new PublicKey(process.env.BASE_MINT!);
-const quoteMint = new PublicKey(process.env.QUOTE_MINT!);
-
-const send = (tx: Transaction, ...signers: Keypair[]) =>
-  sendAndConfirmTransaction(connection, tx, signers);
-```
-
-## Create a Presale
-
-The creator needs the full token supply in their token account, because the fee payer funds the vault. `baseKeypair` is a new key that makes the sale address unique, and it signs.
-
-```typescript
-const baseKeypair = Keypair.generate();
-const now = Math.floor(Date.now() / 1000);
-
-const presaleParams = {
-  baseMintPubkey: baseMint,
-  quoteMintPubkey: quoteMint,
-  basePubkey: baseKeypair.publicKey,
-  creatorPubkey: creator.publicKey,
-  feePayerPubkey: creator.publicKey,
-  presaleArgs: {
-    presaleMaximumCap: new BN("100000000000"), // 100,000 USDC
-    presaleMinimumCap: new BN("30000000000"), // 30,000 USDC
-    presaleStartTime: new BN(0), // now
-    presaleEndTime: new BN(now + 3600),
-    whitelistMode: WhitelistMode.Permissionless,
-    unsoldTokenAction: UnsoldTokenAction.Refund,
-    disableEarlierPresaleEndOnceCapReached: false,
-  },
-  presaleRegistries: [
-    {
-      buyerMinimumDepositCap: new BN("10000000"), // 10 USDC
-      buyerMaximumDepositCap: new BN("100000000000"),
-      presaleSupply: new BN("800000000000"), // 800,000 tokens with 6 decimals
-      depositFeeBps: new BN(100), // 1%
-    },
-  ],
-  lockedVestingArgs: {
-    immediateReleaseBps: new BN(2000), // 20%
-    immediateReleaseTimestamp: new BN(0), // as soon as the sale completes
-    lockDuration: new BN(30 * 86400),
-    vestDuration: new BN(180 * 86400),
-  },
-};
-
-const createTx = await Presale.createFixedPricePresale(
+const transaction = await Presale.createFixedPricePresale(
   connection,
   PRESALE_PROGRAM_ID,
-  presaleParams,
   {
-    price: new Decimal(0.125), // quote token per base token
+    baseMintPubkey: baseMint,
+    quoteMintPubkey: NATIVE_MINT, // buyers pay with SOL
+    basePubkey: baseKeypair.publicKey,
+    creatorPubkey: wallet.publicKey,
+    feePayerPubkey: wallet.publicKey,
+    presaleArgs: {
+      presaleMaximumCap: maximumCap,
+      presaleMinimumCap: new BN("1000000000"), // 1 SOL
+      presaleStartTime: new BN(0), // now
+      presaleEndTime: now.addn(3600), // one hour from now
+      whitelistMode,
+      unsoldTokenAction: UnsoldTokenAction.Refund,
+      disableEarlierPresaleEndOnceCapReached: false,
+    },
+    presaleRegistries: [
+      {
+        buyerMinimumDepositCap: isPublic ? new BN("10000000") : oneUnit, // 0.01 SOL in a public sale
+        buyerMaximumDepositCap: maximumCap,
+        presaleSupply: new BN("800000000000"), // 800,000 tokens with 6 decimals
+        depositFeeBps: new BN(100), // 1%
+      },
+    ],
+    lockedVestingArgs: {
+      immediateReleaseBps: new BN(2000), // 20%
+      immediateReleaseTimestamp: new BN(0), // as soon as the sale completes
+      lockDuration: new BN(3600), // seconds, one hour
+      vestDuration: new BN(86400), // seconds, one day
+    },
+  },
+  {
+    price,
     rounding: Rounding.Down,
     disableWithdraw: false,
   },
 );
+await send(transaction, [baseKeypair]);
 
-await send(createTx, creator, baseKeypair);
-
-const presaleAddress = derivePresale(
-  baseMint,
-  quoteMint,
-  baseKeypair.publicKey,
-  PRESALE_PROGRAM_ID,
-);
+const presaleAddress = derivePresale(baseMint, NATIVE_MINT, baseKeypair.publicKey, PRESALE_PROGRAM_ID);
+console.log(`Presale: ${presaleAddress}`);
 ```
 
-For the other modes, pass the same params to `Presale.createProrataPresale` or `Presale.createFcfsPresale`, with no price argument.
+```bash
+npx tsx --env-file=.env create-presale.ts MINT_ADDRESS
+```
+
+```text
+Confirmed: 2wYPGh6RAEKmVcwCP6d8B9cTTw4zeCSqf8997RsSwuv7TwZYM3igqPKTC6QnwA9dnasNXq2H2izgw6cec3Rt3ZPC
+Presale: a7Nnx6ZRDEx6CKmAn7hJS2pTJRSyKpUXAepRAwPPFNv
+```
+
+For the other modes, pass the same params to `Presale.createProrataPresale` or `Presale.createFcfsPresale`, with no price argument. An allowlisted FCFS or Pro Rata sale needs a buyer minimum of `1` and a maximum equal to the sale's maximum cap.
 
 In SDK `0.1.1`, `createFixedPricePresale` reads both mints with the SPL Token program, so it throws for a Token 2022 mint. Use `createInitializeFixedPricePresaleIx` for those, with an Anchor `Program` you build from the [IDL](https://github.com/MeteoraAg/presale-sdk/blob/main/src/idl/presale.json) and a price from `uiPriceToQPrice`.
 
 ## Close the Fixed Price Params
 
-A Fixed Price sale is created with a small params account that holds the price. The sale copies it, so you can close it and take back the rent.
+A Fixed Price sale is created with a small params account that holds the price. The sale copies it, so you can close it and take back the rent. Run this with your public sale.
 
-```typescript
-const closeParamsTx = await Presale.closeFixedPricePresaleArgs(
+```typescript close-params.ts
+import { Presale, PRESALE_PROGRAM_ID } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+const { baseMint, quoteMint, base } = presale.presaleAccount; // base is the key used at creation
+
+const transaction = await Presale.closeFixedPricePresaleArgs(
   connection,
-  { baseMint, quoteMint, base: baseKeypair.publicKey, owner: creator.publicKey },
+  { baseMint, quoteMint, base, owner: wallet.publicKey },
   PRESALE_PROGRAM_ID,
 );
+await send(transaction);
+```
 
-await send(closeParamsTx, creator);
+```bash
+npx tsx --env-file=.env close-params.ts PRESALE_ADDRESS
 ```
 
 ## Deposit in a Public Sale
 
-The blocks below use a client for a sale that already exists. `deposit` opens the escrow if the buyer has none.
+`deposit` opens the escrow if the buyer has none.
 
-```typescript
-const presale = await Presale.create(connection, presaleAddress);
+```typescript public-deposit.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
 
-const depositTx = await presale.deposit({
-  owner: buyer.publicKey,
-  amount: new BN("10000000000"), // 10,000 USDC toward the sale, fees on top
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+const transaction = await presale.deposit({
+  owner: wallet.publicKey,
+  amount: new BN("10000000000"), // 10 SOL toward the sale, fees on top
 });
+await send(transaction);
+```
 
-await send(depositTx, buyer);
+```bash
+npx tsx --env-file=.env public-deposit.ts PRESALE_ADDRESS
 ```
 
 ## Deposit With a Merkle Proof
 
-For a sale in `PermissionWithMerkleProof` mode. The creator publishes one root per 10,000 wallets, versioned from `0`.
+For a sale in `PermissionWithMerkleProof` mode. The creator publishes one root per 10,000 wallets, versioned from `0`. Then you build the proofs from the same list in the same order and publish the address of your proof server.
 
-```typescript
+Your server answers `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}` with ``proofs[`${owner}-${registryIndex}`]``. The buyer's `deposit` then fetches the proof and opens the escrow in the same transaction. To open an escrow with a proof you already have, call `createPermissionedEscrowWithMerkleProof`.
+
+This file does all of it with a small proof server on your own machine. Create a second sale for it, then run it once:
+
+```bash
+npx tsx --env-file=.env create-presale.ts MINT_ADDRESS merkle
+```
+
+```typescript merkle-deposit.ts
+import { createServer } from "node:http";
+import { Presale } from "@meteora-ag/presale";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+const friend = Keypair.generate().publicKey; // a second allowlisted wallet
+
 const whitelistWallets = [
   {
-    account: buyer.publicKey,
+    account: wallet.publicKey,
     registryIndex: new BN(0),
-    depositCap: new BN("20000000000"), // this wallet's personal cap
+    depositCap: new BN("2000000000"), // this wallet's personal cap, 2 SOL
+  },
+  {
+    account: friend,
+    registryIndex: new BN(0),
+    depositCap: new BN("1000000000"), // 1 SOL
   },
 ];
 
-const rootTxs = await presale.createMerkleRootConfigFromAddresses({
-  creator: creator.publicKey,
+const rootTransactions = await presale.createMerkleRootConfigFromAddresses({
+  creator: wallet.publicKey,
   whitelistWallets,
 });
-for (const tx of rootTxs) await send(tx, creator);
-```
+for (const transaction of rootTransactions) await send(transaction);
 
-Build the proofs from the same list in the same order, and publish the address of your proof server:
-
-```typescript
 // The call empties the array you pass, so give it a copy
 const proofs = await presale.createMerkleProofResponse({
   whitelistWallets: [...whitelistWallets],
 });
 
-const metadataTx = await presale.createPermissionedServerMetadata({
-  owner: creator.publicKey,
-  serverUrl: "https://example.com/merkle-proof",
-});
-await send(metadataTx, creator);
+// Your proof server, here on your own machine
+const server = createServer((request, response) => {
+  const [registryIndex, owner] = request.url!.split("/").slice(-2);
+  const proof = proofs[`${owner}-${registryIndex}`];
+  response.writeHead(proof ? 200 : 404).end(JSON.stringify(proof));
+}).listen(8080);
+
+await send(
+  await presale.createPermissionedServerMetadata({
+    owner: wallet.publicKey,
+    serverUrl: "http://localhost:8080/merkle-proof",
+  }),
+);
+
+// deposit fetches the proof from your server and opens the escrow in the same transaction
+await send(
+  await presale.deposit({
+    owner: wallet.publicKey,
+    registryIndex: new BN(0),
+    amount: new BN("500000000"), // 0.5 SOL
+  }),
+);
+
+// Open an escrow with a proof you already have, here for the second wallet
+const proof = proofs[`${friend.toBase58()}-0`]!;
+await send(
+  await presale.createPermissionedEscrowWithMerkleProof({
+    owner: friend,
+    payer: wallet.publicKey,
+    registryIndex: new BN(0),
+    depositCap: new BN(proof.deposit_cap),
+    merkleRootConfig: new PublicKey(proof.merkle_root_config),
+    proof: proof.proof,
+  }),
+);
+
+server.close();
 ```
 
-Your server answers `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}` with `proofs[`${owner}-${registryIndex}`]`. The buyer's `deposit` then fetches the proof and opens the escrow in the same transaction:
-
-```typescript
-const merkleDepositTx = await presale.deposit({
-  owner: buyer.publicKey,
-  registryIndex: new BN(0),
-  amount: new BN("5000000000"),
-});
-
-await send(merkleDepositTx, buyer);
-```
-
-To open an escrow with a proof you already have, call `createPermissionedEscrowWithMerkleProof`:
-
-```typescript
-const proof = proofs[`${buyer.publicKey.toBase58()}-0`];
-
-const escrowTx = await presale.createPermissionedEscrowWithMerkleProof({
-  owner: buyer.publicKey,
-  payer: buyer.publicKey,
-  registryIndex: new BN(0),
-  depositCap: new BN(proof.deposit_cap),
-  merkleRootConfig: new PublicKey(proof.merkle_root_config),
-  proof: proof.proof,
-});
+```bash
+npx tsx --env-file=.env merkle-deposit.ts MERKLE_PRESALE_ADDRESS
 ```
 
 `createMerkleRootConfigFromAddresses` always starts at version `0`. To publish a changed list later, call `createMerkleRootConfig` with the next unused version and your own tree root. The [leaf format](/developer-guides/presale-vault/program/instructions#create_permissioned_escrow_with_merkle_proof) is in the instruction reference.
@@ -206,33 +292,35 @@ const escrowTx = await presale.createPermissionedEscrowWithMerkleProof({
 
 For a sale in `PermissionWithAuthority` mode. The creator registers the operator once and publishes the signing server's address.
 
-```typescript
-const operatorTx = await presale.createOperator({
-  creator: creator.publicKey,
-  operator: operator.publicKey,
-});
-await send(operatorTx, creator);
+When a buyer has no escrow, `deposit` calls `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}?amount={amount}`. Your server checks the wallet, builds the escrow and deposit instructions, signs as operator and returns the bytes. The buyer adds their signature and sends it. Use `partialSign`, because `sendAndConfirmTransaction` replaces the blockhash and drops the operator's signature.
 
-const serverTx = await presale.createPermissionedServerMetadata({
-  owner: creator.publicKey,
-  serverUrl: "https://example.com/auth-sign",
-});
-await send(serverTx, creator);
+Create a third sale, then run the file. It plays both the server and the buyer:
+
+```bash
+npx tsx --env-file=.env create-presale.ts MINT_ADDRESS operator
 ```
 
-When a buyer has no escrow, `deposit` calls `GET {serverUrl}/{presaleAddress}/{registryIndex}/{owner}?amount={amount}`. Your server checks the wallet, builds the escrow and deposit instructions, signs as operator and returns the bytes:
-
-```typescript
+```typescript operator-deposit.ts
+import { createServer } from "node:http";
 import {
   createDepositIx,
   createPermissionedEscrowWithCreatorIx,
   type PartialSignedTransactionResponse,
+  Presale,
 } from "@meteora-ag/presale";
+import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
 
-async function signForBuyer(
-  owner: PublicKey,
-  amount: BN,
-): Promise<PartialSignedTransactionResponse> {
+const presaleAddress = new PublicKey(process.argv[2]!);
+const presale = await Presale.create(connection, presaleAddress);
+const operator = Keypair.generate(); // your signing server keeps this key
+
+// The creator registers the operator once
+await send(await presale.createOperator({ creator: wallet.publicKey, operator: operator.publicKey }));
+console.log(`Operator: ${operator.publicKey}`);
+
+async function signForBuyer(owner: PublicKey, amount: BN): Promise<PartialSignedTransactionResponse> {
   const registryIndex = new BN(0);
 
   const escrowIx = await createPermissionedEscrowWithCreatorIx({
@@ -243,7 +331,7 @@ async function signForBuyer(
     payer: owner,
     operator: operator.publicKey,
     registryIndex,
-    depositCap: new BN("20000000000"),
+    depositCap: new BN("20000000000"), // 20 SOL
   });
 
   const depositIxs = await createDepositIx({
@@ -256,159 +344,310 @@ async function signForBuyer(
     registryIndex,
   });
 
-  const tx = new Transaction({
+  const transaction = new Transaction({
     ...(await connection.getLatestBlockhash()),
     feePayer: owner,
   }).add(escrowIx, ...depositIxs);
 
-  tx.partialSign(operator);
+  transaction.partialSign(operator);
 
   return {
-    serialized_transaction: Array.from(tx.serialize({ requireAllSignatures: false })),
+    serialized_transaction: Array.from(transaction.serialize({ requireAllSignatures: false })),
   };
 }
-```
 
-The buyer adds their signature and sends it. Use `partialSign`, because `sendAndConfirmTransaction` replaces the blockhash and drops the operator's signature.
+// Your signing server, here on your own machine
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url!, "http://localhost");
+  const owner = new PublicKey(url.pathname.split("/").at(-1)!);
+  const amount = new BN(url.searchParams.get("amount")!);
+  // Check the wallet and the amount here before you sign
+  response.end(JSON.stringify(await signForBuyer(owner, amount)));
+}).listen(8081);
 
-```typescript
+await send(
+  await presale.createPermissionedServerMetadata({
+    owner: wallet.publicKey,
+    serverUrl: "http://localhost:8081/auth-sign",
+  }),
+);
+
+// The buyer has no escrow, so deposit asks your server for the transaction
 const signedByOperator = await presale.deposit({
-  owner: buyer.publicKey,
+  owner: wallet.publicKey,
   registryIndex: new BN(0),
-  amount: new BN("5000000000"),
+  amount: new BN("500000000"), // 0.5 SOL
 });
 
-signedByOperator.partialSign(buyer);
+signedByOperator.partialSign(wallet);
 const signature = await connection.sendRawTransaction(signedByOperator.serialize());
+await connection.confirmTransaction({ signature, ...(await connection.getLatestBlockhash()) });
+console.log(`Confirmed: ${signature}`);
+
+server.close();
+```
+
+```bash
+npx tsx --env-file=.env operator-deposit.ts OPERATOR_PRESALE_ADDRESS
+```
+
+```text
+Confirmed: 4F9RJHnUeYpMj74bfNmeQ9GW95nukUF3JsfXuZwwqLbq6z4yEvMv36nTtAY4mRxKZUn2w7cZmzcWKo2XhbidS8pa
+Operator: 8NeXA5ZPx87hp8qFzfQoBiJdHMw4uWJiMLXsUsFRmq8W
+Confirmed: tUciefj8qNeCxCyZkGsb1YETPbGiu1MebrYeAjpDrUGGoJyH7fwVXRBx4fP3zK5oQGZMSnpRzdJmZavvzFFd3Wi
+Confirmed: 55wnJW6AyX9y6aCJEHrhrk73M1STstBMv3dFhCu5WWU3wE6vqzF9CE2vo4udKYWussZMpQBzcvyG8C3CjUQneDp2
 ```
 
 ## Withdraw During the Sale
 
-Pro Rata allows this, and so does Fixed Price unless the creator turned it off. The deposit fee is not returned, and what is left must be zero or at least the registry minimum.
+Pro Rata allows this, and so does Fixed Price unless the creator turned it off. The deposit fee is not returned, and what is left must be zero or at least the registry minimum. Run this with your public sale.
 
-```typescript
-const withdrawTx = await presale.withdraw({
-  owner: buyer.publicKey,
+```typescript withdraw.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+const transaction = await presale.withdraw({
+  owner: wallet.publicKey,
   registryIndex: new BN(0),
-  amount: new BN("1000000000"),
+  amount: new BN("1000000000"), // 1 SOL
 });
+await send(transaction);
+```
 
-await send(withdrawTx, buyer);
+```bash
+npx tsx --env-file=.env withdraw.ts PRESALE_ADDRESS
 ```
 
 For a wrapped SOL sale, withdrawals and refunds arrive as wrapped SOL. Close the token account to unwrap it.
 
 ## Claim Tokens
 
-After the sale completes. Each claim pays what has unlocked since the last one, so call it again as vesting progresses.
+You can claim after the sale completes. A Fixed Price or FCFS sale ends as soon as deposits reach the maximum cap, unless the creator set `disableEarlierPresaleEndOnceCapReached`. So fill your public sale to complete it now:
 
-```typescript
+```typescript fill-sale.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+const amount = presale.getParsedPresale().getRemainingDepositRawQuota();
+await send(await presale.deposit({ owner: wallet.publicKey, amount }));
+
 await presale.refetchState();
+console.log("Progress", presale.getParsedPresale().getPresaleProgressState()); // 2 completed
+```
 
-for (const escrow of await presale.getPresaleEscrowByOwner(buyer.publicKey)) {
-  const claimTx = await presale.claim({
-    owner: buyer.publicKey,
+```bash
+npx tsx --env-file=.env fill-sale.ts PRESALE_ADDRESS
+```
+
+```text
+Confirmed: 5R1XZWUzckWFDLERcZpLCNEVrQ7gQ7VeGpi9hSNK1aFymzcFjpEeMVgMTrScnyC4YyJXZMyGwKSBBBZtrL5B8x4X
+Progress 2
+```
+
+Then claim. Each claim pays what has unlocked since the last one, so call it again as vesting progresses. Here 20% unlocks when the sale completes and the rest vests over a day, after a lock of one hour.
+
+```typescript claim.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+for (const escrow of await presale.getPresaleEscrowByOwner(wallet.publicKey)) {
+  const transaction = await presale.claim({
+    owner: wallet.publicKey,
     registryIndex: new BN(escrow.getEscrowAccount().registryIndex),
   });
-  await send(claimTx, buyer);
+  await send(transaction);
 }
+
+const [escrow] = await presale.getPresaleEscrowByOwner(wallet.publicKey);
+console.log("Claimed", escrow!.getClaimedUiAmount(), "tokens");
+```
+
+```bash
+npx tsx --env-file=.env claim.ts PRESALE_ADDRESS
+```
+
+```text
+Confirmed: 2rXEBmeK3YqwaJPAKZKSLQDyt5L491ScxLVoxmKWLAsnyi3cWvEWhbb511dNcZABXpbkZTGRXnvE1JkQrftAT1jA
+Claimed 20000 tokens
 ```
 
 To record the claimable amount without transferring, use `refreshEscrow`:
 
-```typescript
-const refreshTx = await presale.refreshEscrow({
-  owner: buyer.publicKey,
+```typescript refresh-escrow.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+const transaction = await presale.refreshEscrow({
+  owner: wallet.publicKey,
   registryIndex: new BN(0),
 });
+await send(transaction);
+```
 
-await send(refreshTx, buyer);
+```bash
+npx tsx --env-file=.env refresh-escrow.ts PRESALE_ADDRESS
 ```
 
 ## Take Back Quote Token
 
 After a failed sale in any mode, or a completed Pro Rata sale that was oversubscribed. It works once per escrow.
 
-```typescript
-const refundTx = await presale.withdrawRemainingQuote({
-  owner: buyer.publicKey,
+Your allowlisted sale raised 0.5 SOL of its 1 SOL minimum, so it fails when it ends. On Surfpool you don't have to wait. This moves the clock two hours ahead:
+
+```bash
+curl http://127.0.0.1:8899 -H "Content-Type: application/json" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"surfnet_timeTravel\",\"params\":[{\"absoluteTimestamp\":$(( ($(date +%s) + 7200) * 1000 ))}]}"
+```
+
+The timestamp is in milliseconds. The clock stays ahead until you restart Surfpool. The SDK's status helpers, such as `getPresaleProgressState`, read your computer's clock, so they still show the sale as ongoing.
+
+```typescript take-back-quote.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+const transaction = await presale.withdrawRemainingQuote({
+  owner: wallet.publicKey,
   registryIndex: new BN(0),
 });
+await send(transaction);
+```
 
-await send(refundTx, buyer);
+```bash
+npx tsx --env-file=.env take-back-quote.ts MERKLE_PRESALE_ADDRESS
 ```
 
 ## Close an Escrow
 
-Returns the rent once nothing is left to claim or refund. See [when an escrow can close](/helper-products/presale-vault/access-and-states#closing-accounts).
+Returns the rent once nothing is left to claim or refund. See [when an escrow can close](/helper-products/presale-vault/access-and-states#closing-accounts). Your escrow in the failed sale has its refund, so it can close.
 
-```typescript
-const closeEscrowTx = await presale.closeEscrow({
-  owner: buyer.publicKey,
+```typescript close-escrow.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+const transaction = await presale.closeEscrow({
+  owner: wallet.publicKey,
   registryIndex: new BN(0),
 });
+await send(transaction);
+```
 
-await send(closeEscrowTx, buyer);
+```bash
+npx tsx --env-file=.env close-escrow.ts MERKLE_PRESALE_ADDRESS
 ```
 
 ## Settle as the Creator
 
-Wait until the sale has ended, then call `refetchState` so the builder sees the final state.
+Wait until the sale has ended, then call `refetchState` so the builder sees the final state. A client you create after the end, as here, already has it.
 
-```typescript
-await presale.refetchState();
+`creatorWithdraw` takes the raise of a completed sale or the token supply of a failed one. `creatorCollectFee` is for completed sales only. Run `performUnsoldBaseTokenAction` only when tokens are left unsold. The creator signs even when someone else pays the fee, because the builder also creates the creator's token account at their cost.
 
-// Completed: the raise in quote token. Failed: the token supply.
-const raiseTx = await presale.creatorWithdraw({ creator: creator.publicKey });
-await send(raiseTx, creator);
+```typescript settle.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
+// Completed: the raise in quote token. Failed: the token supply
+await send(await presale.creatorWithdraw({ creator: wallet.publicKey }));
+
+// Completed sales only: the deposit fees
+await send(await presale.creatorCollectFee());
+
+// Only when tokens are left unsold
+await send(await presale.performUnsoldBaseTokenAction(wallet.publicKey));
 ```
 
-Completed sales only:
-
-```typescript
-const feeTx = await presale.creatorCollectFee();
-await send(feeTx, creator);
+```bash
+npx tsx --env-file=.env settle.ts PRESALE_ADDRESS
 ```
 
-Only when tokens are left unsold. The creator signs even when someone else pays the fee, because the builder also creates the creator's token account at their cost.
+When the sale is over, close what the creator opened. Pass the Merkle sale, the operator sale and the operator that `operator-deposit.ts` printed. The root config is closed through `presale.program`, where you name the account that receives its rent:
 
-```typescript
-const unsoldTx = await presale.performUnsoldBaseTokenAction(creator.publicKey);
-await send(unsoldTx, creator);
+```typescript close-accounts.ts
+import { deriveMerkleRootConfig, Presale, PRESALE_PROGRAM_ID } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection, send, wallet } from "./setup.ts";
+
+const [merkleSale, operatorSale, operator] = process.argv.slice(2).map((key) => new PublicKey(key));
+
+const presale = await Presale.create(connection, merkleSale!);
+await send(await presale.closePermissionedServerMetadata({ owner: wallet.publicKey }));
+const closeRoot = await presale.program.methods
+  .closeMerkleRootConfig()
+  .accountsPartial({
+    presale: merkleSale!,
+    merkleRootConfig: deriveMerkleRootConfig(merkleSale!, PRESALE_PROGRAM_ID, new BN(0)), // version 0
+    creator: wallet.publicKey,
+    rentReceiver: wallet.publicKey, // gets the rent back
+  })
+  .transaction();
+await send(closeRoot);
+
+const otherPresale = await Presale.create(connection, operatorSale!);
+await send(await otherPresale.closePermissionedServerMetadata({ owner: wallet.publicKey }));
+
+const revoke = await Presale.revokeOperator({ connection, creator: wallet.publicKey, operator: operator! });
+await send(revoke);
 ```
 
-When the sale is over, close what the creator opened:
-
-```typescript
-const closeMetadataTx = await presale.closePermissionedServerMetadata({
-  owner: creator.publicKey,
-});
-await send(closeMetadataTx, creator);
-
-const closeRootTx = await presale.closeMerkleRootConfig({
-  creator: creator.publicKey,
-  version: new BN(0),
-});
-await send(closeRootTx, creator);
-
-const revokeTx = await Presale.revokeOperator({
-  connection,
-  creator: creator.publicKey,
-  operator: operator.publicKey,
-});
-await send(revokeTx, creator);
+```bash
+npx tsx --env-file=.env close-accounts.ts MERKLE_PRESALE_ADDRESS OPERATOR_PRESALE_ADDRESS OPERATOR_ADDRESS
 ```
 
 ## Find Sales and Escrows
 
 These use `getProgramAccounts`, so your RPC endpoint must allow it.
 
-```typescript
+```typescript find-sales.ts
+import { Presale } from "@meteora-ag/presale";
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { connection } from "./setup.ts";
+
+const presale = await Presale.create(connection, new PublicKey(process.argv[2]!));
+
 const allSales = await Presale.getPresales(connection);
 const escrows = await presale.getEscrowsByPresale();
 const firstTier = await presale.getEscrowsByPresaleRegistry(new BN(0));
 
-console.log(allSales.length, escrows.length, firstTier.length);
+console.log("Sales", allSales.length);
+console.log("Escrows in this sale", escrows.length);
+console.log("Escrows in registry 0", firstTier.length);
+```
+
+```bash
+npx tsx --env-file=.env find-sales.ts PRESALE_ADDRESS
+```
+
+```text
+Sales 362
+Escrows in this sale 1
+Escrows in registry 0 1
 ```
 
 ## Next Steps
