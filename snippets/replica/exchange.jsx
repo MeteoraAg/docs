@@ -734,29 +734,29 @@ export const exchangeScene = {
   initial: START,
   steps: [
     {
-      title: "Find",
+      title: "Find Token",
       caption: "Browse tokens in Token Discovery. Switch tabs to change the list, then pick a token.",
       actions: [{ cam: "all", wait: 900 }, { cam: "discovery", wait: 600 }, { to: "cat-Most Held", click: true, set: { cat: "Most Held" }, wait: 900 }, { to: "cat-Trending", click: true, set: { cat: "Trending" }, wait: 600 }, { to: "row-NOVA", click: true, set: { token: "NOVA" }, wait: 1000 }],
     },
     {
-      title: "Analyze",
+      title: "Analyze Token",
       caption: "The header shows the key numbers. The chart sits next to the order book built from DLMM liquidity.",
       actions: [{ cam: "header", wait: 2200 }, { cam: "chart", wait: 1600 }, { cam: "book", wait: 2000 }],
     },
     {
-      title: "Buy",
+      title: "Buy Token",
       caption: "Select a preset amount, check Est. Receive and select Buy. The token shows up in your Holdings.",
       actions: [{ cam: "trade", wait: 500 }, { to: "preset-0.5", click: true, set: { amount: "0.5" }, wait: 1300 }, { to: "buy", click: true, set: { busy: "swap" }, wait: 900 }, { set: { busy: "", bought: true, amount: "", toast: ["Bought NOVA", "Swapped 0.5 SOL for 185.31 NOVA", "5Kd8mQzR...vT3nWx7b"] }, wait: 900 }, { cam: "holdings", wait: 1600 }],
     },
     {
-      title: "Limit",
-      caption: "Switch to Limit and set a price below the market. The order fills when the price gets there.",
-      actions: [{ cam: "trade", set: { toast: null }, wait: 300 }, { to: "mode-Limit", click: true, set: { mode: "Limit", price: "0.14553" }, wait: 500 }, { to: "preset-1", click: true, set: { amount: "1" }, wait: 500 }, { cam: "price-area", wait: 200 }, { to: "price", click: true, set: { price: "", typing: true }, wait: 100 }, { type: ["price", "0.1540"], wait: 300 }, { set: { typing: false }, wait: 1800 }],
-    },
-    {
-      title: "Place",
-      caption: "The new price shows on the chart. Check the summary, then place the order and approve it in your wallet.",
-      actions: [{ cam: "chart", wait: 1200 }, { cam: "summary", wait: 700 }, { to: "submit", click: true, set: { busy: "limit" }, wait: 700 }, { set: { busy: "", placed: true, amount: "", toast: ["Limit order placed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 800 }],
+      title: "Set Limit Order",
+      caption: "Switch to Limit and set a price below the market. The order fills when the price gets there. Check it on the chart and in the summary, then place the order and approve it in your wallet.",
+      actions: [
+        { cam: "trade", set: { toast: null }, wait: 300 }, { to: "mode-Limit", click: true, set: { mode: "Limit", price: "0.14553" }, wait: 500 }, { to: "preset-1", click: true, set: { amount: "1" }, wait: 500 },
+        { cam: "price-area", wait: 200 }, { to: "price", click: true, set: { price: "", typing: true }, wait: 100 }, { type: ["price", "0.1540"], wait: 300 }, { set: { typing: false }, wait: 1800 },
+        { cam: "chart", wait: 1200 }, { cam: "summary", wait: 700 }, { to: "submit", click: true, set: { busy: "limit" }, wait: 700 },
+        { set: { busy: "", placed: true, amount: "", toast: ["Limit order placed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 800 },
+      ],
     },
     {
       title: "Track",
@@ -774,7 +774,7 @@ export const exchangeSwapScene = {
   initial: START,
   steps: [
     {
-      title: "Pick",
+      title: "Pick Token",
       caption: "Choose a token in Token Discovery. The chart and the trade panel switch to it.",
       actions: [{ cam: "all", wait: 900 }, { cam: "discovery", wait: 700 }, { to: "row-NOVA", click: true, set: { token: "NOVA" }, wait: 900 }, { cam: "all", wait: 1500 }],
     },
@@ -784,7 +784,7 @@ export const exchangeSwapScene = {
       actions: [{ cam: "trade", wait: 1200 }, { to: "preset-0.5", click: true, set: { amount: "0.5" }, wait: 2600 }],
     },
     {
-      title: "Check",
+      title: "Check Routing",
       caption: "Read Est. Receive and the percentage beside it, then select Jupiter to see the route.",
       actions: [{ cam: "receive", wait: 1800 }, { to: "via", click: true, set: { route: true }, wait: 300 }, { cam: "route", wait: 3200 }],
     },
@@ -809,7 +809,7 @@ export const exchangeLimitScene = {
   initial: { ...START, token: "NOVA", scale: 14000 },
   steps: [
     {
-      title: "Open",
+      title: "Open Limit Order",
       caption: "Select Limit and the 1 SOL preset. The price starts 10% below the market.",
       actions: [{ cam: "all", wait: 900 }, { cam: "trade", wait: 300 }, { to: "mode-Limit", click: true, set: { mode: "Limit" }, wait: 700 }, { to: "preset-1", click: true, set: { amount: "1", price: "0.14553" }, wait: 900 }, { cam: "price-area", wait: 1500 }],
     },
@@ -824,7 +824,7 @@ export const exchangeLimitScene = {
       actions: [{ cam: "price-area", wait: 200 }, { to: "pricemode-Price Range", click: true, set: { priceMode: "Price Range", price: "0.1463", max: "0.154" }, wait: 1500 }, { cam: "chart", wait: 1600 }, { cam: "summary", wait: 1900 }],
     },
     {
-      title: "Place",
+      title: "Place Limit Order",
       caption: "Go back to Single Price at $0.1540, check the summary and place the order.",
       actions: [{ cam: "price-area", wait: 100 }, { to: "pricemode-Single Price", click: true, set: { priceMode: "Single Price" }, wait: 200 }, { to: "price", click: true, set: { price: "", typing: true }, wait: 100 }, { type: ["price", "0.1540"] }, { set: { typing: false }, wait: 300 }, { cam: "summary", wait: 800 }, { to: "submit", click: true, set: { busy: "limit" }, wait: 600 }, { set: { busy: "", placed: true, amount: "", toast: ["Limit order placed", "Your transaction has been confirmed", "5Kd8mQzR...vT3nWx7b"] }, wait: 700 }],
     },

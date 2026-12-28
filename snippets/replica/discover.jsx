@@ -395,22 +395,22 @@ export const discoverScene = {
   initial: { tab: "Top Performers", type: "All", time: "2H", menu: false, sheet: false, scroll: 0, sort: false, search: false, q: "", pool: false },
   steps: [
     {
-      title: "Browse",
+      title: "Browse Pools",
       caption: "Top Performers is the default list. Switch to Trending or New Tokens to see other pools.",
       actions: [{ cam: "all", wait: 1100 }, { cam: "tab-Top Performers", wait: 700 }, { to: "tab-Trending", click: true, set: { tab: "Trending" }, wait: 1600 }, { to: "tab-Top Performers", click: true, set: { tab: "Top Performers" }, wait: 900 }],
     },
     {
-      title: "Filter",
+      title: "Filter Pools",
       caption: "Pick DLMM or DAMM V2, or open the filter panel to set limits on market cap, holders and more.",
       actions: [{ cam: "type-DLMM", wait: 500 }, { to: "type-DLMM", click: true, set: { type: "DLMM" }, wait: 500 }, { to: "type-All", click: true, set: { type: "All" } }, { to: "filter", click: true, set: { sheet: true }, wait: 300 }, { cam: "filter-top", wait: 300 }, { cam: "filter-ranges", wait: 300 }, { to: "filter-close", click: true, set: { sheet: false } }],
     },
     {
-      title: "Timeframe",
+      title: "Choose Timeframe",
       caption: "Change the timeframe to measure fees, volume and swaps over a longer or shorter window.",
       actions: [{ cam: "controls", wait: 500 }, { to: "time", click: true, set: { menu: true }, wait: 1100 }, { to: "time-24H", click: true, set: { time: "24H", menu: false }, wait: 600 }, { cam: "compare", wait: 1700 }],
     },
     {
-      title: "Sort",
+      title: "Sort Pools",
       caption: "Scroll the table sideways for more columns. Sort by Fees/Active TVL to find the hardest working liquidity.",
       actions: [{ cam: "compare", wait: 600 }, { set: { scroll: 390 }, wait: 1300 }, { to: "sort-Fees/Active TVL", click: true, set: { sort: true }, wait: 2400 }],
     },
@@ -420,7 +420,7 @@ export const discoverScene = {
       actions: [{ set: { scroll: 0 } }, { cam: "all", wait: 500 }, { to: "search", wait: 500 }, { set: { search: true }, wait: 700 }, { type: ["q", "SOL"], wait: 700 }, { cam: "search-pools", wait: 2000 }],
     },
     {
-      title: "Open",
+      title: "Open Pool Page",
       caption: "Select a pool to open its page, where you can add liquidity or swap.",
       actions: [{ cam: "search-pools", wait: 700 }, { to: "result", click: true, wait: 500 }, { set: { search: false, q: "", pool: true } }, { cam: "all", wait: 2600 }],
     },
