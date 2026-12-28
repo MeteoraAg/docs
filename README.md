@@ -102,7 +102,7 @@ Each file in `.mintlify/automations` is one automation. It drafts a docs pull re
 | --- | --- | --- |
 | `sdk-releases` | An SDK pull request from a branch that starts with `sync`, such as `sync/release_0.2.6` | Changelogs, SDK guides, examples and program pages |
 | `invent` | A change to the Studio config, the Studio commands or the agent skill | Invent and Agent Skill pages |
-| `audits` | A report that is added, renamed or removed | Audit pages |
+| `audits` | A report that is added, renamed or removed | Audits page |
 
 To create them, run:
 

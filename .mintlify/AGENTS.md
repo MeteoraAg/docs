@@ -50,7 +50,7 @@ Kit builders return `{ instructions }`. The caller builds, signs and sends the t
 - `helper-products`: Alpha Vault, Dynamic Fee Sharing, Met Lock, Presale Vault and Zap
 - `developer-guides`: build guides, docs for AI agents, programs, SDKs and changelogs
 - `api-reference`: REST APIs
-- `invent`, `protocol`, `resources`: Meteora Invent and its agent skill, the MET token, audits and legal
+- `invent`, `protocol`, `resources`: Meteora Invent and its agent skill, protocol revenue and the MET token, security, audits, brand kit and legal
 
 `docs.json` holds the navigation and the redirects. Add every new page to the navigation.
 

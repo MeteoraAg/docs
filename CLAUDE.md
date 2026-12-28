@@ -49,8 +49,8 @@ DAMM v1, Dynamic Vault and Stake2Earn are no longer documented. Do not add pages
   - `/developer-guides` - Build guides, programs, SDKs and changelogs
   - `/api-reference` - REST APIs
   - `/invent` - Meteora Invent
-  - `/protocol` - MET token and protocol revenues
-  - `/resources` - Audits, security, legal and brand kit
+  - `/protocol` - Protocol revenue and the MET token
+  - `/resources` - Security, audits, brand kit and legal
 
 ## Content strategy
 
