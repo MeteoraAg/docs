@@ -1,4 +1,4 @@
-import { GRAY, ORANGE, grid, head, note, num, panel, play, slider, stats, title, useSweep } from "/snippets/widgets/kit.jsx";
+import { TOKEN_X, TOKEN_Y, grid, head, legend, note, num, panel, play, slider, stats, title, useSweep } from "/snippets/widgets/kit.jsx";
 
 // How one price fills. DLMM takes LP liquidity first. DLMM Pro fills the waiting orders there in batches.
 export const OrderFills = ({ product = "dlmm" }) => {
@@ -19,9 +19,9 @@ export const OrderFills = ({ product = "dlmm" }) => {
     const first = Math.min(bought, 4000);
     const second = bought - first;
     items = [
-      ["Your order", first / 4, sold(first / 4, 1000), ORANGE, 1000],
-      ["Another order, placed before the first fill", (first * 3) / 4, sold((first * 3) / 4, 3000), GRAY, 3000],
-      ["An order placed after the first fill", second, second ? sold(second, 2000) : "Waits for the next batch", GRAY, 2000],
+      ["Your order", first / 4, sold(first / 4, 1000), 1000],
+      ["Another order, placed before the first fill", (first * 3) / 4, sold((first * 3) / 4, 3000), 3000],
+      ["An order placed after the first fill", second, second ? sold(second, 2000) : "Waits for the next batch", 2000],
     ];
     boxes = [
       ["Tokens bought at this price", amount(bought)],
@@ -39,9 +39,9 @@ export const OrderFills = ({ product = "dlmm" }) => {
     const fee = (paid * 0.0025) / 0.9975;
     const share = bought ? ((fee * orders) / bought / 2) * 0.6 : 0;
     items = [
-      ["Liquidity providers", lp, sold(lp, 500), GRAY, 500],
-      ["Your order", mine, sold(mine, 600), ORANGE, 600],
-      ["Another order", orders * 0.4, sold(orders * 0.4, 400), GRAY, 400],
+      ["Liquidity providers", lp, sold(lp, 500), 500],
+      ["Your order", mine, sold(mine, 600), 600],
+      ["Another order", orders * 0.4, sold(orders * 0.4, 400), 400],
     ];
     boxes = [
       ["Tokens bought in this bin", amount(bought)],
@@ -52,13 +52,13 @@ export const OrderFills = ({ product = "dlmm" }) => {
   }
 
   return panel(sweep.box, <>
-    {head(title(pro ? "One Price With Three Orders" : "One Bin With LPs and Two Orders"), play(sweep))}
+    {head(title(pro ? "One Price With Three Orders" : "One Bin With LPs and Two Orders"), <>{legend([[TOKEN_X, "TOKEN (unfilled)"], [TOKEN_Y, "USDC (swapped)"]])}{play(sweep)}</>)}
     {stats(boxes)}
     <div role="img" aria-label={items.map(([name, , text]) => `${name}: ${text}`).join(". ")} style={{ display: "grid", gap: 12, margin: "16px 0" }}>
-      {items.map(([name, value, text, color, size]) => (
+      {items.map(([name, value, text, size]) => (
         <div key={name}>
           <div className="chart-row"><span>{name}</span><b>{text}</b></div>
-          <div className="chart-track" style={{ width: `${(size / (pro ? 3000 : 600)) * 100}%`, marginTop: 6 }}><i style={{ width: `${(value / size) * 100}%`, background: color }} /></div>
+          <div className="chart-track" style={{ width: `${(size / (pro ? 3000 : 600)) * 100}%`, marginTop: 6 }}><i style={{ width: `${(value / size) * 100}%`, background: TOKEN_Y }} /><i style={{ flex: 1, background: TOKEN_X }} /></div>
         </div>
       ))}
     </div>

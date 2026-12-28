@@ -1,4 +1,4 @@
-import { GRAY, ORANGE, TEXT, grid, head, legend, line, note, panel, pct, play, plot, slider, stats, tabs, useSweep } from "/snippets/widgets/kit.jsx";
+import { FEE, TEXT, grid, head, legend, line, note, panel, pct, play, plot, slider, stats, tabs, useSweep } from "/snippets/widgets/kit.jsx";
 
 // Replays a series of swaps through each program's volatility rules. Charts what every swap pays.
 export const DynamicFee = ({ product = "damm-v2" }) => {
@@ -81,13 +81,13 @@ export const DynamicFee = ({ product = "damm-v2" }) => {
       height: 110,
       y: [[y(reach), change(reach)], [y(0), bins ? "0" : "0%"]],
       at: x(at),
-      dot: [x(at), y(swaps[at][1]), TEXT],
+      dot: [x(at), y(swaps[at][1])],
       onMove: jump,
       children: <><g opacity="0.25">{line(path(swaps), TEXT)}</g>{line(path(swaps.slice(0, at + 1)), TEXT)}</>,
     })}
     <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "4px 14px" }}>
       <span className="chart-muted" style={{ fontSize: 12 }}>Fee each swap pays, by seconds since the first one</span>
-      <span style={{ display: "inline-flex", gap: 14 }}>{legend([[GRAY, "Base fee"], [ORANGE, "Dynamic fee"]])}</span>
+      <span style={{ display: "inline-flex", gap: 14 }}>{legend([["#434360", "Base fee"], [FEE, "Dynamic fee"]])}</span>
     </div>
     {plot({
       label: `Fee paid by each swap. The swap at ${swaps[at][0]} seconds pays ${pct(base + fees[at], 3)}.`,
@@ -98,8 +98,8 @@ export const DynamicFee = ({ product = "damm-v2" }) => {
       blocks: swaps.flatMap(([t], i) => {
         const bar = { x: x(i) - 2.5, w: 5, opacity: i === at ? 1 : i < at ? 0.6 : 0.2 };
         return [
-          { ...bar, key: `${t}-base`, y: 100 - (base / top) * 100, h: (base / top) * 100, color: GRAY, radius: fees[i] ? 0 : undefined },
-          { ...bar, key: `${t}-dynamic`, y: 100 - ((base + fees[i]) / top) * 100, h: (fees[i] / top) * 100, color: ORANGE },
+          { ...bar, key: `${t}-base`, y: 100 - (base / top) * 100, h: (base / top) * 100, color: "#434360", radius: fees[i] ? 0 : "4px 4px 0 0" },
+          { ...bar, key: `${t}-dynamic`, y: 100 - ((base + fees[i]) / top) * 100, h: (fees[i] / top) * 100, color: FEE, radius: "4px 4px 0 0" },
         ];
       }),
     })}

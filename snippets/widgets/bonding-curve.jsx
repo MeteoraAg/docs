@@ -1,4 +1,4 @@
-import { GRAY, ORANGE, grid, head, legend, line, panel, play, plot, slider, stats, tabs, useSweep } from "/snippets/widgets/kit.jsx";
+import { curve as progress, grid, head, panel, play, plot, slider, stats, tabs, useSweep } from "/snippets/widgets/kit.jsx";
 
 // The price along the two example launches of the DBC pages.
 export const BondingCurve = () => {
@@ -53,13 +53,12 @@ export const BondingCurve = () => {
 
   const x = (v) => (v / 72.42319917) * 100;
   const y = (v) => 100 - (v / 3e-7) * 100;
-  const path = (c) =>
-    Array.from({ length: 121 }, (_, i) => (c.total * i) / 120).concat(boundary).sort((a, b) => a - b)
-      .map((v, i) => `${i ? "L" : "M"}${x(v)} ${y(at(c, v).price)}`).join("");
-  const [other] = Object.keys(curves).filter((k) => k !== name);
+  const path = (from, to) =>
+    [from, ...Array.from({ length: 121 }, (_, i) => (curve.total * i) / 120), boundary, to].filter((v) => v >= from && v <= to).sort((a, b) => a - b)
+      .map((v, i) => `${i ? "L" : "M"}${x(v)} ${y(at(curve, v).price)}`).join("");
 
   return panel(sweep.box, <>
-    {head(tabs("Launch", Object.keys(curves), name, setName), <>{legend([[ORANGE, name], [GRAY, other]])}{play(sweep)}</>)}
+    {head(tabs("Launch", Object.keys(curves), name, setName), play(sweep))}
     {stats([
       ["Price per token (SOL)", price(now.price)],
       ["Market cap", `${cap} SOL`],
@@ -71,10 +70,9 @@ export const BondingCurve = () => {
       left: 66,
       x: [0, 20, 40, 60].map((v) => [x(v), `${v}${v === 60 ? " SOL" : ""}`]),
       y: [0, 1, 2, 3].map((i) => [y(i * 1e-7), price(i * 1e-7)]),
-      at: x(sol),
       dot: [x(sol), y(now.price)],
       onMove: (f) => sweep.hold(nearest(Math.min(curve.total, f * 72.42319917))),
-      children: <>{line(path(curves[other]), GRAY)}{line(path(curve), ORANGE, true)}</>,
+      children: progress(path(0, sol), path(sol, curve.total)),
     })}
     {grid(220, slider("SOL Raised", index, `${solText} of ${curve.total.toFixed(2)}`, { max: stops.length - 1 }, sweep.hold))}
   </>);

@@ -1,4 +1,4 @@
-import { ORANGE, grid, head, line, panel, play, plot, slider, stats, tabs, useSweep } from "/snippets/widgets/kit.jsx";
+import { curve, grid, head, panel, play, plot, slider, stats, steps, tabs, useSweep } from "/snippets/widgets/kit.jsx";
 
 // A cliff and equal releases after it. The Met Lock pages also show the settings to pass.
 export const VestingSchedule = ({ total = 48000000, unit = "tokens", interval = "Month", cliffMonths = 12, cliffShare = 25, vestingMonths = 36, settings = true }) => {
@@ -32,11 +32,7 @@ export const VestingSchedule = ({ total = 48000000, unit = "tokens", interval = 
 
   const x = (month) => (month / (end * 1.04)) * 100;
   const y = (units) => 100 - (units / supply) * 100;
-  const path = () => {
-    let d = `M0 100H${x(cliff)}V${y(first)}`;
-    for (let n = 1; n <= periods; n++) d += `H${x(cliff + (n * frequency) / MONTH)}V${y(first + n * perPeriod)}`;
-    return d + "H100";
-  };
+  const points = [[-1, 100], ...Array.from({ length: periods + 1 }, (_, n) => [x(cliff + (n * frequency) / MONTH), y(first + n * perPeriod)])];
   const setting = ([name, value]) => (
     <div key={name} style={{ minWidth: 0 }}>
       <div className="chart-muted" style={{ fontFamily: "var(--font-mono, monospace)", fontSize: 12, overflowWrap: "anywhere" }}>{name}</div>
@@ -55,10 +51,9 @@ export const VestingSchedule = ({ total = 48000000, unit = "tokens", interval = 
       label: `Unlock schedule. ${whole(first)}${unit.startsWith("%") ? "" : " "}${unit} unlock after ${months(cliff)}, then ${periods} unlocks of ${whole(perPeriod)}. After ${months(at)}, ${whole(unlocked)} are unlocked.`,
       x: [0, 0.25, 0.5, 0.75, 1].map((f) => [x(end * f), `${Number((end * f).toFixed(1))}${f === 1 ? " mo" : ""}`]),
       y: [100, 50, 0].map((v) => [100 - v, `${v}%`]),
-      at: x(at),
       dot: [x(at), y(unlocked)],
       onMove: (f) => sweep.hold(Math.min(end, Math.round(f * end * 1.04))),
-      children: line(path(), ORANGE, true),
+      children: curve(steps(points, 0, x(at)), steps(points, x(at), 100)),
     })}
     {grid(220, [
       slider("Time Since Start", at, months(at), { max: end, step: end > 6 ? 1 : 0.25 }, sweep.hold),

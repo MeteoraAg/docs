@@ -22,33 +22,36 @@ export const SwapBins = () => {
     }
     return take;
   });
-  const center = (i) => ((i + 0.5) / bins.length) * 100;
+  const slot = 100 / bins.length;
+  const center = (i) => (i + 0.5) * slot;
 
   return panel(sweep.box, <>
-    {head(title("A Buy Moves Through the Bins"), <>{legend([[TOKEN_Y, "USDC"], [TOKEN_X, "SOL for sale"]])}{play(sweep)}</>)}
+    {head(title("A Buy Moves Through the Bins"), <>{legend([[TOKEN_X, "SOL"], [TOKEN_Y, "USDC"]])}{play(sweep)}</>)}
     {stats([
       ["Pool price", `${num(bins[active].price)} USDC`],
       ["Average price paid", bought ? `${num(paid / bought)} USDC` : "None"],
       ["Trading fee", `${num(fees)} USDC`],
     ])}
     {plot({
+      look: "bars",
+      solid: true,
       label: `${bought} SOL bought. The active bin is at ${num(bins[active].price)} USDC and the average price is ${bought ? num(paid / bought) : 0} USDC.`,
-      height: 190,
-      left: 4,
+      height: 170,
       x: bins.map(({ price }, i) => [center(i), num(price)]),
       at: center(active),
       badge: `${num(bins[active].price)} USDC/SOL`,
       onMove: (f) => sweep.hold(Math.round(Math.min(40, Math.max(0, (f * bins.length - 2) * 10)))),
+      // SOL is the lower part of a bin that holds both tokens, as in the app
       blocks: bins.flatMap(({ sol }, i) => {
-        const bought = 90 * (sol ? filled[i] / sol : 1);
-        const block = { x: center(i) - 5, w: 10 };
+        const usdc = 70 * (sol ? filled[i] / sol : 1);
+        const bar = { x: center(i) - slot * 0.36, w: slot * 0.72 };
         return [
-          { ...block, key: `${i}-usdc`, y: 100 - bought, h: bought, color: TOKEN_Y, radius: bought < 90 ? 0 : undefined },
-          { ...block, key: `${i}-sol`, y: 10, h: 90 - bought, color: TOKEN_X },
-        ];
+          { ...bar, key: `${i}-sol`, y: 30 + usdc, h: 70 - usdc, color: TOKEN_X, radius: usdc ? 0 : undefined },
+          { ...bar, key: `${i}-usdc`, y: 30, h: usdc, color: TOKEN_Y },
+        ].filter(({ h }) => h > 0);
       }),
     })}
     {grid(220, slider("SOL Bought", bought, `${bought} SOL`, { max: 40 }, sweep.hold))}
-    {note("The dotted line marks the active bin. Every unit bought in the same bin has the same price.")}
+    {note("The bin at the pool price is the active bin. Every unit bought in the same bin has the same price.")}
   </>);
 };

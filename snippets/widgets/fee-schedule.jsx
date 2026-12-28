@@ -1,4 +1,4 @@
-import { GRAY, MUTED, ORANGE, grid, head, legend, line, note, panel, pct, play, plot, slider, stats, tabs, useSweep } from "/snippets/widgets/kit.jsx";
+import { MUTED, grid, head, note, panel, pct, play, plot, schedule, slider, stats, steps, tabs, useSweep } from "/snippets/widgets/kit.jsx";
 
 // A base fee that falls over time. Each period count, step size and rounding follows the program and the SDK.
 export const FeeSchedule = ({ from = 50, to = 1, periods = 60, minutes = 60, minFee = 0.01, amount = 10 }) => {
@@ -28,27 +28,23 @@ export const FeeSchedule = ({ from = 50, to = 1, periods = 60, minutes = 60, min
   // A little wider than the schedule, so the level after the last step is visible
   const x = (n) => (n / (periods * 1.06)) * 100;
   const y = (v) => 100 - (v / opening) * 100;
-  const path = (name) => {
-    let d = `M0 ${y(feeAt(name, 0))}`;
-    for (let n = 1; n <= periods; n++) d += `H${x(n)}V${y(feeAt(name, n))}`;
-    return d + "H100";
-  };
+  const points = Array.from({ length: periods + 1 }, (_, n) => [x(n), y(feeAt(curve, n))]);
 
   return panel(sweep.box, <>
-    {head(tabs("Curve", ["Linear", "Exponential"], curve, setCurve), <>{legend([[ORANGE, curve], [GRAY, other]])}{play(sweep)}</>)}
+    {head(tabs("Curve", ["Linear", "Exponential"], curve, setCurve), play(sweep))}
     {stats([
       [`Fee after ${time(period)}`, pct(fee)],
       [`Paid on a ${amount} SOL buy`, `${((amount * fee) / 100).toFixed(2)} SOL`],
       [`${other} at that time`, pct(feeAt(other, period)), MUTED],
     ])}
     {plot({
+      look: "fee",
       label: `${curve} fee schedule from ${pct(opening)} to ${pct(end)}. After ${time(period)} the fee is ${pct(fee)}.`,
       x: [0, 0.25, 0.5, 0.75, 1].map((f) => [x(periods * f), `${Number((duration * f).toFixed(2))}${f === 1 ? " min" : ""}`]),
-      y: [1, 0.5, 0].map((f) => [100 - f * 100, `${Number((opening * f).toFixed(1))}%`]),
-      at: x(period),
-      dot: [x(period), y(fee)],
+      y: [1, 0.75, 0.5, 0.25, 0].map((f) => [100 - f * 100, String(Number((opening * f).toFixed(1)))]),
+      dot: [x(period), y(fee), pct(fee)],
       onMove: (f) => sweep.hold(Math.min(periods, Math.floor(f * periods * 1.06))),
-      children: <>{line(path(other), GRAY)}{line(path(curve), ORANGE, true)}</>,
+      children: schedule(steps(points, 0, 100)),
     })}
     {grid(220, [
       slider("Time Since Opening", period, time(period), { max: periods }, sweep.hold),
