@@ -351,7 +351,7 @@ export const settingsScene = {
   initial: { tab: "", rpc: "Triton RPC Pool 1", mode: "Mixed", level: "Ultra", exact: false, cap: "0.008", focus: "", swap: "0.5", impact: "2", amount: "0.1", strategy: "Spot", range: "Custom", scroll: 0, receive: "SOL", zap: "0.4", fee: "Base + Quote" },
   steps: [
     {
-      title: "RPC",
+      title: "Choose RPC",
       caption: "Click the gear to open Global Settings. Pick the RPC endpoint that responds fastest for you, then save.",
       actions: [{ to: "settings", click: true, set: { tab: "RPC" }, wait: 500 }, { cam: "rpc", wait: 1200 }, { to: "rpc-Helius RPC 1", click: true, set: { rpc: "Helius RPC 1" }, wait: 1000 }, { to: "rpc-Triton RPC Pool 1", click: true, set: { rpc: "Triton RPC Pool 1" }, wait: 700 }],
     },
