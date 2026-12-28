@@ -36,7 +36,7 @@ export const FeeSplit = ({ product = "damm-v2" }) => {
     </>, `${usdc(total)} in fees`)}
     {split(`Split of the fee on a 1,000 USDC swap`, items.map(([name, value, color]) => [name, value, usdc(value), color]), total)}
     {grid(220, [
-      slider("Trading Fee", fee, pct(fee), { min: 0.05, max: product === "dlmm" ? 10 : 20, step: 0.05 }, setFee),
+      slider("Trading Fee", fee, pct(fee), { min: product === "dbc" ? 0.25 : 0.05, max: product === "dlmm" ? 10 : 20, step: 0.05 }, setFee),
       orders && slider("Filled by Limit Orders", filled, `${filled}%`, { max: 100, step: 5 }, setFilled),
       product === "dbc" && slider("Creator's Share", creator, `${creator}%`, { max: 100, step: 5 }, setCreator),
       product === "damm-v2" && slider("Compounding Share", compound, `${compound}%`, { max: 100, step: 5 }, setCompound),

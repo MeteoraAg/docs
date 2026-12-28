@@ -115,7 +115,7 @@ Do not edit these by hand. The scripts in `.github/scripts` write them, and the 
 
 ### App replicas
 
-User guides show the app with animated replicas from `/snippets/replica`, such as `<DlmmPosition />`. Prefer a replica to a screenshot. Match the live app exactly: its wording, spacing and colors. Wrap every class name in `tw()`, because Mintlify rewrites plain Tailwind names, then run `npm run build` in `.github/replica` and commit `app-replica.css`.
+User guides show the app with animated replicas from `/snippets/replica`, such as `<DlmmPosition />`. Prefer a replica to a screenshot. Keep replicas and the steps in the app out of product pages, which link to the user guide instead. Match the live app exactly: its wording, spacing and colors. Wrap every class name in `tw()`, because Mintlify rewrites plain Tailwind names, then run `npm run build` in `.github/replica` and commit `app-replica.css`.
 
 ### Product charts
 
@@ -133,12 +133,14 @@ Charts look like the Meteora app, which has one dark theme. Their styles are in 
 
 Draw one curve in a fee or curve chart. Put what it is compared with in a number above the chart.
 
-A chart opens on the worked example of its page, so change the numbers in both places.
+A chart opens on the worked example of its page, so change the numbers in both places. Write the example in the text as well, because the Markdown copy of a page has no chart.
 
 ## Frontmatter requirements for pages
 
 - title: Clear, descriptive page title
-- description: Concise summary for SEO/navigation
+- description: One sentence of 80 to 160 characters that names the product and is not used on another page
+- llmsDescription: What the page covers, for AI agents that choose a page from `llms.txt`
+- keywords: On product pages, the other words people search for, such as "anti-sniper fee"
 - Additional fields as needed (icon, iconType for cards)
 
 ## Writing standards
@@ -174,7 +176,7 @@ For product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*
 For feature pages of a product:
 
 1. What the reader gets, in one short paragraph
-2. The feature at work: a chart, an app replica or a Mermaid diagram, with a small table of the numbers worth quoting
+2. The feature at work: a chart or a Mermaid diagram, with a small table of the numbers worth quoting
 3. When to pick it, then the settings with their effect and limit
 4. What cannot be changed later and what can lose money
 5. Next Steps, with a link to the SDK example
@@ -183,7 +185,7 @@ Show each idea once. Within a product, each explanation, example, table and char
 
 Product pages (`core-products`, `helper-products`) are for people who choose, use or pay for the product. Before you add a sentence, check that it changes what a reader would choose, do, pay, earn, risk or trust:
 
-- Describe what a reader can do on mainnet today. When a release removes or deprecates a feature, take it off the product pages in the same pull request and redirect its page. The developer guide and the changelog keep the "Deprecated from release X" note and how to read old accounts.
+- Describe what a reader can do on mainnet today. When a release removes or deprecates a feature, take it off the product pages in the same pull request and redirect its page. The program reference, the SDK reference and the changelog keep the "Deprecated from release X" note and how to read old accounts. Take it out of every other developer page.
 - Instruction, argument, error and account names, account sizes, storage layouts and events go in `/developer-guides/[product]/program`. A settings table can name the field that the SDK takes.
 - Code samples go in `/developer-guides/[product]/typescript-sdk` and the math goes in `/developer-guides/[product]/formulas`. Link to them.
 - Give every product the same sections where it has the feature: positions, limit orders, launch pools, Token 2022 support and a "[product] Fees" group with an overview and one page per fee type.

@@ -64,7 +64,7 @@ Never edit these by hand. `.github/workflows/sync.yml` writes them.
 
 Do not edit `snippets/replica` or `app-replica.css` either. They copy the live app, which you cannot see.
 
-The charts in `snippets/widgets` open on the worked example of the page they are on. When you change the numbers on a page, pass the same numbers to its chart. Their styles are in `charts.css` and their colors in `snippets/widgets/kit.jsx`, both taken from the Meteora app. Do not write new colors or sizes into a chart. `plot({ look })` draws DLMM bins (`bars`), DLMM Pro liquidity (`squares`), a DAMM v2 price range (`range`), a fee schedule (`fee`) or a bonding curve or vesting schedule (`curve`). List token X first in a legend and draw one curve in a fee or curve chart.
+The charts in `snippets/widgets` open on the worked example of the page they are on, which the text gives as well. When you change the numbers on a page, pass the same numbers to its chart. Their styles are in `charts.css` and their colors in `snippets/widgets/kit.jsx`, both taken from the Meteora app. Do not write new colors or sizes into a chart. `plot({ look })` draws DLMM bins (`bars`), DLMM Pro liquidity (`squares`), a DAMM v2 price range (`range`), a fee schedule (`fee`) or a bonding curve or vesting schedule (`curve`). List token X first in a legend and draw one curve in a fee or curve chart.
 
 ## Program Releases
 
@@ -73,7 +73,7 @@ The charts in `snippets/widgets` open on the worked example of the page they are
 - Do not say that a program release is live on mainnet unless the source says so. Leave the date for the reviewer.
 - Do not document admin or operator actions in a changelog.
 - You cannot read the program repositories. Describe every program from its published IDL and SDK only. Never cite program source files, line numbers or commits.
-- State a deprecation once per page, as "Deprecated from release X".
+- State a deprecation once per page, as "Deprecated from release X", and only in the program reference, the SDK reference and the changelog.
 
 ## Voice
 
@@ -99,7 +99,7 @@ The charts in `snippets/widgets` open on the worked example of the page they are
 
 ## Page Structures
 
-Every page starts with frontmatter that has a `title` and a `description` of 160 characters or less.
+Every page starts with frontmatter that has a `title` and a `description` of 80 to 160 characters. The description names the product and is not used on another page.
 
 Product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*`):
 
@@ -111,7 +111,7 @@ Product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*`):
 6. Limits
 7. Next Steps
 
-Feature pages of a product: what the reader gets, the feature at work in a chart or diagram with a small table of numbers, when to pick it, the settings with their effect and limit, what cannot be changed later, then Next Steps with a link to the SDK example. Within a product, each explanation, example, table and chart has one page, and other pages link to it. What is the same for several products, such as applying for a token badge, gets one shared page.
+Feature pages of a product: what the reader gets, the feature at work in a chart or diagram with a small table of numbers, when to pick it, the settings with their effect and limit, what cannot be changed later, then Next Steps with a link to the SDK example. Steps in the app belong in the user guides, and product pages link to them. Within a product, each explanation, example, table and chart has one page, and other pages link to it. What is the same for several products, such as applying for a token badge, gets one shared page.
 
 Product pages (`core-products`, `helper-products`) are for people who choose, use or pay for the product. Add a sentence only if it changes what a reader would choose, do, pay, earn, risk or trust:
 

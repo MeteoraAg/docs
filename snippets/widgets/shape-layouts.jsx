@@ -49,7 +49,7 @@ export const ShapeLayouts = () => {
       done = level;
     });
   }
-  const rent = 0.00315 + ranges.length * 0.00115;
+  const rent = 0.00311 + ranges.length * 0.00115;
   const shown = Math.min(added, ranges.length);
   const sweep = useSweep({ value: shown, set: setAdded, min: 1, max: ranges.length, rest: ranges.length, ms: Math.max(60, 1600 / ranges.length) });
   const pick = (set) => (value) => {
