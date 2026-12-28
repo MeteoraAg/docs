@@ -58,6 +58,8 @@ Two scripts keep these pages in step with production. The Sync workflow runs bot
 | `sync-openapi.mjs` | API endpoint pages and tables | The production OpenAPI specs |
 | `sync-sdk-reference.mjs` | SDK reference pages and the version table | `docs.md` in each SDK repository, and npm |
 
+The same workflow runs `check-met.mjs`, which compares the MET tokenomics page with [Meteora Investor Relations](https://ir.meteora.ag). It fails when the site has a wallet, a token holder report or buyback spending that the page does not have, or when the supply drops by more than the burns on the page. Update `protocol/met/tokenomics.mdx` by hand when it does.
+
 To add an API or an SDK, add it to `.github/scripts/sources.mjs`. To fix a generated SDK page, edit `docs.md` in the SDK repository and publish a release.
 
 ## App Replicas

@@ -66,6 +66,10 @@ Do not edit `snippets/replica` or `app-replica.css` either. They copy the live a
 
 The charts in `snippets/widgets` open on the worked example of the page they are on, which the text gives as well. When you change the numbers on a page, pass the same numbers to its chart. Their styles are in `charts.css` and their colors in `snippets/widgets/kit.jsx`, both taken from the Meteora app. Do not write new colors or sizes into a chart. `plot({ look })` draws DLMM bins (`bars`), DLMM Pro liquidity (`squares`), a DAMM v2 price range (`range`), a fee schedule (`fee`) or a bonding curve or vesting schedule (`curve`). List token X first in a legend and draw one curve in a fee or curve chart.
 
+## MET and Revenue Figures
+
+MET and revenue figures come from [Meteora Investor Relations](https://ir.meteora.ag). Give a figure only when it cannot change, such as an allocation or the buybacks of a past quarter, and name its period. Link to the site for the supply, the price, the MET staked, the MET bought back so far and monthly revenue. `.github/scripts/check-met.mjs` compares the tokenomics page with the site every day.
+
 ## Program Releases
 
 - Meteora announces security fixes itself. Skip the Security section of a program or SDK changelog, and skip any item about a check that was added or corrected. Do not mention in the page or the pull request that you skipped something.

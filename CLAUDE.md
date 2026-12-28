@@ -135,6 +135,10 @@ Draw one curve in a fee or curve chart. Put what it is compared with in a number
 
 A chart opens on the worked example of its page, so change the numbers in both places. Write the example in the text as well, because the Markdown copy of a page has no chart.
 
+### MET and revenue figures
+
+MET and revenue figures come from [Meteora Investor Relations](https://ir.meteora.ag). Give a figure only when it cannot change, such as an allocation or the buybacks of a past quarter, and name its period. Link to the site for the supply, the price, the MET staked, the MET bought back so far and monthly revenue. `.github/scripts/check-met.mjs` compares the tokenomics page with the site every day.
+
 ## Frontmatter requirements for pages
 
 - title: Clear, descriptive page title
