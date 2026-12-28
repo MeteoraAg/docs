@@ -2,7 +2,7 @@
 title: "DBC TS SDK Transfer Hooks"
 sidebarTitle: "Transfer Hooks"
 description: "Copy a file, run it: create a transfer hook config and pool, swap and claim fees with the DBC SDK."
-llmsDescription: "Complete, runnable TypeScript files for DBC Token 2022 transfer-hook pools on @meteora-ag/dynamic-bonding-curve-sdk 3 with @solana/kit 8, sharing one setup.ts (rpc, wallet, send). Covers hook-config.ts with createConfigWithTransferHook, the rejection of quote mints with a non-zero transfer fee or a live transfer fee config authority, hook-pool.ts with createPoolWithTransferHook and the hook's extra account list, hook-state.ts, hook-swap.ts with swap2WithTransferHook and TransferHookAccountsInfo, hook-claim.ts with claimPartnerTradingFee2 and claimCreatorTradingFee2, and completion and DAMM v2 migration. createConfig2 sets a base transfer fee and does not take a transfer hook program."
+llmsDescription: "Complete, runnable TypeScript files for DBC Token 2022 transfer-hook pools on @meteora-ag/dynamic-bonding-curve-sdk 3 with @solana/kit 8, sharing one setup.ts (rpc, wallet, send). Starts with a minimal Anchor transfer hook program to build and deploy to a local copy of mainnet. Covers hook-config.ts with createConfigWithTransferHook, the rejection of quote mints with a non-zero transfer fee or a live transfer fee config authority, hook-pool.ts with createPoolWithTransferHook and the hook's extra account list, hook-state.ts, hook-swap.ts with swap2WithTransferHook and TransferHookAccountsInfo, hook-claim.ts with claimPartnerTradingFee2 and claimCreatorTradingFee2, and completion and DAMM v2 migration. createConfig2 sets a base transfer fee and does not take a transfer hook program."
 ---
 
 import Env from "/snippets/sdk/env.mdx";
@@ -34,7 +34,7 @@ Use this page for the TypeScript integration surface. For product behavior, see 
 
 ## Setup
 
-Each step is one complete file. The first two you run print a config address and a pool address, and every later file takes one of them as an argument.
+Each step is one complete file. You deploy a hook program, then create a config and a pool. Each step prints an address that a later file takes as an argument.
 
 In a new folder, or in the one from [Getting Started](/developer-guides/dbc/typescript-sdk/getting-started), install the packages:
 
@@ -53,15 +53,99 @@ Save your settings and the shared file that every step imports:
 
 Then [create a wallet and start the network](/developer-guides/dbc/typescript-sdk/getting-started#create-a-wallet-and-start-the-network).
 
-The files use a demo hook program that is deployed on mainnet, `5GmTn2FdyuhbXJ7Rs3zAzpfWMNYJoBm3meNE4Aq5GjhD`, so you can run them on the local copy. It only accepts small transfers, which is why the swap below is tiny.
+## Deploy a Transfer Hook
+
+A transfer hook is your own program, and Token 2022 calls it on every transfer. This one allows every transfer, so you have a working start for your rule. You need Rust, Anchor and the Solana CLI `4.1` or later. The [Anchor installation guide](https://www.anchor-lang.com/docs/installation) sets up all three.
+
+Create the program inside your project folder:
+
+```bash
+anchor init token-hook --template single --no-git --no-install
+cargo add --manifest-path token-hook/programs/token-hook/Cargo.toml spl-transfer-hook-interface@2.1 spl-tlv-account-resolution@0.11
+```
+
+Replace the generated `lib.rs` with this file:
+
+```rust token-hook/programs/token-hook/src/lib.rs
+use anchor_lang::prelude::*;
+use spl_tlv_account_resolution::state::ExtraAccountMetaList;
+use spl_transfer_hook_interface::instruction::ExecuteInstruction;
+
+declare_id!("11111111111111111111111111111111"); // anchor keys sync fills this in
+
+#[program]
+pub mod token_hook {
+    use super::*;
+
+    // Runs once for each mint. Lists the extra accounts your rule reads, and this one reads none
+    pub fn initialize_extra_account_meta_list(ctx: Context<InitializeExtraAccountMetaList>) -> Result<()> {
+        let mut data = ctx.accounts.extra_account_meta_list.try_borrow_mut_data()?;
+        ExtraAccountMetaList::init::<ExecuteInstruction>(&mut data, &[])?;
+        Ok(())
+    }
+
+    // Token 2022 calls this on every transfer. Return an error to block the transfer
+    #[instruction(discriminator = [105, 37, 101, 197, 75, 251, 102, 26])] // Execute in the transfer hook interface
+    pub fn transfer_hook(_ctx: Context<TransferHook>, amount: u64) -> Result<()> {
+        msg!("Transfer of {}", amount);
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct InitializeExtraAccountMetaList<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    /// CHECK: the address is checked by the seeds
+    #[account(
+        init,
+        payer = payer,
+        space = ExtraAccountMetaList::size_of(0)?,
+        seeds = [b"extra-account-metas", mint.key().as_ref()],
+        bump
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    /// CHECK: only used in the seeds
+    pub mint: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+// The accounts that Token 2022 passes, in this order
+#[derive(Accounts)]
+pub struct TransferHook<'info> {
+    /// CHECK: the token account that sends
+    pub source: UncheckedAccount<'info>,
+    /// CHECK: your token
+    pub mint: UncheckedAccount<'info>,
+    /// CHECK: the token account that receives
+    pub destination: UncheckedAccount<'info>,
+    /// CHECK: the owner or delegate of the source account
+    pub owner: UncheckedAccount<'info>,
+    /// CHECK: the list for this mint
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+}
+```
+
+Build it and deploy it to the local copy of mainnet. Mainnet only accepts new programs in SBPF version 3, so the build asks for it:
+
+```bash
+cd token-hook && anchor keys sync && cargo build-sbf --arch v3 --tools-version v1.57 && cd ..
+solana program deploy token-hook/target/deploy/token_hook.so --url http://127.0.0.1:8899 --keypair keypair.json
+```
+
+```text
+Program Id: k135TsjG8aqpvEFB5XEvWrx3ygikXdUC1uK3yRvvUrp
+```
+
+If you already have a hook program, deploy it the same way and use its address below.
 
 <Warning>
-  Use the demo hook on the local copy only. A hook runs on every transfer of your token, so whoever controls the hook program can block trading. For a launch, use a program that you control or trust.
+  A hook runs on every transfer of your token, so whoever can upgrade the hook program can block trading. For a launch, use a program that you control or trust.
 </Warning>
 
 ## Create a Transfer-Hook Config
 
-Transfer hook configs require `TokenType.Token2022` and an executable transfer hook program.
+Transfer hook configs require `TokenType.Token2022` and an executable transfer hook program. Pass the program ID that the deploy printed.
 
 ```typescript hook-config.ts
 import {
@@ -82,7 +166,7 @@ import {
 import { address, generateKeyPairSigner } from "@solana/kit";
 import { rpc, send, wallet } from "./setup.ts";
 
-const transferHookProgram = address("5GmTn2FdyuhbXJ7Rs3zAzpfWMNYJoBm3meNE4Aq5GjhD"); // demo hook, for local tests only
+const transferHookProgram = address(process.argv[2]!); // your hook program
 
 const curveConfig = buildCurveWithMarketCap({
   token: {
@@ -154,19 +238,19 @@ console.log(`Config: ${config.address}`);
 ```
 
 ```bash
-npx tsx --env-file=.env hook-config.ts
+npx tsx --env-file=.env hook-config.ts HOOK_PROGRAM
 ```
 
 ```text
-Confirmed: 2JT8aT7L4uGMFo4sJsdoxZKPwNfwo2pFKx7ggTxiGisgz3osMkvVMarageKMNvmqA81DuPGhUM1gXfBpYYgn2bxr
-Config: HDr92yfX5C2KTdD4GGjGq4Gcwt1Eu2J7s8YXSs4ejgU9
+Confirmed: 4a35URW77rpaUxfWpYQmg34EZLXPMfoEJok97315hzTfK4xeTDVwsZyFUN47MJPQvgQkE5jv9TjHwTLYG3yBj4Zt
+Config: GhinwoZxpbKGEo4s8KFJwnLgrkajbKfRsnscLkgkQADE
 ```
 
 `CreatorUpdateAndMintAuthority` and `PartnerUpdateAndMintAuthority` are only valid for transfer-hook configs. Standard configs reject mint-authority options.
 
 ## Create a Transfer-Hook Pool
 
-This creates the mint and the pool from your config. A hook that reads extra accounts needs its account list created for the new mint, or every swap fails. Each hook program has its own instruction for that. The file adds the demo hook's instruction to the same transaction, so the pool is ready to trade.
+This creates the mint and the pool from your config. The new mint also needs the hook's account list, even an empty one. Without it, every swap fails with `MissingRemainingAccountForTransferHook` (6071). The file creates the list in the same transaction, so the pool is ready to trade.
 
 ```typescript hook-pool.ts
 import { deriveDbcPoolAddress, DynamicBondingCurveClient, NATIVE_MINT } from "@meteora-ag/dynamic-bonding-curve-sdk";
@@ -176,7 +260,6 @@ import {
   generateKeyPairSigner,
   getAddressEncoder,
   getProgramDerivedAddress,
-  type Address,
 } from "@solana/kit";
 import { rpc, send, wallet } from "./setup.ts";
 
@@ -194,24 +277,20 @@ const { instructions } = await client.creator.createPoolWithTransferHook({
   poolCreator: wallet,
 });
 
-// Creates the demo hook's account list for this mint. Replace it with your hook's instruction
-const hook = address("5GmTn2FdyuhbXJ7Rs3zAzpfWMNYJoBm3meNE4Aq5GjhD");
-const findAddress = async (seed: string, mint: Address) => {
-  const [pda] = await getProgramDerivedAddress({
-    programAddress: hook,
-    seeds: [seed, getAddressEncoder().encode(mint)],
-  });
-  return pda;
-};
+// Creates the hook's account list for this mint. Change it if your hook's instruction is different
+const hookConfig = await client.state.getConfigWithTransferHook(config);
+if (!hookConfig) throw new Error("Config not found");
+const hook = hookConfig.transferHookProgram;
+const [extraAccountMetaList] = await getProgramDerivedAddress({
+  programAddress: hook,
+  seeds: ["extra-account-metas", getAddressEncoder().encode(baseMint.address)],
+});
 const initHookAccounts = {
   programAddress: hook,
   accounts: [
     { address: wallet.address, role: AccountRole.WRITABLE_SIGNER, signer: wallet },
-    { address: await findAddress("extra-account-metas", baseMint.address), role: AccountRole.WRITABLE },
+    { address: extraAccountMetaList, role: AccountRole.WRITABLE },
     { address: baseMint.address, role: AccountRole.READONLY },
-    { address: await findAddress("counter", baseMint.address), role: AccountRole.WRITABLE },
-    { address: address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"), role: AccountRole.READONLY },
-    { address: address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"), role: AccountRole.READONLY },
     { address: address("11111111111111111111111111111111"), role: AccountRole.READONLY },
   ],
   data: new Uint8Array([92, 197, 174, 197, 41, 124, 19, 3]), // initialize_extra_account_meta_list
@@ -229,9 +308,9 @@ npx tsx --env-file=.env hook-pool.ts CONFIG_ADDRESS
 ```
 
 ```text
-Confirmed: 5ySbgU4XREwvFNWXZhvzXDgsVzcRDCpga6QMmwCkevgequ61tP3rgbyua4ytBCQs5ERrB7vHYfPcbWZJHaQZuwHQ
-Token mint: 7KJjDmWJLfVLHJe6FB3cJW1hivbxu5deAoAQBk9745kd
-Pool: uCyzUZn4grHnofZ9UKTaZ3UJrnEZPoorwDqvqc3LMzB
+Confirmed: ydcgtcNFkE3MGAYUqoTh5FZuGK2BVTTbgbCtYdDLHGY12AoDSXoLq3sknpY7cVCS88K3LSZqjxnK24kWPUqDHEN
+Token mint: 8YWxEzmz2EkULXVV6Xen7vXx4ZoKQ11kGpyTFfPiPet3
+Pool: EUZh2dEk4bvbx5gMoxx3dHj8n3NhPaZxByzrs8xGagA
 ```
 
 `transferHookProgram` defaults to the config's. The SDK derives the pool and vault accounts inside the builder, and `deriveDbcPoolAddress` gives you the pool address for the steps below.
@@ -268,7 +347,7 @@ npx tsx --env-file=.env hook-state.ts POOL_ADDRESS
 
 ```text
 {
-  baseMint: '7KJjDmWJLfVLHJe6FB3cJW1hivbxu5deAoAQBk9745kd',
+  baseMint: '8YWxEzmz2EkULXVV6Xen7vXx4ZoKQ11kGpyTFfPiPet3',
   quoteReserve: 0n,
   migrationQuoteThreshold: 83333333333n
 }
@@ -293,7 +372,7 @@ if (!virtualPool) throw new Error("Pool not found");
 const config = await client.state.getPoolConfig(virtualPool.poolState.config);
 if (!config) throw new Error("Config not found");
 
-const amountIn = 100_000n; // 0.0001 SOL, small enough for the demo hook
+const amountIn = 10_000_000n; // 0.01 SOL
 const quote = client.pool.swapQuote2({
   virtualPool,
   config,
@@ -322,8 +401,8 @@ npx tsx --env-file=.env hook-swap.ts POOL_ADDRESS
 ```
 
 ```text
-Receive about 4949.976457 tokens
-Confirmed: 3u2bPtRujeezGCr571yXQU97jRAfMG4TTW4AyXEr4ULrHM4GSmpU49bmcXYeWNBFJNn9s2pu1qdSvMyQb7Ao5nPQ
+Receive about 494764.885671 tokens
+Confirmed: 5yi58hnM4GwVAZeJcZBmgdKVnkNnCZnevn36SzvuYhJWfMhh7QP2bsB2WFZCqxpjyq7AE3vsMuTpVN2BGnCGvU2c
 ```
 
 When a referral account is present and the referral fee is paid in base tokens, the SDK includes both `AccountsType.TransferHookBase` and `AccountsType.TransferHookBaseReferral` slices.
@@ -367,8 +446,8 @@ npx tsx --env-file=.env hook-claim.ts POOL_ADDRESS
 ```
 
 ```text
-Confirmed: 2n7Gkjc68ufJkwT9pWoxTrBQNq61Nx5A3wQE3ktz4kxWwtNM2J67Evmfg8TxXVJNnXRdpNRVsz9mQHpQGfgBud9D
-Confirmed: 4XNzbBWaoGJVKje8w3Q74exAnBch1ng1b32P8hu3eRL6DEVM5XznpRbQFgcaGziApM7E9EUvFLE9qssjGEvXfZuP
+Confirmed: 5hbLDoJVMFgjHpmqxYaq4modsDdcXQr2GxFGZvpWVUPHGZGW7JGMkaDaPuJaH8PhYSGC5X4Jvox92xtnbkqKFSZq
+Confirmed: 58UPrnVdnewnWt4tk3AMve8e4fbkj1iZGJfF41mvv7DFFhKpVS7LTZLG3ivmrzVJdMa7YUA7ED9qxXCVjbrggzs3
 ```
 
 For standard pools, use the non-transfer-hook claim methods:
@@ -384,11 +463,10 @@ For standard pools, use the non-transfer-hook claim methods:
 
 When the transfer-hook pool completes its bonding curve, DBC revokes the base mint's transfer-hook program id and transfer-hook authority. After completion, use the normal DAMM v2 migration methods. Run this once the curve is complete.
 
-The demo hook rejects large transfers with `AmountTooBig`, so it cannot fill the curve above. To try completion, make a pool with a small supply:
+To try completion on the local copy:
 
-1. In `hook-config.ts`, set `totalTokenSupply` to `10_000`, then run it and `hook-pool.ts` again.
-2. In `hook-swap.ts`, set `amountIn` to `100_000_000_000n` (100 SOL) and both `swapMode` values to `SwapMode.PartialFill`, then run it. The buy takes about 83 SOL and completes the curve.
-3. Run `hook-migrate.ts` with the new pool address.
+1. In `hook-swap.ts`, set `amountIn` to `100_000_000_000n` (100 SOL) and both `swapMode` values to `SwapMode.PartialFill`, then run it. The buy takes about 83 SOL and completes the curve.
+2. Run `hook-migrate.ts` with the pool address.
 
 ```typescript hook-migrate.ts
 import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
@@ -407,7 +485,7 @@ npx tsx --env-file=.env hook-migrate.ts POOL_ADDRESS
 ```
 
 ```text
-Confirmed: 5pbckFbqdRsDqEd8PQjZbRwV8h56WxoBcqGwHT2H8xHPfpd3fdqgUKZrMaU8FGbjW2ehCeJyAYRHnbLozuvaoGY7
+Confirmed: 4BuidM4KHeYGGZkQjqXXapfDW4U9gafrQWeAYFQ8fFGkmR6G4GKdrsEbVia3hKoFgop5dtmLmyDEA2mULvUBQfbg
 ```
 
 ## Next Steps
