@@ -740,7 +740,7 @@ export const exchangeScene = {
     },
     {
       title: "Read",
-      caption: "The header shows the key numbers. The chart sits next to the order book built from DLMM v1 liquidity.",
+      caption: "The header shows the key numbers. The chart sits next to the order book built from DLMM liquidity.",
       actions: [{ cam: "header", wait: 2200 }, { cam: "chart", wait: 1600 }, { cam: "book", wait: 2000 }],
     },
     {

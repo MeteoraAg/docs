@@ -396,7 +396,7 @@ const QuickReview = ({ s }) => (
 );
 
 export const quickCreateScene = {
-  label: "Creating a DLMM v1 pool with Quick Create",
+  label: "Creating a DLMM pool with Quick Create",
   initial: { view: "page", type: "dlmm", base: "", preset: 1, menu: false, price: "", edited: false, ack: false, busy: false, toast: null },
   steps: [
     {
@@ -880,7 +880,7 @@ const DlmmForm = ({ s }) => {
 };
 
 export const dlmmLaunchScene = {
-  label: "Launching a token on a DLMM v1 pool with an ILM Curve",
+  label: "Launching a token on a DLMM pool with an ILM Curve",
   initial: { base: "", price: "", seed: "", focus: false, max: "", collect: "Base + Quote", lock: "None", scroll: 0, preview: 0, view: "", busy: false, review: 0, toast: null },
   steps: [
     {

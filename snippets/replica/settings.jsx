@@ -301,7 +301,7 @@ export const settingsScene = {
     },
     {
       title: "DLMM",
-      caption: "Set how far the price may move before a DLMM v1 transaction fails. Dynamic adjusts liquidity slippage for you.",
+      caption: "Set how far the price may move before a DLMM transaction fails. Dynamic adjusts liquidity slippage for you.",
       actions: [...openOn("DLMM"), { cam: "swap", wait: 200 }, { to: "swap-1%", click: true, set: { swap: "1" }, wait: 500 }, { cam: "impact" }, { to: "impact-1%", click: true, set: { impact: "1" }, wait: 500 }, { to: "save", click: true, set: { tab: "" } }],
     },
     {

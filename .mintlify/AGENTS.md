@@ -28,7 +28,7 @@ Act on a merged pull request only when it is in this table. Ignore every other o
 
 | Product | What it is | SDK client |
 | --- | --- | --- |
-| DLMM v1 | Concentrated liquidity in bins, with dynamic fees and limit orders | `@solana/kit` |
+| DLMM | Concentrated liquidity in bins, with dynamic fees and limit orders | `@solana/kit` |
 | DLMM Pro | Concentrated liquidity in ticks, with multi-range NFT positions and on-chain limit orders. In beta | `@solana/kit` |
 | DAMM v2 | Constant product AMM with position NFTs and launch fee schedules | `@solana/kit` |
 | Dynamic Bonding Curve (DBC) | Customizable virtual curves for token launches | `@solana/kit` |
@@ -46,7 +46,7 @@ Kit builders return `{ instructions }`. The caller builds, signs and sends the t
 
 - `get-started`: introduction and how to choose a product
 - `user-guides`: guides to the Meteora app
-- `core-products`: DLMM v1, DLMM Pro, DAMM v2 and DBC
+- `core-products`: DLMM, DLMM Pro, DAMM v2 and DBC
 - `helper-products`: Alpha Vault, Dynamic Fee Sharing, Met Lock, Presale Vault and Zap
 - `developer-guides`: build guides, programs, SDKs and changelogs
 - `api-reference`: REST APIs
@@ -88,10 +88,9 @@ Do not edit `snippets/replica` or `app-replica.css` either. They copy the live a
 
 ## Terms and Punctuation
 
-- Write "Token 2022", "on-chain", "permissionless", "DLMM v1", "DAMM v2" and "Alpha Vault".
-- Write "DLMM v1", not "DLMM". Keep "DLMM" for the `DLMM` SDK class, for labels quoted from the app and in legal pages.
+- Write "Token 2022", "on-chain", "permissionless", "DLMM", "DAMM v2" and "Alpha Vault".
 - "Launch Pool" is the product. "Anti-Sniper Suite" or "A.S.S." is the toolkit.
-- A "liquidity provider" or "LP" holds a "position". DLMM v1 prices sit in "bins" and DLMM Pro prices in "ticks".
+- A "liquidity provider" or "LP" holds a "position". DLMM prices sit in "bins" and DLMM Pro prices in "ticks".
 - US spelling. No em dashes, arrows, emoji or serial commas.
 
 `.vale.ini` and `styles/Meteora` check most of these rules on every pull request.

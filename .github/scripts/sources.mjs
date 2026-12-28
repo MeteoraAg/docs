@@ -1,11 +1,8 @@
 // Where the generated parts of the docs come from. Public repositories and production hosts only.
 
-// The API specs and the SDK docs write DLMM. The docs write DLMM v1.
-export const nameDlmmV1 = (text) => text.replace(/\bDLMM\b(?!\s+(?:Pro|v1)\b)/g, "DLMM v1");
-
 export const APIS = [
   { dir: "dlmm-pro", url: "https://dlmm-pro.datapi.meteora.ag", title: "DLMM Pro API" },
-  { dir: "dlmm", url: "https://dlmm.datapi.meteora.ag", title: "DLMM v1 API" },
+  { dir: "dlmm", url: "https://dlmm.datapi.meteora.ag", title: "DLMM API" },
   { dir: "damm-v2", url: "https://damm-v2.datapi.meteora.ag", title: "DAMM v2 API" },
   { dir: "dbc", url: "https://dbc.datapi.meteora.ag", title: "DBC API" },
   { dir: "pool-discovery", url: "https://pool-discovery-api.datapi.meteora.ag", title: "Pool Discovery API" },
@@ -27,7 +24,7 @@ export const APIS = [
 // the SDK reference pages are generated from. The other SDKs keep a reference page written in this repository.
 export const SDKS = [
   { product: "dlmm-pro", name: "DLMM Pro", pkg: "@meteora-ag/dlmm-pro-sdk", repo: "dlmm-pro-sdk", path: "", reference: true },
-  { product: "dlmm", name: "DLMM v1", pkg: "@meteora-ag/dlmm", repo: "dlmm-sdk", path: "ts-client/" },
+  { product: "dlmm", name: "DLMM", pkg: "@meteora-ag/dlmm", repo: "dlmm-sdk", path: "ts-client/" },
   { product: "damm-v2", name: "DAMM v2", pkg: "@meteora-ag/cp-amm-sdk", repo: "damm-v2-sdk", path: "", reference: true },
   {
     product: "dbc",
