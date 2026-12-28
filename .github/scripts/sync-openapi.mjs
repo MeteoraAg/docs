@@ -47,7 +47,8 @@ function table(rows) {
     .join("\n\n");
 }
 
-const docs = JSON.parse(readFileSync("docs.json", "utf8"));
+const config = readFileSync("docs.json", "utf8");
+const docs = JSON.parse(config);
 const failures = [];
 
 for (const { dir, url, title, names = {} } of APIS) {
@@ -96,7 +97,8 @@ for (const { dir, url, title, names = {} } of APIS) {
   }
 }
 
-write("docs.json", `${JSON.stringify(docs, null, 2)}\n`);
+// Editors differ on the last newline, so keep the one the file has.
+write("docs.json", JSON.stringify(docs, null, 2) + (config.endsWith("\n") ? "\n" : ""));
 
 for (const failure of failures) console.log(`::error::${failure}`);
 console.log(changed.length ? `${check ? "Out of date" : "Updated"}:\n${changed.join("\n")}` : "Every API spec is up to date.");

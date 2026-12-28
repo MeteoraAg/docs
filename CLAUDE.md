@@ -137,7 +137,7 @@ A chart opens on the worked example of its page, so change the numbers in both p
 
 ### MET and revenue figures
 
-MET and revenue figures come from [Meteora Investor Relations](https://ir.meteora.ag). Give a figure only when it cannot change, such as an allocation or the buybacks of a past quarter, and name its period. Link to the site for the supply, the price, the MET staked, the MET bought back so far and monthly revenue. `.github/scripts/check-met.mjs` compares the tokenomics page with the site every day.
+MET and revenue figures come from [Meteora Investor Relations](https://ir.meteora.ag). Give a figure only when it cannot change, such as an allocation or the buybacks of a past quarter, and name its period. Link to `/protocol/dashboard` for the MET price and supply and for daily volume. It loads them from the public APIs. Link to the site for the circulating supply, the MET staked, the MET bought back so far and monthly revenue. `.github/scripts/check-met.mjs` compares the tokenomics page with the site every day.
 
 ## Frontmatter requirements for pages
 

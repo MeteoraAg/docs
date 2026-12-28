@@ -14,6 +14,7 @@ export const MUTED = "#9595B2";
 export const TEXT = "#F9F9FB";
 
 export const pct = (v, digits = 2) => `${v.toFixed(digits).replace(/\.?0+$/, "")}%`;
+export const usd = (v, digits = 3) => `$${v.toLocaleString("en-US", { notation: "compact", minimumSignificantDigits: digits, maximumSignificantDigits: 3 })}`;
 export const num = (v, digits = 2) => v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
 // Moves a value from min to rest the first time the chart is on screen, and from min to max when a reader presses Play.
@@ -53,6 +54,25 @@ export const useSweep = ({ value, set, min = 0, max, rest = max, step = 1, ms = 
       setGoal(max);
     },
   };
+};
+
+// Loads figures from the public APIs when the page opens. read turns the answers into what the chart draws, and throws when a figure is missing.
+export const useApi = (urls, read) => {
+  const [state, setState] = useState({});
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const stop = new AbortController();
+    setState({});
+    Promise.all(urls.map(async (url) => {
+      const answer = await fetch(url, { signal: stop.signal });
+      if (!answer.ok) throw new Error(`${url} answered ${answer.status}`);
+      return answer.json();
+    }))
+      .then((answers) => setState({ data: read(answers) }))
+      .catch(() => !stop.signal.aborted && setState({ failed: true }));
+    return () => stop.abort();
+  }, [attempt]);
+  return { ...state, retry: () => setAttempt(attempt + 1) };
 };
 
 export const panel = (box, children) => <div ref={box} className="not-prose chart">{children}</div>;
@@ -117,13 +137,20 @@ export const slider = (label, value, shown, { min = 0, max, step = 1 }, onChange
 
 // One bar divided between the items, with a row for each: [name, value, text at the end, color]
 export const split = (label, items, total) => (
-  <div role="img" aria-label={`${label}. ${items.map(([name, , text]) => `${name}: ${text}`).join(". ")}.`} style={{ margin: "16px 0" }}>
+  <div role="img" aria-label={`${label}. ${items.map(([name, , text]) => `${name}: ${text}`).join(". ")}.`} className="chart-split">
     <div className="chart-track">
       {items.map(([name, value, , color]) => value > 0 && <i key={name} style={{ width: `${(value / total) * 100}%`, minWidth: 3, background: color }} />)}
     </div>
     <div className="chart-rows">
       {items.map(([name, , text, color]) => <div key={name} className="chart-row"><span>{key(color)}{name}</span><b>{text}</b></div>)}
     </div>
+  </div>
+);
+
+// What a chart shows in place of figures that are still loading or did not load
+export const pending = ({ failed, retry }, height) => (
+  <div role="status" className={failed ? "chart-pending" : "chart-pending is-loading"} style={{ minHeight: height }}>
+    {failed ? <>The figures did not load.<button type="button" onClick={retry} className="chart-play">Try Again</button></> : "Loading"}
   </div>
 );
 
