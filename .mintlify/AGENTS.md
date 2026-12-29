@@ -68,7 +68,7 @@ The charts in `snippets/widgets` open on the worked example of the page they are
 
 ## MET and Revenue Figures
 
-MET and revenue figures come from [Meteora Investor Relations](https://ir.meteora.ag). Give a figure only when it cannot change, such as an allocation or the buybacks of a past quarter, and name its period. Link to `/protocol/dashboard` for the MET price, supply and stake and for daily volume, which it loads live. Link to the site for the circulating supply, the MET bought back so far and monthly revenue. `.github/scripts/check-met.mjs` compares the tokenomics page with the site every day.
+MET and revenue figures come from [Meteora Investor Relations](https://ir.meteora.ag). Give a figure only when it cannot change, such as an allocation or the buybacks of a past quarter, and name its period. Link to `/protocol/statistics` for the MET price, supply and stake and for daily volume, which it loads live. Link to the site for the circulating supply, the MET bought back so far and monthly revenue. `.github/scripts/check-met.mjs` compares the tokenomics page with the site every day.
 
 ## Program Releases
 

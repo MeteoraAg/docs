@@ -149,10 +149,10 @@ export const split = (label, items, total) => (
   </div>
 );
 
-// What a chart shows in place of figures that are still loading or did not load
+// What a chart shows in place of numbers that are still loading or did not load
 export const pending = ({ failed, retry }, height) => (
   <div role="status" className={failed ? "chart-pending" : "chart-pending is-loading"} style={{ minHeight: height }}>
-    {failed ? <>The figures did not load.<button type="button" onClick={retry} className="chart-play">Try Again</button></> : "Loading"}
+    {failed ? <>The numbers did not load.<button type="button" onClick={retry} className="chart-play">Try Again</button></> : "Loading"}
   </div>
 );
 

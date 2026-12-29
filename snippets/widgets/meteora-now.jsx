@@ -3,7 +3,7 @@ import { CYAN, GRAY, ORANGE, VIOLET, head, panel, pending, split, stats, tabs, u
 // What the pools of each product hold, trade and earn right now.
 export const MeteoraNow = () => {
   const [figure, setFigure] = useState("TVL");
-  const names = ["TVL", "Volume", "Fees to LPs"];
+  const names = ["TVL", "Volume", "LP Fees"];
   const urls = [...["dlmm", "damm-v2", "dlmm-pro"].map((host) => `https://${host}.datapi.meteora.ag/stats/protocol_metrics`), "https://damm-api.meteora.ag/pools-metrics"];
 
   const now = useApi(urls, ([dlmm, dammV2, dlmmPro, dammV1]) => {
@@ -27,7 +27,7 @@ export const MeteoraNow = () => {
       {stats([
         ["TVL", usd(total(0))],
         ["Volume, 24 hours", usd(total(1))],
-        ["Fees to LPs, 24 hours", usd(total(2))],
+        ["LP fees, 24 hours", usd(total(2))],
       ])}
       {split(figure, rows(names.indexOf(figure)), total(names.indexOf(figure)))}
     </> : pending(now, 215)}
