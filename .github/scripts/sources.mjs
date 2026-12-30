@@ -31,7 +31,7 @@ export const SDKS = [
     name: "DBC",
     pkg: "@meteora-ag/dynamic-bonding-curve-sdk",
     repo: "dynamic-bonding-curve-sdk",
-    path: "packages/dynamic-bonding-curve/",
+    path: "",
     reference: true,
   },
   { product: "presale-vault", name: "Presale Vault", pkg: "@meteora-ag/presale", repo: "presale-sdk", path: "" },
