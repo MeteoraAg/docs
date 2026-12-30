@@ -2,7 +2,7 @@
 title: "Call Dynamic Fee Sharing From Your Program"
 sidebarTitle: "CPI"
 description: "Create, fund and claim from Dynamic Fee Sharing vaults inside your own Solana program, with Anchor CPI."
-llmsDescription: "Rust CPI integration for the dynamic_fee_sharing program: program ID, git and path dependencies with the cpi feature, Anchor 1.x requirement, a fund_fee CPI example, the five CPI calls with account contexts and signers, event-CPI accounts, account requirements, fund_by_claiming_fee checks and remaining accounts, token program handling, common CPI failures and best practices."
+llmsDescription: "Rust CPI integration for the dynamic_fee_sharing program: program ID, bindings generated from the IDL with declare_program!, a fund_fee CPI example, the five CPI calls with account contexts and signers, event-CPI accounts, account requirements, fund_by_claiming_fee checks and remaining accounts, token program handling, common CPI failures and best practices."
 ---
 
 Your program can create a vault, fund it from its own token accounts or claim a share it is owed, all inside one of its instructions. A program PDA can be the `funder`, the `base` or a recipient, because each of those only needs to sign.
@@ -11,41 +11,33 @@ Your program can create a vault, fund it from its own token accounts or claim a 
 
 `dfsdo2UqvwfN8DuUVrMRNfQe11VaiNoKcMqLHVvDPzh` on mainnet and devnet.
 
-## Add the Crate
+## Setup
 
-Add the program crate from git with the `cpi` feature, pinned to the released code:
-
-```toml
-[dependencies]
-dynamic-fee-sharing = { git = "https://github.com/MeteoraAg/dynamic-fee-sharing", rev = "94880e2f2c70f8bb5d74202453254deb30a027a0", package = "dynamic-fee-sharing", features = ["cpi"] }
-```
-
-For local development next to a clone of the program repository:
+Copy [`idl.json`](https://github.com/MeteoraAg/dynamic-fee-sharing-sdk/blob/main/src/idl/idl.json) into an `idls` folder in your workspace and name it `dynamic_fee_sharing.json`. Anchor's [`declare_program!`](https://www.anchor-lang.com/docs/features/declare-program) turns it into a client module with CPI functions, account types and the program ID. The generated code uses `bytemuck`, so add it to your crate:
 
 ```toml
 [dependencies]
-dynamic-fee-sharing = { path = "../dynamic-fee-sharing/programs/dynamic-fee-sharing", features = ["cpi"] }
+anchor-lang = "1.2.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 ```
-
-The crate name in Rust code is `dynamic_fee_sharing`.
 
 ## Call an Instruction
 
-Anchor generates a CPI helper for each instruction. The account structs have the same names as the program's instruction contexts.
-
-The crate uses Anchor 1.0.2, so your program needs Anchor 1.x, where `CpiContext::new` takes the program ID instead of the program account.
+Each instruction has a function in `dynamic_fee_sharing::cpi` and an account struct with the same name in `dynamic_fee_sharing::cpi::accounts`. In Anchor 1.x, `CpiContext::new` takes the program ID instead of the program account.
 
 ```rust
 use anchor_lang::prelude::*;
-use dynamic_fee_sharing::cpi;
-use dynamic_fee_sharing::cpi::accounts::FundFeeCtx;
+
+declare_program!(dynamic_fee_sharing);
+
+use dynamic_fee_sharing::cpi::accounts::FundFee;
 
 pub fn fund_fee_via_cpi<'info>(
     ctx: Context<'info, YourFundCtx<'info>>,
     max_amount: u64,
 ) -> Result<()> {
     let cpi_program = ctx.accounts.dynamic_fee_sharing_program.key();
-    let cpi_accounts = FundFeeCtx {
+    let cpi_accounts = FundFee {
         fee_vault: ctx.accounts.fee_vault.to_account_info(),
         token_vault: ctx.accounts.token_vault.to_account_info(),
         token_mint: ctx.accounts.token_mint.to_account_info(),
@@ -56,9 +48,11 @@ pub fn fund_fee_via_cpi<'info>(
         program: ctx.accounts.dynamic_fee_sharing_program.to_account_info(),
     };
 
-    cpi::fund_fee(CpiContext::new(cpi_program, cpi_accounts), max_amount)
+    dynamic_fee_sharing::cpi::fund_fee(CpiContext::new(cpi_program, cpi_accounts), max_amount)
 }
 ```
+
+`YourFundCtx` is your own accounts struct with those accounts.
 
 If the funder is a PDA of your program, use `CpiContext::new_with_signer` with its seeds.
 
@@ -68,13 +62,13 @@ If the funder is a PDA of your program, use `CpiContext::new_with_signer` with i
 
 ## Common CPI Calls
 
-| CPI call | Account context | Parameters | Notes |
+| CPI call | Account struct | Parameters | Notes |
 | --- | --- | --- | --- |
-| `cpi::initialize_fee_vault` | `InitializeFeeVaultCtx` | `InitializeFeeVaultParameters` | Creates a keypair-based fee vault. The fee vault account signs. |
-| `cpi::initialize_fee_vault_pda` | `InitializeFeeVaultPdaCtx` | `InitializeFeeVaultParameters` | Creates a PDA fee vault from `base` and `token_mint`. The base account signs. |
-| `cpi::fund_fee` | `FundFeeCtx` | `max_amount` | Transfers from `fund_token_vault` and updates fee-per-share accounting. |
-| `cpi::fund_by_claiming_fee` | `FundByClaimingFeeCtx` | `payload` | Invokes a whitelisted DAMM v2 or DBC instruction using the PDA fee vault as signer. |
-| `cpi::claim_fee` | `ClaimFeeCtx` | `index` | Transfers the user's claimable amount from the token vault. |
+| `cpi::initialize_fee_vault` | `InitializeFeeVault` | `InitializeFeeVaultParameters` | Creates a keypair-based fee vault. The fee vault account signs. |
+| `cpi::initialize_fee_vault_pda` | `InitializeFeeVaultPda` | `InitializeFeeVaultParameters` | Creates a PDA fee vault from `base` and `token_mint`. The base account signs. |
+| `cpi::fund_fee` | `FundFee` | `max_amount` | Transfers from `fund_token_vault` and updates fee-per-share accounting. |
+| `cpi::fund_by_claiming_fee` | `FundByClaimingFee` | `payload` | Invokes a whitelisted DAMM v2 or DBC instruction using the PDA fee vault as signer. |
+| `cpi::claim_fee` | `ClaimFee` | `index` | Transfers the user's claimable amount from the token vault. |
 
 ## Account Requirements
 
@@ -124,7 +118,7 @@ The allowed actions are DAMM v2 `claim_position_fee` and `claim_reward`, and DBC
 
 | Practice | Why it matters |
 | --- | --- |
-| Prefer generated bindings | Use the Anchor crate with the `cpi` feature or generated IDL bindings instead of hand-typing account order. |
+| Prefer generated bindings | Use the bindings generated from the IDL instead of hand-typing account order. |
 | Read fee vault state first | Validate `token_mint`, `token_vault`, `fee_vault_type`, `base`, `total_share`, and user indexes before building CPI. |
 | Keep PDA derivation explicit | Use `fee_vault` seeds from `base` and `token_mint`, and token vault seeds from the fee vault. |
 | Copy source account lists exactly | DAMM v2 and DBC account lists must match the source instruction. |
