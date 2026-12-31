@@ -6,6 +6,82 @@ rss: true
 ---
 
 <Update
+  label="zap-sdk 3.1.1"
+  tags={["SDK"]}
+  description="Zap in, rebalance and Jupiter quote fixes"
+  rss="@meteora-ag/zap-sdk 3.1.1 creates the bin arrays and bitmap extension a zap in needs, swaps the right amount for a range that takes one token, throws when Jupiter does not answer and supports more transfer hooks. disableJupiter leaves Jupiter out of the quotes on devnet. The Zap program is unchanged."
+>
+  ## What To Do
+
+  - Handle an error from `getJupiterQuote`, `getJupAndDammV2Quotes` and the DLMM and DLMM Pro estimates when the request to Jupiter fails, for example because of a rate limit. A quote is `null` only when Jupiter has no route.
+  - Stop adding the bins that the swap crosses to `maxActiveBinSlippage`. It now counts from the bin the swap ends in. Check the price impact of the quote separately.
+  - Pass `favorXInActiveId` to the DLMM estimates, with the value you give the zap in or rebalance.
+  - Replace `getDlmmTransferHookAccounts` with `getTransferHookAccounts` of the `DLMM` class.
+  - Update `@meteora-ag/cp-amm-sdk` and `@meteora-ag/dlmm` to `2.0.2` and `@meteora-ag/dlmm-pro-sdk` to `0.3.2` or later if you use them next to Zap.
+
+  ## TypeScript SDK: `@meteora-ag/zap-sdk` `3.1.1`
+
+  [SDK PR #51](https://github.com/MeteoraAg/zap-sdk/pull/51), [`@meteora-ag/zap-sdk@3.1.1`](https://www.npmjs.com/package/@meteora-ag/zap-sdk/v/3.1.1)
+
+  ### Added
+
+  - `disableJupiter` in `ZapConfig` leaves Jupiter out of the quotes, for a cluster it has no routes on, such as devnet.
+  - `getJupAndDammV2Quotes` is exported. It gets the two quotes `getZapInDammV2DirectPoolParams` takes.
+  - `estimateDlmmDirectSwap`, `estimateDlmmIndirectSwap` and `estimateDlmmRebalanceSwap` take an optional `favorXInActiveId`, so that a range that starts at the active bin takes token X alone. About half of the input was left in the wallet before.
+
+  ### Changed
+
+  - `getJupiterQuote`, `getJupAndDammV2Quotes` and the DLMM and DLMM Pro estimates throw when the request to Jupiter fails. They counted that as no route before, so a zap could swap through the pool at a worse price.
+  - `buildJupiterSwapTransaction` and `zapOutThroughJupiter` throw unless the swap instruction calls Jupiter, is built for the user and pays the user's associated token account. `buildJupiterSwapTransaction` also throws when the instruction swaps another amount.
+  - The SDK depends on `@meteora-ag/cp-amm-sdk` `^2.0.2`, `@meteora-ag/dlmm` `^2.0.2` and `@meteora-ag/dlmm-pro-sdk` `^0.3.2`.
+
+  ### Deprecated
+
+  - `getDlmmTransferHookAccounts`. Use `getTransferHookAccounts` of the `DLMM` class.
+
+  ### Fixed
+
+  DLMM zap ins and rebalances:
+
+  - `getZapInDlmmDirectParams`, `getZapInDlmmIndirectParams` and `rebalanceDlmmPosition` create the bin arrays and the bitmap extension that the new range needs. The transaction failed before when one of them did not exist.
+  - A range inside one bin array no longer needs the bin array above it, unless the active bin can reach it within the slippage.
+  - `maxActiveBinSlippage` counts from the bin the swap ends in when the swap goes through the pool itself. The bins the swap crossed counted as slippage before.
+  - A swap of SOL through the pool wraps it once. The swapped amount was wrapped a second time before, which needed that much more SOL in the wallet.
+  - A range that takes one token, such as one that ends at the active bin, swaps all of the other token to it. The wrong amount was swapped before and almost nothing was deposited, unless `singleSided` was set. The estimates now set it from the range when you leave it out.
+  - An amount too small to swap is deposited without a swap when the range takes both tokens. When the range takes only the other token, `estimateDlmmDirectSwap` throws. The transaction failed before.
+  - The estimates split an amount of a few thousand units or less in the right proportion.
+  - `estimateDlmmRebalanceSwap` quotes the pool without the liquidity that the rebalance withdraws before it swaps.
+  - `estimateDlmmRebalanceSwap` and `rebalanceDlmmPosition` count the transfer fee of a Token 2022 mint in what the rebalance withdraws. They swapped more than that before, which used the wallet's own tokens or failed.
+  - `rebalanceDlmmPosition` unwraps a reward paid in SOL when neither token of the pool is SOL.
+
+  DLMM Pro zap ins and crossed limit orders:
+
+  - A zap in and `openDlmmProCrossedLimitOrder` create the pool's bitmap extension when a range, a leftover range or the tick of the order needs it. The transaction failed before when it did not exist.
+  - A zap in no longer fails with `ZeroLiquidity` when the pool price is so close to the end of a range that the range takes almost none of one token.
+  - `estimateDlmmProDirectSwap` finds a smaller swap when the pool cannot take the first one it tries and Jupiter has no quote, for ranges that take both tokens. It threw before.
+  - `getZapInDlmmProDirectParams` takes a fraction of a basis point in `swapSlippageBps`, like the other zap ins. It threw before.
+
+  DAMM v2 zap ins:
+
+  - `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams` find the position NFT in the user's associated token account when it was transferred there. The zap in failed before unless you set `positionNftAccount` on the params.
+  - Both work for a pool without liquidity when Jupiter quotes the swaps. They threw before.
+  - Both work for a pool whose price is so close to the end of its range that the pool takes almost none of one token, when the swap goes through Jupiter. The zap in failed before, or swapped the whole input and deposited nothing.
+  - `getZapInDammV2DirectPoolParams` returns the right `swapInEstimate.inAmount` for a swap of token A through the pool when the two tokens have different decimals, and for a swap of all of the input through the pool, where it was 0.
+  - `getJupAndDammV2Quotes` counts the transfer fee of a Token 2022 mint in the DAMM v2 quote.
+
+  Transfer hooks:
+
+  - A DLMM zap in, rebalance and zap out work for a token whose transfer hook derives an account from the addresses of the transfer. The transaction failed before.
+  - A DLMM Pro zap in and `openDlmmProCrossedLimitOrder` work when the user has no account yet for one of the tokens and the transfer hook of that token reads the owner of the account. They failed before.
+  - A DLMM Pro zap works for a token whose transfer hook has no list of extra accounts.
+
+  Ledger and errors:
+
+  - A zap in or rebalance creates the user's ledger account whenever it is not initialized. The transaction failed in some cases before.
+  - With Jupiter API v1, the error of `getJupiterSwapInstruction` has the status and the reason Jupiter returned.
+</Update>
+
+<Update
   label="zap-sdk 3.0.0"
   tags={["SDK"]}
   description="TypeScript SDK on @solana/kit"
