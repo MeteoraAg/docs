@@ -42,6 +42,7 @@ The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https:
 | `snippets/replica`, `assets/replica`, `app-replica.css` | The app replicas |
 | `snippets/widgets`, `charts.css` | Interactive fee, liquidity and vesting charts in the style of the app |
 | `snippets/sdk` | The setup files and tables that every SDK page shares |
+| `snippets/invent` | The setup, token and mainnet steps that the Invent pages share |
 | `.github/scripts` | The scripts that generate and check pages |
 | `.github/replica` | The build for the app replica styles |
 | `.mintlify/skills` | The skill that agents install from `docs.meteora.ag` |
@@ -103,7 +104,7 @@ Each file in `.mintlify/automations` is one automation. It drafts a docs pull re
 | Automation | Runs for | Updates |
 | --- | --- | --- |
 | `sdk-releases` | An SDK pull request from a branch that starts with `sync`, such as `sync/release_0.2.6` | Changelogs, SDK guides, examples and program pages |
-| `invent` | A change to the Studio config, the Studio commands or the agent skill | Invent and Agent Skill pages |
+| `invent` | A change to the Studio config, the Studio commands, the agent skill or the Fun Launch site | Invent pages |
 | `audits` | A report that is added, renamed or removed | Audits page |
 
 To create them, run:
@@ -122,7 +123,7 @@ Then open each automation in the Mintlify dashboard. For each repository, expand
 | --- | --- |
 | `alpha-vault-sdk`, `dlmm-sdk` | `idls` |
 | `damm-v2-sdk`, `dlmm-pro-sdk`, `dynamic-bonding-curve-sdk`, `dynamic-fee-sharing-sdk`, `met-lock-sdk`, `presale-sdk`, `zap-sdk` | `src/idl` |
-| `meteora-invent` | `studio/config`, `studio/package.json`, `skills/meteora` |
+| `meteora-invent` | `studio/config`, `studio/src/commands`, `skills/meteora`, `scaffolds/fun-launch` |
 | `audits` | `**/*.pdf` |
 
 A change to a file does not change its automation. Delete it with `mint automations delete <id>` and create it again.

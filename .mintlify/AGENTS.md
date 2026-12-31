@@ -9,7 +9,7 @@ Act on a merged pull request only when it is in this table. Ignore every other o
 | Repository | Act when a pull request merges into `main` and | Steps |
 | --- | --- | --- |
 | The SDK repositories | its branch name starts with `sync`, such as `sync/release_0.2.6` | `.mintlify/automations/sdk-releases.yaml` |
-| `meteora-invent` | it changes `studio/config`, `skills/meteora` or a command in `studio/package.json` | `.mintlify/automations/invent.yaml` |
+| `meteora-invent` | it changes `studio/config`, `studio/src/commands`, `skills/meteora` or `scaffolds/fun-launch` | `.mintlify/automations/invent.yaml` |
 | `audits` | it adds, renames or removes a report | `.mintlify/automations/audits.yaml` |
 
 - Open these pull requests as drafts. The one for a sync release merges once the program release is live on mainnet and the SDK version is on npm.
