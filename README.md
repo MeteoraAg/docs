@@ -52,7 +52,7 @@ The house style lives in `.vale.ini` and `styles/Meteora`. Install [Vale](https:
 
 ## Generated Pages
 
-Two scripts keep these pages in step with production. The Sync workflow runs both every day and opens a pull request when something changed. You can also run them yourself, with `--check` to only report.
+Two scripts keep these pages in step with production. The Sync workflow runs both every day and pushes what changed to the `automation/sync` branch. GitHub Actions cannot open pull requests in this organization, so the run fails with a link to open it. You can also run the scripts yourself, with `--check` to only report.
 
 | Script | Writes | From |
 | --- | --- | --- |
