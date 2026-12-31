@@ -1,0 +1,550 @@
+---
+title: "DLMM Pro Partner and Operator Instructions"
+sidebarTitle: "Partner and Operator"
+description: "Claim the partner fee of a DLMM Pro pool, and read what the instructions reserved for Meteora can change."
+---
+
+Pool partners call `claim_partner_fee`. The other instructions here are reserved for Meteora and are listed so that you can decode them. Units, optional accounts and errors that every instruction shares are under [Conventions](/developer-guides/dlmm-pro/program/instructions#conventions).
+
+## Partner and Protocol Fees
+
+### claim_partner_fee
+
+Pays out the accrued partner fee of a pool to receiver accounts chosen by the partner. Only the pool partner can call it.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `ClaimPartnerFeeParameters` | Claim request. The fields follow. |
+| `parameters.max_amount_x` | `u64` | Cap on the token X partner fee to claim, in atoms, before the Token 2022 transfer fee. |
+| `parameters.max_amount_y` | `u64` | Cap on the token Y partner fee to claim, in atoms, before the Token 2022 transfer fee. |
+| `parameters.min_amount_x` | `u64` | Least token X the receiver must get, in atoms, after the Token 2022 transfer fee of mint X. 0 skips the check. |
+| `parameters.min_amount_y` | `u64` | Least token Y the receiver must get, in atoms, after the Token 2022 transfer fee of mint Y. 0 skips the check. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_accounts_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_accounts_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. The pending partner fee is reduced. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `receiver_token_x` | Yes | No | Token account that receives token X. Only used when the claim in token X is above 0, but it must still be passed. Any account of the X mint. |
+| `receiver_token_y` | Yes | No | Token account that receives token Y. Only used when the claim in token Y is above 0, but it must still be passed. Any account of the Y mint. |
+| `signer` | No | Yes | Signs. Must be the pool partner, which for a dynamic-config pool is the pool creator authority of the config. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_accounts_info` argument. `TransferHookX` and `TransferHookY` are accepted. No tick arrays are needed.
+
+#### Checks and Effects
+
+- The signer must equal the partner stored in the pool. Pools without a partner (static-config and launch pools) have no one who can claim.
+- The circuit breaker must leave the `ClaimFee` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- Claims the smaller of the pending fee and the cap, per token, and reduces the pending fee by that amount.
+- `min_amount_x` and `min_amount_y` are checked against the claimed amounts after the Token 2022 transfer fee. This runs even when the amount is 0, so a minimum above 0 fails then.
+- If both claimed amounts are 0 the call returns without an event. Otherwise the reserve pays the full claimed amount, the receiver gets it minus the transfer fee, and a memo is written first if the receiver requires incoming transfer memos.
+
+#### Events
+
+[`EvtClaimPartnerFee`](/developer-guides/dlmm-pro/program/events#evtclaimpartnerfee) is emitted only when at least one amount is above 0.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidAuthority` | The signer is not the pool partner. |
+| `ActionDisabled` | The `ClaimFee` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `ExceededSlippage` | The amount of token X or Y after the transfer fee is below `min_amount_x` or `min_amount_y`. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.pool.claimPartnerFee`.
+
+### claim_protocol_fee2
+
+Pays out the accrued protocol fee of one token of a pool to the protocol. Only the fixed protocol fee authority can sign, so integrators cannot call it.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `max_amount` | `u64` | Cap on the protocol fee to claim, in atoms, before the Token 2022 transfer fee. |
+| `min_amount` | `u64` | Least amount the receiver must get, in atoms, after the Token 2022 transfer fee. 0 skips the check. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_accounts_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_accounts_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `receiver_token_account` | Yes | No | Token account that receives the fee. Its mint decides the token claimed: the token X mint claims `protocol_fee_x`, the token Y mint claims `protocol_fee_y`. It must be owned by the token program of that mint. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `pool` | Yes | No | The pool. The pending protocol fee is reduced. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `signer` | No | Yes | Signs. Must be the fixed protocol fee authority. Fixed address `FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF`. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_accounts_info` argument. `TransferHookX` and `TransferHookY` are accepted.
+
+#### Checks and Effects
+
+- The signer must be the fixed address of the protocol fee authority.
+- The circuit breaker must leave the `ClaimFee` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The mint of `receiver_token_account` must be the token X or token Y mint of the pool, and the account must be owned by the token program passed for that token.
+- Claims the smaller of the pending protocol fee of that token and `max_amount`, reduces the pending fee, and checks the amount after the transfer fee against `min_amount`.
+- If the amount is 0 the call returns without moving tokens and without an event. Otherwise the reserve pays the full amount and the receiver gets it minus the Token 2022 transfer fee. No memo is written.
+
+#### Events
+
+[`EvtClaimProtocolFee`](/developer-guides/dlmm-pro/program/events#evtclaimprotocolfee) is written to the log, not as an inner instruction, and only when the amount is above 0. This instruction has no event authority account.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `ClaimFee` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAccount` | The mint of `receiver_token_account` is not a pool mint, or the account is not owned by the token program passed for it. |
+| `ExceededSlippage` | The amount after the transfer fee is below `min_amount`. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getClaimProtocolFee2Instruction`. Only the protocol fee authority can sign it.
+
+## Operator Accounts
+
+### create_operator_account
+
+Creates an `Operator` account that gives an address a set of operator permissions. Only the admin can call it.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `permission` | `u128` | Permission bitmask, 1 to 127. Bit 0 CreateConfigKey, 1 RemoveConfigKey, 2 SetPoolStatus, 3 InitializeReward, 4 UpdateRewardAuthority, 5 UpdatePartnerFee, 6 CircuitBreaker. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `operator` | Yes | No | New operator account. One per whitelisted address. PDA with seeds `"operator"`, `whitelisted_address`. |
+| `whitelisted_address` | No | No | Address that receives the permissions. It does not sign. Can be any address. |
+| `signer` | No | Yes | Signs. Must be the admin key of the program. |
+| `payer` | Yes | Yes | Pays the rent of the operator account. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+
+#### Checks and Effects
+
+- The signer must be the admin key, the Squads multisig `3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r`. The IDL lists its address as the fixed address of `rent_receiver` in `close_operator_account`.
+- `permission` is above 0 and uses only bits 0 to 6.
+- Creates the account with the whitelisted address and the bitmask. The operator account is 48 bytes after the discriminator.
+
+#### Events
+
+No event is emitted. The program log records the whitelisted address and the permissions of the new operator.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidAdmin` | The signer is not the admin key. |
+| `InvalidPermission` | `permission` is 0 or has a bit above bit 6. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getCreateOperatorAccountInstruction`.
+
+### close_operator_account
+
+Closes an `Operator` account and removes its permissions. The admin can call it, and so can the whitelisted address of the operator account. The rent always goes to the admin.
+
+#### Arguments
+
+This instruction takes no arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `operator` | Yes | No | Operator account to close. |
+| `signer` | No | Yes | Signs. Must be the admin key of the program, or the `whitelisted_address` of `operator`. |
+| `rent_receiver` | Yes | No | Receives the lamports of the closed account. Must be the admin, the Squads multisig. Fixed address `3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r`. |
+
+#### Checks and Effects
+
+- The signer must be the admin key, or the `whitelisted_address` stored in `operator`.
+- `rent_receiver` must be the admin address, whoever signs.
+- Closes the account and sends its lamports to `rent_receiver`. Pools and configs are not affected.
+
+#### Events
+
+No event is emitted. The program log records the whitelisted address of the closed operator, the signer and the revoked permissions.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidRentReceiver` | `rent_receiver` is not the admin address. |
+| `InvalidPermission` | The signer is neither the admin nor the whitelisted address of `operator`. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getCloseOperatorAccountInstruction`.
+
+## Configs
+
+### create_static_config
+
+Creates a `StaticConfig` that fixes the fees, tick spacing, collect fee mode, activation type and extensions of pools created from it. Needs an operator with the CreateConfigKey permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `index` | `u64` | Config index, part of the config address. A used index fails because the account exists. |
+| `config_parameters` | `StaticConfigParameters` | Config settings. The fields follow. |
+| `config_parameters.pool_fees` | `PoolFeeParameters` | Fee schedule of the pool. |
+| `config_parameters.pool_fees.base_fee_parameter` | `BaseFeeConfigParameters` | Base fee, 32 bytes in two fields. |
+| `config_parameters.pool_fees.base_fee_parameter.base_fee_mode` | `u8` | Base fee schedule. 0 Fixed, 1 TimeSchedulerLinear, 2 TimeSchedulerExponential, 3 MarketCapSchedulerLinear, 4 MarketCapSchedulerExponential. |
+| `config_parameters.pool_fees.base_fee_parameter.data` | `[u8;31]` | Mode-specific parameters, encoded and validated as in [Base Fee Data](/developer-guides/dlmm-pro/program/instructions/pools#base-fee-data). Unused bytes must be zero. |
+| `config_parameters.pool_fees.dynamic_fee_parameter` | `Option<DynamicFeeParameters>` | `None` turns the dynamic fee off. `Some` turns it on and the fields below apply. |
+| `config_parameters.pool_fees.dynamic_fee_parameter.max_volatility_accumulator` | `u32` | Cap on the volatility accumulator. At most 16777215. One unit is 1 over 10000 of a tick of price movement from the reference price. |
+| `config_parameters.pool_fees.dynamic_fee_parameter.variable_fee_control` | `u32` | Scale of the variable fee. At most 16777215. The variable fee numerator is the ceiling of `variable_fee_control * volatility_accumulator^2 / 100000000000`, in units of 1 over 1000000000. At the cap it must not exceed 990000000. |
+| `config_parameters.pool_fees.dynamic_fee_parameter.filter_period` | `u16` | Seconds. Must be above 0 and below `decay_period`. Swaps closer than this to the last reference update or significant swap keep the volatility reference unchanged. |
+| `config_parameters.pool_fees.dynamic_fee_parameter.decay_period` | `u16` | Seconds. Must be above `filter_period` and at most 3600. After this long the volatility reference resets to 0. The reference also resets once it is more than 3600 seconds old, even when significant swaps keep arriving. |
+| `config_parameters.pool_fees.dynamic_fee_parameter.reduction_factor` | `u16` | Basis points, 1 to 9999. Between the filter and decay periods the volatility reference becomes the accumulator times this value over 10000. |
+| `config_parameters.pool_fees.dynamic_fee_parameter.min_delta_tick_for_significant_swap` | `u16` | Must be above 0. A swap counts as significant when its price movement, measured in ticks, is at least this value. |
+| `config_parameters.tick_spacing` | `u16` | Distance between usable tick ids. 1 to 256 inclusive. |
+| `config_parameters.collect_fee_mode` | `u8` | 0 OutputToken, 1 OnlyY. Any other value fails to convert. |
+| `config_parameters.activation_type` | `u8` | Unit of the activation point and schedules of pools from this config. 0 Slot, 1 Timestamp. |
+| `config_parameters.extensions` | `u8` | Bitmask of extensions for pools from this config. Only bit 0 (LiquidityMining) is allowed, so 0 or 1. |
+| `config_parameters.pool_creator_authority` | `Option<Pubkey>` | Address that must sign pool creation from this config. `None` makes the config public, stored as the default key. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `config` | Yes | No | New static config account paid by `payer`. PDA with seeds `"s_config"`, `index` (u64 little-endian). |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include CreateConfigKey. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `payer` | Yes | Yes | Pays the rent of the config account. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The operator must be the signer with CreateConfigKey.
+- Fees are validated as in pool creation: base fee mode and data as in [Base Fee Data](/developer-guides/dlmm-pro/program/instructions/pools#base-fee-data), and the dynamic fee fields as in the argument table.
+- `tick_spacing` is 1 to 256, `collect_fee_mode` and `activation_type` are valid values, and `extensions` has no bits other than bit 0. ActivationAccess is not allowed on static configs.
+- Stores the settings. Pools created later copy them, so closing or replacing a config does not change existing pools.
+
+#### Events
+
+[`EvtCreateStaticConfig`](/developer-guides/dlmm-pro/program/events#evtcreatestaticconfig) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks CreateConfigKey. |
+| `InvalidParameters` | A fee value, the tick spacing or `extensions` is out of range, including the ActivationAccess bit and a dynamic fee `reduction_factor` of 0 or 10000 or more. |
+| `MathOverflow` | A linear fee schedule whose `cliff_fee_numerator` is below `reduction_factor * number_of_period`, or an exponential schedule with a `reduction_factor` of 10000 or more, or one whose decay factor rounds to 0 within `number_of_period`. |
+| `InvalidBaseFeeMode` | `base_fee_mode` is not 0 to 4. |
+| `TypeCastFailed` | `collect_fee_mode` or `activation_type` is not 0 or 1. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getCreateStaticConfigInstruction`.
+
+### create_dynamic_config
+
+Creates a `DynamicConfig` that authorizes one pool creator authority to create pools with its own parameters and makes it the partner of those pools. Needs an operator with the CreateConfigKey permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `index` | `u64` | Config index, part of the config address. A used index for the same authority fails because the account exists. |
+| `config_parameters` | `DynamicConfigParameters` | Config settings. The fields follow. |
+| `config_parameters.permission` | `u128` | Bitmask of config permissions, 0 or 1. Bit 0 CreatePoolWithoutMintValidation skips the per-mint token badge and Token 2022 extension checks for pools of this config. The Token 2022 native mint is still rejected, and an `OnlyY` pool whose token Y is not wrapped SOL or USDC still needs `token_badge_y`. |
+| `config_parameters.partner_fee_bps` | `u16` | Partner share of the protocol fee for pools of this config, in basis points. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `config` | Yes | No | New dynamic config account paid by `payer`. PDA with seeds `"d_config"`, `pool_creator_authority`, `index` (u64 little-endian). |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include CreateConfigKey. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `payer` | Yes | Yes | Pays the rent of the config account. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `pool_creator_authority` | No | No | Address that will sign pool creation from this config and becomes the partner of its pools. Must not be the default key. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The operator must be the signer with CreateConfigKey.
+- `permission` is at most 1 and `partner_fee_bps` is at most `MAX_PARTNER_FEE_BPS`.
+- `pool_creator_authority` is not the default key.
+- Stores the settings. Pools created later copy `partner_fee_bps`, and an operator can change a pool partner fee with `update_partner_fee`.
+
+#### Events
+
+[`EvtCreateDynamicConfig`](/developer-guides/dlmm-pro/program/events#evtcreatedynamicconfig) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks CreateConfigKey. |
+| `InvalidParameters` | `permission` is above 1, `partner_fee_bps` is above `MAX_PARTNER_FEE_BPS`, or `pool_creator_authority` is the default key. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getCreateDynamicConfigInstruction`.
+
+### close_config
+
+Closes a static or a dynamic config and sends its rent to `rent_receiver`. Needs an operator with the RemoveConfigKey permission.
+
+#### Arguments
+
+This instruction takes no arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `static_config` (optional) | Yes | No | Static config to close. Pass it to close a static config. When omitted, pass the program ID as placeholder. |
+| `dynamic_config` (optional) | Yes | No | Dynamic config to close. Pass it to close a dynamic config. When omitted, pass the program ID as placeholder. |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include RemoveConfigKey. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `rent_receiver` | Yes | No | Receives the lamports of the closed config. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The operator must be the signer with RemoveConfigKey.
+- Exactly one of `static_config` and `dynamic_config` must be passed.
+- Closes it and sends its lamports to `rent_receiver`. Pools already created from the config keep working, because pool creation copies the settings.
+
+#### Events
+
+[`EvtCloseConfig`](/developer-guides/dlmm-pro/program/events#evtcloseconfig) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks RemoveConfigKey. |
+| `InvalidParameters` | Both configs were passed, or neither. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getCloseConfigInstruction`.
+
+## Pool Settings
+
+### set_pool_status
+
+Sets the status bitmask of a pool, which disables or enables swaps and adding liquidity. Needs an operator with the SetPoolStatus permission. A pool status cannot disable removing liquidity.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `status` | `u16` | Bitmask of disabled actions, 0 to 3. Bit 0 disables swaps. Bit 1 disables adding liquidity, which also blocks `open_position`, `expand_position` and `open_limit_order`. 0 enables everything. Must differ from the current status. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool whose status changes. |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include SetPoolStatus. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The operator must be the signer with SetPoolStatus.
+- `status` is at most 3 and differs from the current status.
+- Stores the status. Swaps and deposits fail with InvalidActivationAccess while their bit is set. Withdrawals, claims and closes are not affected.
+
+#### Events
+
+[`EvtSetPoolStatus`](/developer-guides/dlmm-pro/program/events#evtsetpoolstatus) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks SetPoolStatus. |
+| `InvalidParameters` | `status` is above 3 or equals the current status. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getSetPoolStatusInstruction`.
+
+### update_partner_fee
+
+Sets the partner fee share of a pool that has a partner. Needs an operator with the UpdatePartnerFee permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `partner_fee_bps` | `u16` | Partner share of the protocol fee, in basis points. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool whose partner fee share changes. |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include UpdatePartnerFee. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The operator must be the signer with UpdatePartnerFee.
+- `partner_fee_bps` is at most `MAX_PARTNER_FEE_BPS`, and the pool must have a partner, which only pools from a dynamic config have.
+- Stores the new share. It applies to swaps after the change, and fees already accrued stay as they are.
+
+#### Events
+
+[`EvtUpdatePartnerFee`](/developer-guides/dlmm-pro/program/events#evtupdatepartnerfee) is emitted with the old and new values.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks UpdatePartnerFee. |
+| `InvalidParameters` | `partner_fee_bps` is above `MAX_PARTNER_FEE_BPS`, or the pool has no partner. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getUpdatePartnerFeeInstruction`.
+
+## Circuit Breaker
+
+### initialize_circuit_breaker
+
+Turns the pool authority into the `CircuitBreaker` account, with every action enabled. Needs an operator with the CircuitBreaker permission. It runs once, because nothing closes the account again.
+
+#### Arguments
+
+This instruction takes no arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | Yes | No | The pool authority, which becomes the `CircuitBreaker` account, paid by `payer`. PDA with seeds `"pool_auth"`, at address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. The account is 64 bytes after the discriminator. |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include CircuitBreaker. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `payer` | Yes | Yes | Pays the rent of the circuit breaker account. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+
+#### Checks and Effects
+
+- The operator must be the signer with CircuitBreaker.
+- Creates the account with `disabled_actions` and `nonce` at 0, so every action stays enabled. The owner of the pool authority changes from the system program to the DLMM Pro program. It still signs the token transfers out of reserves and vaults, so a transfer hook program receives a program-owned account as the transfer authority.
+- A second call fails when it tries to create the account again.
+- This instruction does not apply the circuit breaker to itself, so `pool_authority` is writable here.
+
+#### Events
+
+No event is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks CircuitBreaker. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getInitializeCircuitBreakerInstruction`. `client.state.fetchCircuitBreaker` returns `null` until this instruction has run.
+
+### set_circuit_breaker
+
+Replaces the bitmask of disabled action groups. Needs an operator with the CircuitBreaker permission, and the circuit breaker must be initialized.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `disabled_actions` | `u64` | New bitmask of disabled groups. Bit `n` disables the `ActionGroup` with value `n`, from 0 to 10, and 0 enables everything. It replaces the whole bitmask, so one call sets every group. Only bits 0 to 10 may be set, and it must differ from the current bitmask. |
+| `expected_nonce` | `u64` | The `nonce` of the circuit breaker that the caller read when it built the transaction. The call fails with `UnexpectedCircuitBreakerState` unless it is still the current nonce. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | Yes | No | Pool authority, which holds the `CircuitBreaker` account. It must be initialized. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `operator` | No | No | Operator account of the signer. Its `whitelisted_address` must equal `signer` and its permission bitmask must include CircuitBreaker. |
+| `signer` | No | Yes | Signs. Must be the operator wallet. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The operator must be the signer with CircuitBreaker.
+- The pool authority must already hold the circuit breaker, so run `initialize_circuit_breaker` first. Until then Anchor rejects the account.
+- `disabled_actions` uses only bits 0 to 10.
+- `expected_nonce` must equal the current `nonce`. Every successful call adds 1 to the `nonce`, so a transaction built before any other update fails with `UnexpectedCircuitBreakerState`, even when the bitmask has gone back to the value it was built from. Read the `nonce` with `client.state.fetchCircuitBreaker()` right before building the transaction.
+- `disabled_actions` must differ from the current bitmask.
+- Stores the new bitmask and the `nonce` plus 1. User instructions in a disabled group fail with `ActionDisabled` from then on. This instruction does not apply the circuit breaker to itself, so it works while every group is disabled.
+
+#### Events
+
+[`EvtSetCircuitBreaker`](/developer-guides/dlmm-pro/program/events#evtsetcircuitbreaker) is emitted with the signer, the old and the new bitmask, and the `nonce` after the update, which the next call must pass as `expected_nonce`.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `InvalidPermission` | The operator is not the signer or lacks CircuitBreaker. |
+| `InvalidParameters` | `disabled_actions` has a bit above bit 10 set, or equals the current bitmask. |
+| `UnexpectedCircuitBreakerState` | `expected_nonce` is not the current `nonce`: another `set_circuit_breaker` ran after the caller read it. |
+
+#### SDK
+
+Not wrapped by the SDK. Build it with `getSetCircuitBreakerInstruction`. `client.state.fetchCircuitBreaker` returns the current `disabledActions` and `nonce`, and `isActionEnabled` tests one `ActionGroup` against them.

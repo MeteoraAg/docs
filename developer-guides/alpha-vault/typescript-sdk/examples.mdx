@@ -2,10 +2,10 @@
 title: "Alpha Vault TypeScript SDK Examples"
 sidebarTitle: "Examples"
 description: "Copy a file, run it: create a vault, deposit, set up a whitelist, fill the vault, take refunds, claim and close."
-llmsDescription: "Complete, runnable @meteora-ag/alpha-vault 1 TypeScript files on @solana/web3.js 1.x, one per task, that share one setup.ts (connection, wallet, send). Covers create-token.ts, create-pool.ts (DAMM v2), create-vault.ts for Pro Rata and FCFS vaults with open, Merkle or authority access, state.ts, deposit.ts, merkle-deposit.ts with a proof server, authority-escrows.ts, withdraw.ts, fill-vault.ts, moving time on Surfpool, withdraw-remaining.ts, claim.ts, close-escrow.ts and my-escrows.ts, with run commands and sample output."
 ---
 
 import Env from "/snippets/sdk/env.mdx";
+import KitToWeb3js from "/snippets/sdk/kit-to-web3js.mdx";
 
 Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. The SDK returns unsigned transactions, which `send` signs and confirms. For every method, see the [SDK Reference](/developer-guides/alpha-vault/typescript-sdk/reference).
 
@@ -13,14 +13,14 @@ The files follow one vault from creation to the last claim, so run them in this 
 
 ## Setup
 
-If you followed [Getting Started](/developer-guides/alpha-vault/typescript-sdk/getting-started), you already have the project, `.env`, `setup.ts`, `create-token.ts`, `create-pool.ts` and `state.ts`. Replace `create-vault.ts` with the one below.
+If you followed [Getting Started](/developer-guides/alpha-vault/typescript-sdk/getting-started), you already have the project, `.env`, `setup.ts`, `kit.ts`, `create-token.ts`, `create-pool.ts` and `state.ts`. Replace `create-vault.ts` with the one below.
 
 In a new folder, install the packages:
 
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @meteora-ag/alpha-vault@1 @meteora-ag/cp-amm-sdk@1 @solana/web3.js@1 @solana/spl-token@0.4 @coral-xyz/anchor@0.31 bn.js@5
+npm install @meteora-ag/alpha-vault@latest @meteora-ag/cp-amm-sdk@latest @solana/kit@8 @solana/web3.js@1 @solana/spl-token@0.4 @coral-xyz/anchor@0.31 bn.js@5
 npm install -D tsx typescript @types/node @types/bn.js
 ```
 
@@ -54,6 +54,10 @@ export async function send(transaction: Transaction, signers: Signer[] = []) {
   return signature;
 }
 ```
+
+The DAMM v2 SDK creates and reads the pool. It uses `@solana/kit` and the Alpha Vault SDK uses `@solana/web3.js`, so save this file too, which converts between them:
+
+<KitToWeb3js />
 
 Then [create a wallet and start the network](/developer-guides/alpha-vault/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/alpha-vault/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
 
@@ -89,19 +93,20 @@ import {
   getSqrtPriceFromPrice,
   MAX_SQRT_PRICE,
 } from "@meteora-ag/cp-amm-sdk";
+import { address, createKeyPairSignerFromBytes } from "@solana/kit";
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, send, wallet } from "./setup.ts";
+import { Keypair, SYSVAR_CLOCK_PUBKEY, Transaction } from "@solana/web3.js";
+import { rpc, signer, toWeb3Instructions } from "./kit.ts";
+import { connection, send } from "./setup.ts";
 
-const tokenAMint = new PublicKey(process.argv[2]!); // the token you launch
-const cpAmm = new CpAmm(connection);
+const tokenAMint = address(process.argv[2]!); // the token you launch
+const cpAmm = new CpAmm(rpc);
 
 const clock = await connection.getAccountInfo(SYSVAR_CLOCK_PUBKEY);
-const now = Number(clock!.data.readBigInt64LE(32)); // on-chain time, in seconds
-const activationPoint = new BN(now + 2 * 3600); // trading opens in two hours
+const now = clock!.data.readBigInt64LE(32); // on-chain time, in seconds
+const activationPoint = now + 2n * 3600n; // trading opens in two hours
 
-const tokenAAmount = new BN("100000000000"); // 100,000 tokens with 6 decimals
+const tokenAAmount = 100_000_000_000n; // 100,000 tokens with 6 decimals
 const initSqrtPrice = getSqrtPriceFromPrice("0.001", 6, 9); // SOL per token
 const liquidityDelta = cpAmm.preparePoolCreationSingleSide({
   tokenAAmount,
@@ -112,14 +117,14 @@ const liquidityDelta = cpAmm.preparePoolCreationSingleSide({
 });
 
 const positionNft = Keypair.generate();
-const { tx, pool } = await cpAmm.createCustomPool({
-  payer: wallet.publicKey,
-  creator: wallet.publicKey,
-  positionNft: positionNft.publicKey,
+const { instructions, pool } = await cpAmm.createCustomPool({
+  payer: signer,
+  creator: signer.address,
+  positionNft: await createKeyPairSignerFromBytes(positionNft.secretKey),
   tokenAMint,
-  tokenBMint: NATIVE_MINT,
+  tokenBMint: address(NATIVE_MINT.toBase58()),
   tokenAAmount,
-  tokenBAmount: new BN(0),
+  tokenBAmount: 0n,
   sqrtMinPrice: initSqrtPrice,
   sqrtMaxPrice: MAX_SQRT_PRICE,
   initSqrtPrice,
@@ -137,10 +142,10 @@ const { tx, pool } = await cpAmm.createCustomPool({
   activationType: ActivationType.Timestamp,
   activationPoint,
   collectFeeMode: CollectFeeMode.BothToken,
-  tokenAProgram: TOKEN_PROGRAM_ID,
-  tokenBProgram: TOKEN_PROGRAM_ID,
+  tokenAProgram: address(TOKEN_PROGRAM_ID.toBase58()),
+  tokenBProgram: address(TOKEN_PROGRAM_ID.toBase58()),
 });
-await send(tx, [positionNft]);
+await send(new Transaction().add(...toWeb3Instructions(instructions)), [positionNft]);
 console.log(`Pool: ${pool}`);
 ```
 
@@ -149,8 +154,8 @@ npx tsx --env-file=.env create-pool.ts MINT_ADDRESS
 ```
 
 ```text
-Confirmed: 4omzEryifMkmk3yXjimrc3i8Zxo34s994zxwRz5NQjSoHv6Q62FUgLELRR3ts7uQC2zjmmHxDFpJtbPu9DU32KLG
-Pool: 2WqGemDjbzM3jo9nNvN1izxNdQyg84UC4TF6Wo4rx12f
+Confirmed: 9KRhgYfvZ4PGnnZwsgGXB3xK2Qp8qHqVrs1J5xfmJSqJgqEwXka78GTjQSXMMLCox8EdSoGNiU672RCHTEvaDZ1
+Pool: Feete73Q31jheyNd1qeF6jYZEiNiPpnD9P4VU9xCvtM9
 ```
 
 ## Create a Vault
@@ -159,21 +164,23 @@ Create the pool first, as a customizable pool with the Alpha Vault option on. Th
 
 ```typescript create-vault.ts
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
 import { PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
+import { rpc } from "./kit.ts";
 import { AlphaVault, alphaVaultSdk, connection, opt, send, wallet } from "./setup.ts";
 
 const { deriveAlphaVault, PoolType, PROGRAM_ID, WhitelistMode } = alphaVaultSdk;
 
 const poolAddress = new PublicKey(process.argv[2]!);
-const pool = await new CpAmm(connection).fetchPoolState(poolAddress);
+const pool = await new CpAmm(rpc).fetchPoolState(address(process.argv[2]!));
 const mode = process.argv[3] ?? "prorata"; // "prorata" or "fcfs"
 const access = process.argv[4] ?? "public"; // "public", "merkle" or "authority"
-const startVestingPoint = pool.activationPoint.addn(300); // 5 minutes after trading opens
+const startVestingPoint = new BN(pool.activationPoint.toString()).addn(300); // 5 minutes after trading opens
 
 const vaultParams = {
-  quoteMint: pool.tokenBMint,
-  baseMint: pool.tokenAMint,
+  quoteMint: new PublicKey(pool.tokenBMint),
+  baseMint: new PublicKey(pool.tokenAMint),
   poolAddress,
   poolType: PoolType.DAMMV2,
   depositingPoint: new BN(0), // deposits open right away
@@ -217,11 +224,11 @@ npx tsx --env-file=.env create-vault.ts POOL_ADDRESS
 ```
 
 ```text
-Confirmed: 4gcFBWdFmN2aTfgGv6cStGeXuJoKymadMNJSvPRUnsfcjbtuC1mM3N83aVXRGvfTua9K2mmt4MHutfX43rR3rPXN
-Vault: 8ovPTbKDyFGBjyycHnz5oRVPddnhVmULsLeJkkdcbhXh
+Confirmed: 3ninmNyu4if9bUiqZBKwhRwxXHfGMyickexz2gUUcCEhbZP68V9nvReBWLEpre8nbuN76q3NndrnMo4CooimXQFL
+Vault: 21D2H82ZefWfwJunRN8kJ4xHhQG3V68ooCVQVE338FPm
 ```
 
-Each wallet gets one vault address per pool, so create one of the two. For a whitelist, set `whitelistMode` to `PermissionWithMerkleProof` or `PermissionWithAuthority` and `escrowFee` to 0. The new vault's address is `deriveAlphaVault(wallet.publicKey, poolAddress, programId)`.
+Each wallet gets one vault address per pool, so a pool takes either the Pro Rata or the FCFS vault. The new vault's address is `deriveAlphaVault(wallet.publicKey, poolAddress, programId)`.
 
 ## Read Vault and User State
 
@@ -351,17 +358,16 @@ await send(
 
 // The depositor fetches their proof and passes it to deposit
 const merkleProof = await alphaVault.getMerkleProofForDeposit(wallet.publicKey);
-if (merkleProof) {
-  await send(
-    await alphaVault.deposit(
-      new BN(500_000_000), // 0.5 SOL
-      wallet.publicKey,
-      merkleProof,
-    ),
-  );
-}
-
 server.close();
+if (!merkleProof) throw new Error("The proof server has no proof for this wallet");
+
+await send(
+  await alphaVault.deposit(
+    new BN(500_000_000), // 0.5 SOL
+    wallet.publicKey,
+    merkleProof,
+  ),
+);
 ```
 
 ```bash

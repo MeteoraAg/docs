@@ -1,0 +1,202 @@
+---
+title: "DLMM Pro Swap Instructions"
+sidebarTitle: "Swaps"
+description: "The accounts, arguments, checks and errors of swap and swap_partial_fill, the two swap instructions of DLMM Pro."
+---
+
+The two swap instructions of DLMM Pro. `swap` takes the whole input, and `swap_partial_fill` stops at a price. Units, optional accounts and errors that every instruction shares are under [Conventions](/developer-guides/dlmm-pro/program/instructions#conventions).
+
+## Exact Input
+
+### swap
+
+Exact-in swap. The caller pays exactly `input_amount` of one token and receives the other, walking the tick arrays passed in swap direction. Anyone can call it, unless the pool activation rules limit swaps to a whitelisted wallet.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `SwapExactInParameters` | Swap amounts. The fields follow. |
+| `parameters.input_amount` | `u64` | Exact amount taken from `user_token_in`, in atoms, before any Token 2022 transfer fee of the input mint. Must be above 0. The pool receives this amount minus the input transfer fee, and the trading fee comes out of that when the fee is on the input. |
+| `parameters.minimum_output_amount` | `u64` | Least amount the user must receive, in atoms, after the Token 2022 transfer fee of the output mint. 0 turns the check off. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_accounts_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_accounts_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its price, current tick, liquidity, fee growth, protocol fee, partner fee and dynamic fee state change. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when the walk crosses tick arrays outside indexes -512 to 511, or when the current tick array is outside them. When omitted, pass the program ID as placeholder. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `user_token_in` | Yes | No | Token account of the user for the input token. The signer must be its authority or delegate. Its mint must be the pool mint that is not the mint of `user_token_out`, or the call fails with `InvalidAccount`. |
+| `user_token_out` | Yes | No | Token account of the user for the output token. Its mint decides the direction: token Y gives `swap_for_y` (token X in), token X gives the opposite. |
+| `referral` (optional) | Yes | No | Token account that receives the host fee. It can be any token account, including the user own. It must hold the fee token (token Y for `OnlyY`, otherwise the output token of the swap). When omitted, pass the program ID as placeholder and no host fee is paid. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `oracle` | Yes | No | Oracle of the pool. A new observation is written or the latest is updated. |
+| `user` | No | Yes | Signs the swap and is the authority of `user_token_in`. It is also the wallet checked against `whitelisted_swap`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+First the transfer hook slices from `remaining_accounts_info`: `TransferHookX`, `TransferHookY` and `TransferHookReferral` are accepted. The hook of the input mint is used for the transfer into the reserve, the hook of the output mint for the payment to the user, and the referral slice for the host fee payment.
+
+Then the tick arrays, all writable, in swap direction: descending tick array index when swapping token X for token Y (`swap_for_y`), ascending otherwise. Every remaining account after the hook slices must be a tick array account. The program starts at the tick array that holds the current tick or the next one with liquidity and skips passed accounts that are not the next array with liquidity in direction. Pass the arrays of a quote whose `amountLeft` is 0.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `Swap` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- `input_amount` must be above 0.
+- The pool must have swaps enabled in `pool_status`, and when the pool has ActivationAccess every activation slot must allow swaps at the current slot or timestamp, unless the signer is `whitelisted_swap`. Open allows always, BondingCurve allows always, TimeBased allows from its swap point.
+- The mints of `user_token_in` and `user_token_out` must be the two pool mints, one each. Their order sets the direction of the swap.
+- The input transfer fee must not take the whole `input_amount`: at least 1 atom must reach the pool.
+- The input transfer fee is taken off `input_amount` first. If the fee is on the input (collect fee mode `OnlyY` and token Y in, see below), the trading fee is charged step by step and rounded up in each step: a step that ends at a tick with input left grosses the fee up from the amount it consumed, and the last step takes the fee from the input that remains. The walk consumes the input tick by tick. At each tick it fills the market maker liquidity of the range first and then, with the input left, the limit orders of that tick at the tick price, processed orders before open orders. Amounts out are rounded down, and amounts in are rounded up.
+- The fee token follows the collect fee mode. With `OutputToken`, the fee is taken from the output side, so token Y when swapping X for Y and token X otherwise. With `OnlyY`, token Y is the fee token: it is taken from the output when swapping X for Y and from the input when swapping Y for X. When the fee is on the output it is rounded up and taken from the output of each step before the output transfer fee.
+- The trading fee numerator is the base fee at the current slot or timestamp and price, plus the variable fee of the dynamic fee state, capped at 990000000, over 1000000000. The dynamic fee volatility state is updated before the walk and again after it.
+- The fee is split between the market maker side and the limit order side by the share of the fill each one provided. The protocol takes 10% of the market maker part (20% on a launch pool) and 50% of the limit order part. Two edge cases: when the limit order fill of a step rounds down to zero output, the protocol takes the whole limit order part of that step, and when a step fills nothing at all, the protocol takes the whole fee of that step. If a referral account is passed, the host fee is 20% of the protocol fee, where the limit order part of the protocol fee counts at no more than the market maker protocol rate. The host fee is paid from the reserve to `referral`. If the pool has a partner and `partner_fee_bps` is above 0, the partner takes that share of the protocol fee left after the host fee. The protocol fee left accrues in `protocol_fee_x` or `protocol_fee_y` and the partner fee in the pending partner fee of the fee token. The market maker part left after the protocol fee accrues to liquidity providers through the fee growth of the fee token, and the limit order part left accrues to the filled limit orders of the tick.
+- The walk must consume the whole input after the transfer fee and the trading fee. If the tick arrays run out first, the call fails with NotConsumingFullAmountIn. If the pool has no tick array with liquidity in the swap direction, it fails with LiquidityIsZero.
+- The output transfer fee is taken off the output. `minimum_output_amount` is checked against the amount after that fee. The pool sends the full output to the user, the user receives it minus the transfer fee, and the host fee is paid from the reserve to `referral` before it.
+- The price, current tick id and liquidity of the pool are updated, ticks crossed update their outside fee growth and reward growth, tick arrays that become empty or non-empty flip their bits in the pool bitmap (or extension), rewards are accrued up to now on LiquidityMining pools, and BondingCurve activation slots mark their target as reached once the price has risen to the target.
+- The oracle is updated with the tick before the swap. The first swap starts it. A new observation is written when at least 15 seconds have passed since the last one was created, otherwise the latest observation is updated.
+
+#### Events
+
+[`EvtSwap`](/developer-guides/dlmm-pro/program/events#evtswap) is emitted with the amounts in and out, transfer fees and the fee split. `amount_in` is `input_amount` and `amount_out` is after the output transfer fee.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `Swap` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `AmountIsZero` | `input_amount` is 0, or the input transfer fee takes the whole input. |
+| `InvalidActivationAccess` | Swaps are disabled in `pool_status`, or the activation rules do not allow swaps yet for this signer. |
+| `InvalidAccount` | The mints of `user_token_in` and `user_token_out` are not the token X and token Y mints of the pool, one each. |
+| `LiquidityIsZero` | The pool has no tick array with liquidity in the swap direction. |
+| `NotConsumingFullAmountIn` | The tick arrays passed ran out of liquidity before `input_amount` was consumed, or the arrays passed are not in direction order. |
+| `ExceededSlippage` | The output after the output transfer fee is below `minimum_output_amount`. |
+| `BitmapExtensionAccountIsNotProvided` | The pool has an initialized bitmap extension, the search leaves the inline bitmap and the extension was not passed. |
+| `InvalidTickArray` | The tick array account that the walk expects next belongs to another pool. |
+| `MathOverflow` | An amount overflows during the calculation, for example a very large input at an extreme price. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.pool.swap`, with `client.pool.quoteExactIn` to choose the tick arrays.
+
+## Partial Fill
+
+### swap_partial_fill
+
+Partial fill swap. The caller offers up to `input_amount` of one token and receives the other, walking the tick arrays passed in swap direction. It fills as much of the input as it can without moving the price past `tick_id_limit`, and takes only the input it fills. Anyone can call it, unless the pool activation rules limit swaps to a whitelisted wallet.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `SwapPartialFillParameters` | Swap amounts and bounds. The fields follow. |
+| `parameters.input_amount` | `u64` | Most to take from `user_token_in`, in atoms, before any Token 2022 transfer fee of the input mint. Must be above 0. Only the part that is filled is taken, so the amount taken can be lower. |
+| `parameters.minimum_output_amount` | `u64` | Least the user must receive, in atoms, after the Token 2022 transfer fee of the output mint. 0 turns the check off. It is checked even when nothing is filled, so a swap that fills nothing needs 0. |
+| `parameters.tick_id_limit` | `Option<i32>` | Tick id that the price does not move past. `Some` must be between -443636 and 443636 inclusive. It does not need to be a multiple of the tick spacing. `None` sets no limit. See Checks and Effects. |
+| `parameters.fee_limit` | `FeeLimit` | Optional upper bounds on the fees the swap charges. Each bound is checked only when some input is filled. The fields follow. |
+| `parameters.fee_limit.max_transfer_fee_input_mint_bps` | `Option<u16>` | Highest Token 2022 transfer fee of the input mint that the user accepts, in basis points, 10000 being 100%. It is compared with the transfer fee rate of the current epoch, and a mint without a transfer fee always passes. `None` sets no bound. |
+| `parameters.fee_limit.max_transfer_fee_output_mint_bps` | `Option<u16>` | Highest Token 2022 transfer fee of the output mint that the user accepts, in basis points. Compared as for the input mint. `None` sets no bound. |
+| `parameters.fee_limit.max_trading_fee_numerator` | `Option<u64>` | Highest trading fee that the user accepts, as a numerator over 1000000000, so 1000000 is 0.1%. It is compared with the total trading fee numerator of the swap, the base fee plus the variable fee of the dynamic fee, capped at 990000000. `None` sets no bound. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_accounts_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_accounts_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its price, current tick, liquidity, fee growth, protocol fee, partner fee and dynamic fee state change with the swap. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when the walk crosses tick arrays outside indexes -512 to 511, or when the current tick array is outside them. When omitted, pass the program ID as placeholder. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `user_token_in` | Yes | No | Token account of the user for the input token. The signer must be its authority or delegate. Its mint must be the pool mint that is not the mint of `user_token_out`, or the call fails with `InvalidAccount`. |
+| `user_token_out` | Yes | No | Token account of the user for the output token. Its mint decides the direction: token Y gives `swap_for_y` (token X in), token X gives the opposite. |
+| `referral` (optional) | Yes | No | Token account that receives the host fee. It can be any token account, including the user own. It must hold the fee token (token Y for `OnlyY`, otherwise the output token of the swap). When omitted, pass the program ID as placeholder and no host fee is paid. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `oracle` | Yes | No | Oracle of the pool. A new observation is written or the latest is updated. |
+| `user` | No | Yes | Signs the swap and is the authority of `user_token_in`. It is also the wallet checked against `whitelisted_swap`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+First the transfer hook slices from `remaining_accounts_info`: `TransferHookX`, `TransferHookY` and `TransferHookReferral` are accepted. The hook of the input mint is used for the transfer into the reserve, the hook of the output mint for the payment to the user, and the referral slice for the host fee payment.
+
+Then the tick arrays, all writable, in swap direction: descending tick array index when swapping token X for token Y (`swap_for_y`), ascending otherwise. Every remaining account after the hook slices must be a tick array account. The program starts at the tick array that holds the current tick or the next one with liquidity and skips passed accounts that are not the next array with liquidity in direction.
+
+The fill is limited to the tick arrays passed, and a missing array does not fail the call. With a `tick_id_limit`, pass every tick array with liquidity between the current tick and the limit, and the tick array that holds `tick_id_limit` whenever it has liquidity, even if all of that liquidity lies past the limit. If one of them is missing, the swap fills what the arrays passed hold, stops short of `tick_id_limit` and takes only the input it filled. When the pool has an initialized bitmap extension, pass it too: with a `tick_id_limit` the program looks for the next tick array with liquidity after the last one passed, so it can need the extension even when the arrays passed already reach the limit. Pass the tick arrays of a `quotePartialFill` quote.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `Swap` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- `input_amount` must be above 0.
+- `tick_id_limit`, when set, must be between -443636 and 443636 inclusive.
+- The mints of `user_token_in` and `user_token_out` must be the two pool mints, one each. Their order sets the direction of the swap.
+- The pool must have swaps enabled in `pool_status`, and when the pool has ActivationAccess every activation slot must allow swaps at the current slot or timestamp, unless the signer is `whitelisted_swap`. Open allows always, BondingCurve allows always, TimeBased allows from its swap point.
+- When `tick_id_limit` is set and the price has already reached it, the call does nothing. That is the case when the current tick id is below `tick_id_limit` for `swap_for_y`, and at or above it otherwise. No token moves, the pool and the oracle do not change and no event is emitted. The call still succeeds only when `minimum_output_amount` is 0, because the output is 0.
+- The input transfer fee must not take the whole `input_amount`: at least 1 atom must reach the pool.
+- The walk and the fees are those of `swap`. The input transfer fee is taken off `input_amount` first, the trading fee numerator is the base fee plus the variable fee of the dynamic fee state, the fee is split between the market maker side and the limit order side, and the protocol, host and partner shares are taken as described for `swap`. The walk fills the market maker liquidity of each range and then the limit orders of each tick, but it stops when the input is used up, when the arrays passed have no more liquidity, or when the price reaches `tick_id_limit`.
+- With a `tick_id_limit`, a tick at or before the limit in swap direction is crossed and a tick past it is not. A fill that reaches the limit leaves the price on the square root price of `tick_id_limit`, even when no initialized tick sits there. For `swap_for_y` the current tick id is then `tick_id_limit - 1`, so an ask order can be opened at `tick_id_limit`. Otherwise the current tick id is `tick_id_limit`, so a bid order can be opened there. The tick is not crossed when the input runs out at that price while limit orders on the tick are still unfilled. The current tick id is then the other of these two values, so read `tick_current_id` before you open the order. `open_limit_order` takes only a multiple of the tick spacing, which `tick_id_limit` does not have to be.
+- The fill is best-effort over the tick arrays passed. If a tick array with liquidity before `tick_id_limit` is not passed, the swap stops short of the limit, fills less and leaves the rest of the input with the user, so read `tick_current_id` after the swap before opening an order at `tick_id_limit`. A long fill can be split over several transactions.
+- When the liquidity runs out before `tick_id_limit` and input is left, the price still moves to the price of `tick_id_limit` and the rest of the input is not taken.
+- With `tick_id_limit` of `None`, the swap fills as much as the liquidity and the arrays passed allow and takes only that input. When the liquidity or the arrays passed run out before the input is used, it stops on the last initialized tick it crossed and does not move the price further. It must take at least 1 atom of input. If no tick array has liquidity in the swap direction it fails with LiquidityIsZero, and if there is liquidity but nothing is taken, for example because the arrays with liquidity are not passed, it fails with NothingFilled. The pool changes only when the swap takes at least 1 atom of input, even when that atom is all trading fee and the output is 0.
+- When the input runs out while filling a limit order, the input left that cannot buy one more atom of output is charged, not given back. It is less than the price of one atom of output, happens at most once per swap and stays in the reserve.
+- The output transfer fee is taken off the output, and `minimum_output_amount` is checked against the amount after that fee, also when nothing is filled.
+- When some input is filled, `fee_limit` is checked: the transfer fee rate of the input mint and of the output mint against their bounds, and the trading fee numerator against `max_trading_fee_numerator`. Nothing is checked when nothing is filled, so a successful swap that fills nothing does not mean the bounds were met.
+- Only the filled input is transferred from `user_token_in` to the reserve, grossed up by the input transfer fee. The pool pays the output to the user, and the host fee to `referral` before it. When nothing is filled no token moves.
+- The price, current tick id and liquidity of the pool are updated, ticks crossed update their outside fee growth and reward growth, tick arrays that become empty or non-empty flip their bits in the pool bitmap (or extension), rewards are accrued up to now on LiquidityMining pools, and BondingCurve activation slots mark their target as reached once the price has risen to the target.
+- The oracle is updated with the tick before the swap, as in `swap`.
+
+#### Events
+
+[`EvtSwap`](/developer-guides/dlmm-pro/program/events#evtswap) is emitted when the swap transfers tokens. `amount_in` is the input taken, including the input transfer fee, `amount_left` is the part of `input_amount` that was not taken, and `amount_out` is after the output transfer fee. [`EvtPoolUpdate`](/developer-guides/dlmm-pro/program/events#evtpoolupdate) is emitted instead when no token moves. No event is emitted when the price had already reached `tick_id_limit`. Use `EvtSwap` to detect trades and compare the pre and post values of `EvtPoolUpdate` to detect a price change.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `Swap` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `AmountIsZero` | `input_amount` is 0, or the input transfer fee takes the whole input. The transfer fee is not checked when the price has already reached `tick_id_limit`. |
+| `InvalidParameters` | `tick_id_limit` is outside -443636 to 443636. |
+| `InvalidActivationAccess` | Swaps are disabled in `pool_status`, or the activation rules do not allow swaps yet for this signer. |
+| `InvalidAccount` | The mints of `user_token_in` and `user_token_out` are not the token X and token Y mints of the pool, one each. |
+| `LiquidityIsZero` | `tick_id_limit` is `None` and the pool has no tick array with liquidity in the swap direction. |
+| `NothingFilled` | `tick_id_limit` is `None`, the pool has liquidity in the swap direction and the swap took no input, for example because the tick arrays with liquidity were not passed. |
+| `ExceededSlippage` | The output after the output transfer fee is below `minimum_output_amount`, which includes a call that fills nothing or finds the limit already reached with a `minimum_output_amount` above 0. Also when some input is filled and a `fee_limit` bound is exceeded: the transfer fee rate of the input or output mint is above its bound, or the trading fee numerator is above `max_trading_fee_numerator`. |
+| `BitmapExtensionAccountIsNotProvided` | The pool has an initialized bitmap extension, the search leaves the inline bitmap and the extension was not passed. |
+| `InvalidTickArray` | The tick array account that the walk expects next belongs to another pool. |
+| `MathOverflow` | An amount overflows during the calculation, for example a very large input at an extreme price. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.pool.swapPartialFill`, with `client.pool.quotePartialFill` to choose the tick arrays and read the amounts that the swap takes and pays. The pure `quotePartialFill` runs the same quote over accounts you already hold.

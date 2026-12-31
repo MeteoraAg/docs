@@ -2,7 +2,6 @@
 title: "Zap Program Events"
 sidebarTitle: "Events"
 description: "Decode the crossed limit order result from a transaction: what filled, what was placed and why."
-llmsDescription: "Explains the Zap program event reference. Covers EvtDlmmProCrossedLimitOrder emitted by dlmm_pro_crossed_limit_order as an Anchor program log, its discriminator, the pool, owner, status, limit_order, is_ask_side, tick_id, amount, filled_amount, output_amount and order_amount fields, the CrossedLimitOrderStatus variants Filled, OrderPlaced, TickIdNotReached and OrderAmountZero, how the amounts relate with Token 2022 transfer fees, truncated logs and the limit order account check, decoding with the Zap SDK and the downstream DAMM v2, DLMM and DLMM Pro events of zap-in and zap-out flows."
 ---
 
 The `zap` program emits one event of its own, `EvtDlmmProCrossedLimitOrder`. Zap-in and zap-out instructions emit no Zap event: the DAMM v2, DLMM and DLMM Pro programs emit their own events for the swaps, deposits and orders Zap makes through CPI.
@@ -59,30 +58,29 @@ Emitted on every `dlmm_pro_crossed_limit_order` call that succeeds, whether or n
 
 ## Reading the Event
 
-The SDK's Anchor program decodes the event from the transaction logs. The event name and its fields are camelCase in TypeScript.
+The SDK decodes the event from the transaction logs:
 
 ```typescript
-import { Connection } from "@solana/web3.js";
-import { EventParser } from "@anchor-lang/core";
-import { Zap, ZAP_PROGRAM_ID } from "@meteora-ag/zap-sdk";
+import { containsBytes, createSolanaRpc, getBase64Encoder, signature, unwrapOption } from "@solana/kit";
+import {
+  CrossedLimitOrderStatus,
+  EVT_DLMM_PRO_CROSSED_LIMIT_ORDER_EVENT_DISCRIMINATOR,
+  parseEvtDlmmProCrossedLimitOrderEvent,
+} from "@meteora-ag/zap-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
-const zap = new Zap(connection);
-// The signature of a crossed limit order transaction.
-const signature = "TRANSACTION_SIGNATURE";
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+// Pass the signature of a crossed limit order transaction
+const transaction = await rpc
+  .getTransaction(signature(process.argv[2]!), { encoding: "json", maxSupportedTransactionVersion: 1 })
+  .send();
 
-const transaction = await connection.getTransaction(signature, {
-  commitment: "confirmed",
-  maxSupportedTransactionVersion: 0,
-});
-
-const parser = new EventParser(ZAP_PROGRAM_ID, zap.zapProgram.coder);
-for (const event of parser.parseLogs(transaction?.meta?.logMessages ?? [])) {
-  if (event.name === "evtDlmmProCrossedLimitOrder") {
-    // status is one of { filled: {} }, { orderPlaced: {} },
-    // { tickIdNotReached: {} }, { orderAmountZero: {} }
-    console.log(event.data.status, event.data.limitOrder?.toBase58());
-  }
+const PREFIX = "Program data: ";
+for (const log of transaction?.meta?.logMessages ?? []) {
+  if (!log.startsWith(PREFIX)) continue;
+  const data = getBase64Encoder().encode(log.slice(PREFIX.length));
+  if (!containsBytes(data, EVT_DLMM_PRO_CROSSED_LIMIT_ORDER_EVENT_DISCRIMINATOR, 0)) continue;
+  const event = parseEvtDlmmProCrossedLimitOrderEvent(data);
+  console.log(CrossedLimitOrderStatus[event.status], unwrapOption(event.limitOrder));
 }
 ```
 

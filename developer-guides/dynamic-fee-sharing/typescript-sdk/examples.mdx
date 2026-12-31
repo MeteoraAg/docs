@@ -2,20 +2,20 @@
 title: "Dynamic Fee Sharing TypeScript SDK Examples"
 sidebarTitle: "Examples"
 description: "Copy a file, run it: create a fee vault, fund it, claim from it and claim DAMM v2 and DBC fees into it."
-llmsDescription: "Complete, runnable @meteora-ag/dynamic-fee-sharing-sdk 1.1 TypeScript files on @solana/web3.js 1, one per task, that share one setup.ts (connection, wallet, send). Covers create-token.ts, create-vault.ts (keypair vault), create-pda-vault.ts, fund.ts, claim.ts, claim-to-wallet.ts, claim-duplicate.ts (claim by index), read-vault.ts, find-vaults.ts, hand-over-position.ts, claim-damm-fee.ts, claim-damm-reward.ts, claim-dbc-partner-fee.ts, claim-dbc-creator-fee.ts and withdraw-dbc-surplus.ts, each with full imports and the run command, plus a table of DBC claim methods."
 ---
 
 import Env from "/snippets/sdk/env.mdx";
+import KitToWeb3js from "/snippets/sdk/kit-to-web3js.mdx";
 import Web3jsSetup from "/snippets/sdk/web3js-setup.mdx";
 
 Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. All builders return unsigned transactions, which `send` in `setup.ts` signs and submits. Parameters are in the [SDK Reference](/developer-guides/dynamic-fee-sharing/typescript-sdk/reference).
 
 ## Setup
 
-If you followed [Getting Started](/developer-guides/dynamic-fee-sharing/typescript-sdk/getting-started), you already have this. Install two more packages for the DAMM v2 and DBC tasks, then go to the first task:
+If you followed [Getting Started](/developer-guides/dynamic-fee-sharing/typescript-sdk/getting-started), you already have this. Install three more packages for the DAMM v2 and DBC tasks and save [`kit.ts`](#connect-the-damm-v2-and-dbc-sdks), then go to the first task:
 
 ```bash
-npm install @meteora-ag/cp-amm-sdk@1 @meteora-ag/dynamic-bonding-curve-sdk@1
+npm install @meteora-ag/cp-amm-sdk@latest @meteora-ag/dynamic-bonding-curve-sdk@latest @solana/kit@8
 ```
 
 In a new folder, install all the packages:
@@ -23,7 +23,7 @@ In a new folder, install all the packages:
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @meteora-ag/dynamic-fee-sharing-sdk@1 @solana/web3.js@1 @solana/spl-token@0.4 @meteora-ag/cp-amm-sdk@1 @meteora-ag/dynamic-bonding-curve-sdk@1
+npm install @meteora-ag/dynamic-fee-sharing-sdk@latest @solana/web3.js@1 @solana/spl-token@0.4 @meteora-ag/cp-amm-sdk@latest @meteora-ag/dynamic-bonding-curve-sdk@latest @solana/kit@8
 npm install -D tsx typescript@5 @types/node
 ```
 
@@ -32,6 +32,12 @@ Save your settings and the shared file that every task imports:
 <Env />
 
 <Web3jsSetup />
+
+### Connect the DAMM v2 and DBC SDKs
+
+These two SDKs use `@solana/kit` and the Dynamic Fee Sharing SDK uses `@solana/web3.js`. The DAMM v2 and DBC tasks read pools with the `rpc` from this file:
+
+<KitToWeb3js />
 
 Then [create a wallet and start the network](/developer-guides/dynamic-fee-sharing/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/dynamic-fee-sharing/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
 
@@ -362,20 +368,22 @@ The vault must own the position NFT. Hand it over once, signed by the current ow
 
 ```typescript hand-over-position.ts
 import { PublicKey } from "@solana/web3.js";
+import { address } from "@solana/kit";
 import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { setTokenAccountOwnerTx } from "@meteora-ag/dynamic-fee-sharing-sdk";
-import { connection, send, wallet } from "./setup.ts";
+import { rpc } from "./kit.ts";
+import { send, wallet } from "./setup.ts";
 
 const feeVault = new PublicKey(process.argv[2]!); // your PDA vault
-const dammV2Pool = new PublicKey(process.argv[3]!); // its token B is the vault's mint
+const dammV2Pool = address(process.argv[3]!); // its token B is the vault's mint
 
-const [position] = await new CpAmm(connection).getUserPositionByPool(dammV2Pool, wallet.publicKey);
+const [position] = await new CpAmm(rpc).getUserPositionByPool(dammV2Pool, address(wallet.publicKey.toBase58()));
 if (!position) throw new Error("Your wallet has no position in this pool");
 
 await send(
   setTokenAccountOwnerTx(
-    position.positionNftAccount,
+    new PublicKey(position.positionNftAccount),
     wallet.publicKey, // current owner
     feeVault,
     TOKEN_2022_PROGRAM_ID,
@@ -391,15 +399,20 @@ Any recipient can then claim the position's trading fees into the vault. Use a p
 
 ```typescript claim-damm-fee.ts
 import { PublicKey } from "@solana/web3.js";
+import { address } from "@solana/kit";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { DynamicFeeSharingClient } from "@meteora-ag/dynamic-fee-sharing-sdk";
+import { rpc } from "./kit.ts";
 import { connection, send, wallet } from "./setup.ts";
 
 const client = new DynamicFeeSharingClient(connection, "confirmed");
 const feeVault = new PublicKey(process.argv[2]!); // your PDA vault
 const dammV2Pool = new PublicKey(process.argv[3]!); // the pool of the position
 
-const [position] = await new CpAmm(connection).getUserPositionByPool(dammV2Pool, feeVault);
+const [position] = await new CpAmm(rpc).getUserPositionByPool(
+  address(dammV2Pool.toBase58()),
+  address(feeVault.toBase58()),
+);
 if (!position) throw new Error("The vault owns no position in this pool. Run hand-over-position.ts first");
 
 const transaction = await client.fundByClaimDammV2Fee({
@@ -407,8 +420,8 @@ const transaction = await client.fundByClaimDammV2Fee({
   owner: wallet.publicKey,
   feeVault,
   dammV2Pool,
-  dammV2Position: position.position,
-  dammV2PositionNftAccount: position.positionNftAccount,
+  dammV2Position: new PublicKey(position.position),
+  dammV2PositionNftAccount: new PublicKey(position.positionNftAccount),
 });
 await send(transaction);
 ```
@@ -421,15 +434,20 @@ For a liquidity mining reward, the vault's mint must be the reward mint. `reward
 
 ```typescript claim-damm-reward.ts
 import { PublicKey } from "@solana/web3.js";
+import { address } from "@solana/kit";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { DynamicFeeSharingClient } from "@meteora-ag/dynamic-fee-sharing-sdk";
+import { rpc } from "./kit.ts";
 import { connection, send, wallet } from "./setup.ts";
 
 const client = new DynamicFeeSharingClient(connection, "confirmed");
 const feeVault = new PublicKey(process.argv[2]!); // your PDA vault
 const dammV2Pool = new PublicKey(process.argv[3]!); // the pool of the position
 
-const [position] = await new CpAmm(connection).getUserPositionByPool(dammV2Pool, feeVault);
+const [position] = await new CpAmm(rpc).getUserPositionByPool(
+  address(dammV2Pool.toBase58()),
+  address(feeVault.toBase58()),
+);
 if (!position) throw new Error("The vault owns no position in this pool. Run hand-over-position.ts first");
 
 const transaction = await client.fundByClaimDammV2Reward({
@@ -437,8 +455,8 @@ const transaction = await client.fundByClaimDammV2Reward({
   rewardIndex: 0,
   feeVault,
   dammV2Pool,
-  dammV2Position: position.position,
-  dammV2PositionNftAccount: position.positionNftAccount,
+  dammV2Position: new PublicKey(position.position),
+  dammV2PositionNftAccount: new PublicKey(position.positionNftAccount),
 });
 await send(transaction);
 ```
@@ -466,18 +484,20 @@ When the vault is the config fee claimer, claim the partner trading fee:
 
 ```typescript claim-dbc-partner-fee.ts
 import { PublicKey } from "@solana/web3.js";
+import { address } from "@solana/kit";
 import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
 import { DynamicFeeSharingClient } from "@meteora-ag/dynamic-fee-sharing-sdk";
+import { rpc } from "./kit.ts";
 import { connection, send, wallet } from "./setup.ts";
 
 const client = new DynamicFeeSharingClient(connection, "confirmed");
 const feeVault = new PublicKey(process.argv[2]!); // your PDA vault
 const virtualPool = new PublicKey(process.argv[3]!); // the DBC pool
 
-const dbc = new DynamicBondingCurveClient(connection, "confirmed");
-const pool = await dbc.state.getPool(virtualPool);
+const dbc = new DynamicBondingCurveClient(rpc);
+const pool = await dbc.state.getPool(address(virtualPool.toBase58()));
 if (!pool) throw new Error("Not a DBC pool");
-const poolConfig = pool.poolState.config;
+const poolConfig = new PublicKey(pool.poolState.config);
 
 const transaction = await client.fundByClaimDbcPartnerTradingFee2({
   signer: wallet.publicKey,
@@ -497,18 +517,20 @@ When the vault is the pool creator, claim the creator trading fee:
 
 ```typescript claim-dbc-creator-fee.ts
 import { PublicKey } from "@solana/web3.js";
+import { address } from "@solana/kit";
 import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
 import { DynamicFeeSharingClient } from "@meteora-ag/dynamic-fee-sharing-sdk";
+import { rpc } from "./kit.ts";
 import { connection, send, wallet } from "./setup.ts";
 
 const client = new DynamicFeeSharingClient(connection, "confirmed");
 const feeVault = new PublicKey(process.argv[2]!); // your PDA vault
 const virtualPool = new PublicKey(process.argv[3]!); // the DBC pool
 
-const dbc = new DynamicBondingCurveClient(connection, "confirmed");
-const pool = await dbc.state.getPool(virtualPool);
+const dbc = new DynamicBondingCurveClient(rpc);
+const pool = await dbc.state.getPool(address(virtualPool.toBase58()));
 if (!pool) throw new Error("Not a DBC pool");
-const poolConfig = pool.poolState.config;
+const poolConfig = new PublicKey(pool.poolState.config);
 
 const transaction = await client.fundByClaimDbcCreatorTradingFee2({
   signer: wallet.publicKey,
@@ -528,18 +550,20 @@ Surplus pays out once, after the curve is complete.
 
 ```typescript withdraw-dbc-surplus.ts
 import { PublicKey } from "@solana/web3.js";
+import { address } from "@solana/kit";
 import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
 import { DynamicFeeSharingClient } from "@meteora-ag/dynamic-fee-sharing-sdk";
+import { rpc } from "./kit.ts";
 import { connection, send, wallet } from "./setup.ts";
 
 const client = new DynamicFeeSharingClient(connection, "confirmed");
 const feeVault = new PublicKey(process.argv[2]!); // your PDA vault
 const virtualPool = new PublicKey(process.argv[3]!); // the DBC pool
 
-const dbc = new DynamicBondingCurveClient(connection, "confirmed");
-const pool = await dbc.state.getPool(virtualPool);
+const dbc = new DynamicBondingCurveClient(rpc);
+const pool = await dbc.state.getPool(address(virtualPool.toBase58()));
 if (!pool) throw new Error("Not a DBC pool");
-const poolConfig = pool.poolState.config;
+const poolConfig = new PublicKey(pool.poolState.config);
 
 const transaction = await client.fundByWithdrawDbcPartnerSurplus({
   signer: wallet.publicKey,
@@ -554,6 +578,6 @@ await send(transaction);
 npx tsx --env-file=.env withdraw-dbc-surplus.ts VAULT_ADDRESS POOL_ADDRESS
 ```
 
-`fundByWithdrawDbcCreatorSurplus` takes the same parameters as the partner surplus method. Each DBC method reads the pool and config for you. To skip those reads, pass `poolConfigState` and `virtualPoolState` fetched with the DBC SDK version that this package depends on.
+`fundByWithdrawDbcCreatorSurplus` takes the same parameters as the partner surplus method. Each DBC method reads the pool and config for you.
 
 After graduation, the vault's DAMM v2 position can be claimed with `fundByClaimDammV2Fee` as above.

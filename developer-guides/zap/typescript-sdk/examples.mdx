@@ -2,12 +2,11 @@
 title: "Zap TypeScript SDK Examples"
 sidebarTitle: "Examples"
 description: "Copy a file, run it: zap SOL into a position, close a position into one token, rebalance or place a crossed limit order."
-llmsDescription: "Complete, runnable @meteora-ag/zap-sdk 2 TypeScript files on @solana/web3.js 1, one per task, that share one setup.ts (connection, wallet, zap client, Jupiter settings and a send helper that packs instructions into v0 transactions with address lookup tables). Covers zap-in-damm-v2.ts, close-damm-v2.ts, zap-in-dlmm.ts, zap-in-dlmm-pro.ts with a minimum multiplier and leftover ranges, crossed-limit-order.ts, zap-out-jupiter.ts, zap-out-dlmm-pro.ts and rebalance-dlmm.ts, each with full imports, live SOL-USDC pool addresses, the run command and sample output, plus splitting and Jito bundle guidance, native SOL handling, signer requirements and compute unit limits."
 ---
 
 import Env from "/snippets/sdk/env.mdx";
 
-Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. They all use live SOL-USDC pools, so nothing needs filling in. Every builder returns `instructions` in execution order and the `addressLookupTableAccounts` they use. You build, sign and send the transactions. For every method, see the [SDK Reference](/developer-guides/zap/typescript-sdk/reference).
+Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. They all use live SOL-USDC pools, so nothing needs filling in. Every builder returns `instructions` in execution order and the `addressesByLookupTableAddress` of their Jupiter swaps. You build, sign and send the transactions. For every method, see the [SDK Reference](/developer-guides/zap/typescript-sdk/reference).
 
 <Warning>
 Examples are **starting points for specific pools and sizes**, not production defaults for every token.
@@ -23,98 +22,45 @@ See [Getting Started](/developer-guides/zap/typescript-sdk/getting-started) and 
 
 If you followed [Getting Started](/developer-guides/zap/typescript-sdk/getting-started), you already have this. Go to the first task.
 
-The examples also import from the pool SDKs. Zap SDK `2.2.0` builds on `@meteora-ag/cp-amm-sdk` 1.x, `@meteora-ag/dlmm` 1.x and `@meteora-ag/dlmm-pro-sdk` 0.2.x, which use `@solana/web3.js`. Their newer majors use `@solana/kit`, so pin the versions. In a new folder:
+The examples also import from the pool SDKs. Zap SDK `3.0.0` builds on `@meteora-ag/cp-amm-sdk` 2.x, `@meteora-ag/dlmm` 2.x and `@meteora-ag/dlmm-pro-sdk` 0.3.x, which use `@solana/kit` too. In a new folder:
 
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @meteora-ag/zap-sdk@2 @meteora-ag/cp-amm-sdk@1 @meteora-ag/dlmm@1 @meteora-ag/dlmm-pro-sdk@0.2 @solana/web3.js@1 @solana/spl-token@0.4 bn.js@5
-npm install -D tsx typescript@5 @types/node
+npm install @meteora-ag/zap-sdk@latest @meteora-ag/cp-amm-sdk@latest @meteora-ag/dlmm@latest @meteora-ag/dlmm-pro-sdk@latest @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
+npm install -D tsx typescript @types/node
 ```
 
 Save your settings and the shared file that every task imports:
 
 <Env />
 
-This is the usual web3.js setup plus a `zap` client, your Jupiter settings and a `send` for v0 transactions with lookup tables. `send` packs the instructions in order into as few transactions as fit, signs each one and waits for it.
+This is the Kit setup plus a `zap` client, your Jupiter settings and a `send` for zaps that are larger than one transaction. `send` packs the instructions in order into as few version 1 transactions as fit, signs each one and waits for it. Version 1 transactions take no lookup tables, so the files do not use `addressesByLookupTableAddress`.
 
 ```typescript setup.ts
-import { readFileSync } from "node:fs";
-import {
-  type AddressLookupTableAccount,
-  ComputeBudgetProgram,
-  Connection,
-  Keypair,
-  type Signer,
-  type TransactionInstruction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
+import { createClient, flattenTransactionPlanResult, type Instruction } from "@solana/kit";
+import { solanaRpc } from "@solana/kit-plugin-rpc";
+import { signerFromFile } from "@solana/kit-plugin-signer";
 import { Zap } from "@meteora-ag/zap-sdk";
 
-export const connection = new Connection(process.env.RPC_URL!, {
-  commitment: "confirmed",
-  wsEndpoint: process.env.RPC_WS_URL,
-});
-export const wallet = Keypair.fromSecretKey(
-  Uint8Array.from(JSON.parse(readFileSync(process.env.KEYPAIR_PATH!, "utf8"))),
-);
+export const client = await createClient()
+  .use(signerFromFile(process.env.KEYPAIR_PATH!))
+  .use(solanaRpc({ rpcUrl: process.env.RPC_URL!, rpcSubscriptionsUrl: process.env.RPC_WS_URL }));
+
+export const rpc = client.rpc;
+export const wallet = client.payer;
 export const jupiterConfig = {
   jupiterApiUrl: "https://api.jup.ag",
   jupiterApiKey: process.env.JUPITER_API_KEY, // optional
 };
-export const zap = new Zap(connection, jupiterConfig);
+export const zap = new Zap(rpc, jupiterConfig);
 
-type SendOptions = {
-  signers?: Signer[]; // besides your wallet
-  lookupTables?: AddressLookupTableAccount[];
-};
-
-// Packs the instructions in order into as few v0 transactions as fit, then sends them one by one
-export async function send(instructions: TransactionInstruction[], options: SendOptions = {}) {
-  const { signers = [], lookupTables = [] } = options;
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
-
-  const compile = (batch: TransactionInstruction[], units = 1_400_000) =>
-    new VersionedTransaction(
-      new TransactionMessage({
-        payerKey: wallet.publicKey,
-        recentBlockhash: blockhash,
-        instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units }), ...batch],
-      }).compileToV0Message(lookupTables),
-    );
-  const fits = (batch: TransactionInstruction[]) => {
-    try {
-      return compile(batch).serialize().length <= 1232; // bytes
-    } catch {
-      return false;
-    }
-  };
-
-  const batches: TransactionInstruction[][] = [];
-  for (const instruction of instructions) {
-    const current = batches.at(-1);
-    if (current && fits([...current, instruction])) current.push(instruction);
-    else batches.push([instruction]);
-  }
-
-  for (const batch of batches) {
-    // Set the compute unit limit from a simulation, with 20% to spare
-    const { value: simulation } = await connection.simulateTransaction(compile(batch));
-    if (simulation.err) {
-      throw new Error(`Simulation failed: ${JSON.stringify(simulation.err)}\n${simulation.logs?.join("\n")}`);
-    }
-    const transaction = compile(batch, Math.ceil(simulation.unitsConsumed! * 1.2));
-    // Sign only with the keys this transaction asks for
-    const { header, staticAccountKeys } = transaction.message;
-    const required = staticAccountKeys.slice(0, header.numRequiredSignatures);
-    transaction.sign(
-      [wallet, ...signers].filter((signer) => required.some((key) => key.equals(signer.publicKey))),
-    );
-    const signature = await connection.sendTransaction(transaction);
-    const { value } = await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight });
-    if (value.err) throw new Error(`Transaction ${signature} failed: ${JSON.stringify(value.err)}`);
-    console.log(`Confirmed: ${signature}`);
+// Packs the instructions in order into as few transactions as fit, then sends them one by one.
+// Each one gets its compute unit limit from a simulation
+export async function send(instructions: Instruction[]) {
+  const result = await client.sendTransactions(instructions);
+  for (const { context } of flattenTransactionPlanResult(result)) {
+    console.log(`Confirmed: ${context.signature}`);
   }
 }
 ```
@@ -123,62 +69,50 @@ Then [create a wallet and start the network](/developer-guides/zap/typescript-sd
 
 When the instructions are split, a later transaction can fail after earlier ones landed, for example the swap lands but the zap in fails. Send split transactions as a Jito bundle. The instructions contain no compute budget instructions, so set a compute unit limit for each transaction, for example from a simulation. `send` does that for you.
 
-`send` waits for each transaction and does not make them atomic. If a zap in creates a new DLMM position, sign the transaction that holds the zap instruction with the generated `position` keypair as well as the user. A DLMM Pro zap in and a crossed limit order need the generated NFT mint keypair in the same way.
+`send` waits for each transaction and does not make them atomic. A new DLMM position, DLMM Pro position NFT mint or limit order NFT mint is a signer that you pass to the builder. The builder attaches it to the instruction, so `send` signs with it.
 
 ## Zap SOL into a DAMM v2 Position
 
 Use this when the user holds one of the two pool tokens. This version swaps through the pool itself, so it needs no Jupiter key. It creates an empty position first, then deposits into it. The quote is for exactly 1 input token and is used for the price, not as the swap amount.
 
 ```typescript zap-in-damm-v2.ts
-import { CpAmm, derivePositionAddress, getTokenDecimals, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
-import { NATIVE_MINT } from "@solana/spl-token";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, send, wallet, zap } from "./setup.ts";
+import { CpAmm, NATIVE_MINT, derivePositionAddress, getTokenDecimals } from "@meteora-ag/cp-amm-sdk";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet, zap } from "./setup.ts";
 
-const user = wallet.publicKey;
-const pool = new PublicKey("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
-const amountIn = new BN(100_000_000); // 0.1 SOL
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
+const amountIn = 100_000_000n; // 0.1 SOL
 
-const cpAmm = new CpAmm(connection);
+const cpAmm = new CpAmm(rpc);
 const poolState = await cpAmm.fetchPoolState(pool);
-const currentSlot = await connection.getSlot();
-const currentTime = await connection.getBlockTime(currentSlot);
+const currentSlot = await rpc.getSlot().send();
 
 const dammV2Quote = cpAmm.getQuote({
-  inAmount: new BN(1_000_000_000), // 1 SOL
+  inAmount: 1_000_000_000n, // 1 SOL
   inputTokenMint: NATIVE_MINT,
   slippage: 300, // basis points
   poolState,
-  currentTime: currentTime ?? 0,
   currentSlot,
-  tokenADecimal: await getTokenDecimals(
-    connection,
-    poolState.tokenAMint,
-    getTokenProgram(poolState.tokenAFlag),
-  ),
-  tokenBDecimal: await getTokenDecimals(
-    connection,
-    poolState.tokenBMint,
-    getTokenProgram(poolState.tokenBFlag),
-  ),
+  currentTime: await rpc.getBlockTime(currentSlot).send(),
+  tokenADecimal: await getTokenDecimals(rpc, poolState.tokenAMint),
+  tokenBDecimal: await getTokenDecimals(rpc, poolState.tokenBMint),
 });
 
 // The new position. Its NFT mint signs the transaction
-const positionNft = Keypair.generate();
+const positionNft = await generateKeyPairSigner();
 const createPosition = await cpAmm.createPosition({
-  owner: user,
-  payer: user,
+  owner: wallet.address,
+  payer: wallet,
   pool,
-  positionNft: positionNft.publicKey,
+  positionNft,
 });
 
 const params = await zap.getZapInDammV2DirectPoolParams({
-  user,
+  user: wallet,
   inputTokenMint: NATIVE_MINT,
   amountIn,
   pool,
-  positionNftMint: positionNft.publicKey,
+  positionNftMint: positionNft.address,
   maxSqrtPriceChangeBps: 100,
   maxSqrtPricePostSwapChangeBps: 150,
   minLiquidity: null,
@@ -188,13 +122,10 @@ const params = await zap.getZapInDammV2DirectPoolParams({
   jupiterQuote: null,
 });
 
-const { instructions, addressLookupTableAccounts } = await zap.buildZapInDammV2Transaction(params);
+const { instructions } = await zap.buildZapInDammV2Transaction(params);
 
-await send([...createPosition.instructions, ...instructions], {
-  lookupTables: addressLookupTableAccounts,
-  signers: [positionNft],
-});
-console.log(`Position: ${derivePositionAddress(positionNft.publicKey)}`);
+await send([...createPosition.instructions, ...instructions]);
+console.log(`Position: ${await derivePositionAddress(positionNft.address)}`);
 ```
 
 ```bash
@@ -202,8 +133,8 @@ npx tsx --env-file=.env zap-in-damm-v2.ts
 ```
 
 ```text
-Confirmed: KZPa7wCzTtc92jBhVzUntbjWKRsucgxfT9sFfYL4cwGD4KLqtHjZw1GVA5SpcmTyVFokRYdGhVRhdrDBLUYXAee
-Position: 3uA5LF6uX937d6uLGCECLArZTZUuvvp654T1JtDPHYXs
+Confirmed: 242pGPgZGMe9iFtFmKjaceoH2nAU6W5h5Bk7BqEx882UzzLP6s5RnLQah5ThgQm4Qj11WryUPDjANPQBW6gmH8HB
+Position: B5CWvUXs7TLKJBXaetKDN3aaAH59MoCRRqWde9HRaYgi
 ```
 
 `buildZapInDammV2Transaction` builds `zap_in_damm2`. The bounds are on the square root of the price, so 100 basis points allows about a 2% price move. `maxSqrtPriceChangeBps` applies at the first add liquidity, and `maxSqrtPricePostSwapChangeBps` after the zap in swaps through the pool. It defaults to `maxSqrtPriceChangeBps`. Set `minLiquidity` to fail a zap in that adds less than that to the position. One way to choose it is to simulate the zap in with the position account returned and take a share of the liquidity it adds.
@@ -215,22 +146,20 @@ To compare the pool with Jupiter, pass a Jupiter quote for 1 input token as `jup
 Use this to withdraw and convert in one transaction, here ending with token B (USDC in the SOL-USDC pool). Zap Out swaps only the token A that the withdrawal adds, not what you already held. It closes the position that `zap-in-damm-v2.ts` opened.
 
 ```typescript close-damm-v2.ts
-import { type CollectFeeMode, CpAmm, getTokenDecimals, getTokenProgram } from "@meteora-ag/cp-amm-sdk";
+import { CpAmm, getTokenDecimals, getTokenProgram, type CollectFeeMode } from "@meteora-ag/cp-amm-sdk";
 import { filterOutCloseSplTokenAccountInstructions } from "@meteora-ag/zap-sdk";
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, send, wallet, zap } from "./setup.ts";
+import { address } from "@solana/kit";
+import { rpc, send, wallet, zap } from "./setup.ts";
 
-const user = wallet.publicKey;
-const pool = new PublicKey("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
+const pool = address("Ft8FD9gg1TdawhWijNzdkpYTiVL8ETfY6gAwS24bwYio"); // SOL-USDC
 
-const cpAmm = new CpAmm(connection);
+const cpAmm = new CpAmm(rpc);
 const poolState = await cpAmm.fetchPoolState(pool);
-const [userPosition] = await cpAmm.getUserPositionByPool(pool, user);
+const [userPosition] = await cpAmm.getUserPositionByPool(pool, wallet.address);
 if (!userPosition) throw new Error("No position in this pool. Run zap-in-damm-v2.ts first");
 const liquidityDelta = userPosition.positionState.unlockedLiquidity;
-const currentSlot = await connection.getSlot();
-const currentTime = (await connection.getBlockTime(currentSlot)) ?? 0;
+const currentSlot = await rpc.getSlot().send();
+const currentTime = await rpc.getBlockTime(currentSlot).send();
 
 const tokenAProgram = getTokenProgram(poolState.tokenAFlag);
 const tokenBProgram = getTokenProgram(poolState.tokenBFlag);
@@ -254,18 +183,18 @@ const quote = cpAmm.getQuote({
   poolState,
   currentTime,
   currentSlot,
-  tokenADecimal: await getTokenDecimals(connection, poolState.tokenAMint, tokenAProgram),
-  tokenBDecimal: await getTokenDecimals(connection, poolState.tokenBMint, tokenBProgram),
+  tokenADecimal: await getTokenDecimals(rpc, poolState.tokenAMint),
+  tokenBDecimal: await getTokenDecimals(rpc, poolState.tokenBMint),
 });
 
 const removeLiquidity = await cpAmm.removeLiquidity({
-  owner: user,
+  owner: wallet,
   pool,
   position: userPosition.position,
   positionNftAccount: userPosition.positionNftAccount,
   liquidityDelta,
-  tokenAAmountThreshold: amountA.muln(99).divn(100), // accept 1% less than quoted
-  tokenBAmountThreshold: amountB.muln(99).divn(100),
+  tokenAAmountThreshold: (amountA * 99n) / 100n, // accept 1% less than quoted
+  tokenBAmountThreshold: (amountB * 99n) / 100n,
   tokenAMint: poolState.tokenAMint,
   tokenBMint: poolState.tokenBMint,
   tokenAVault: poolState.tokenAVault,
@@ -273,11 +202,11 @@ const removeLiquidity = await cpAmm.removeLiquidity({
   tokenAProgram,
   tokenBProgram,
   vestings: [],
-  currentPoint: new BN(poolState.activationType ? currentTime : currentSlot),
+  currentPoint: poolState.activationType ? currentTime : currentSlot,
 });
 
 const zapOut = await zap.zapOutThroughDammV2({
-  user,
+  user: wallet,
   poolAddress: pool,
   inputMint: poolState.tokenAMint,
   outputMint: poolState.tokenBMint,
@@ -301,7 +230,7 @@ npx tsx --env-file=.env close-damm-v2.ts
 ```
 
 ```text
-Confirmed: 5xpb2jRGzPQH693vSuTeFEXWQTQjzh3AQBBvDqnkJJRjxpZCn6ScmffBSCtsAejXSp7xEfx3Stpf18wrQ5DLwyVx
+Confirmed: XQZDug1oh2FzgDim6DMzjMPx2u1vVAwbLkDWBfxqYqAFNSATBS6UVAv7yrbhH5G4KvBD6eDdY17xoft5pLFwbUm
 ```
 
 | Watch out for | Why |
@@ -319,25 +248,21 @@ Use this when the input token is token X or token Y of the DLMM pair. A new posi
 </Warning>
 
 ```typescript zap-in-dlmm.ts
-import { StrategyType } from "@meteora-ag/dlmm";
+import { NATIVE_MINT, StrategyType } from "@meteora-ag/dlmm";
 import { estimateDlmmDirectSwap } from "@meteora-ag/zap-sdk";
-import { NATIVE_MINT } from "@solana/spl-token";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, jupiterConfig, send, wallet, zap } from "./setup.ts";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { jupiterConfig, rpc, send, wallet, zap } from "./setup.ts";
 
-const user = wallet.publicKey;
-const lbPair = new PublicKey("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"); // SOL-USDC
+const lbPair = address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"); // SOL-USDC
 const inputTokenMint = NATIVE_MINT;
-const amountIn = new BN(100_000_000); // 0.1 SOL
-const position = Keypair.generate();
+const amountIn = 100_000_000n; // 0.1 SOL
 
 const estimate = await estimateDlmmDirectSwap({
-  user,
+  user: wallet.address,
   amountIn,
   inputTokenMint,
   lbPair,
-  connection,
+  rpc,
   swapSlippageBps: 150,
   minDeltaId: -34, // bins below the active bin
   maxDeltaId: 34, // bins above it
@@ -347,7 +272,7 @@ const estimate = await estimateDlmmDirectSwap({
 });
 
 const params = await zap.getZapInDlmmDirectParams({
-  user,
+  user: wallet,
   directSwapEstimate: estimate.result,
   maxActiveBinSlippage: 50,
   favorXInActiveId: false,
@@ -355,13 +280,12 @@ const params = await zap.getZapInDlmmDirectParams({
   ...estimate.context,
 });
 
-const { instructions, addressLookupTableAccounts } = await zap.buildZapInDlmmTransaction({
-  ...params,
-  position: position.publicKey,
-});
+// The new position. It signs the transaction
+const position = await generateKeyPairSigner();
+const { instructions } = await zap.buildZapInDlmmTransaction({ ...params, position });
 
-await send(instructions, { lookupTables: addressLookupTableAccounts, signers: [position] });
-console.log(`Position: ${position.publicKey}`);
+await send(instructions);
+console.log(`Position: ${position.address}`);
 ```
 
 ```bash
@@ -369,32 +293,28 @@ npx tsx --env-file=.env zap-in-dlmm.ts
 ```
 
 ```text
-Confirmed: 2v5kofg8S4BUU4cXHikjQ5hHGBN3FSKc9vCZTdQSYZn6k7YGEZgDJqrJ7YanQk2g5AE5ux3UuPus9bzdqjdYR21w
-Confirmed: 31xqT687MkyyaD7nv8wgQyboqdbFeF43ZJSf1g8HqpvrUZdWuJLpyoW4BFs2Rhq84N1HRQZVKL7Hwb3GmxEM4znx
-Position: 6YjA85qxn1X1LK6g9n77iRTPVVv4Gjkngf9ukccgfhN1
+Confirmed: dxRtAhab4QnZrLcEJndBRvyPiKRs84DhpJdkMV7jhQtYkLsrHvSiv4n69YDHPMZgDZKZfAwdnADNgWNVfEdYZyc
+Position: BjoGfJf511LP65UcddDFnmLTXqv8ZWjD3FRhYRFC5d8R
 ```
 
-The generated `position` keypair must sign the transaction that includes the zap-in instruction because the Zap program calls DLMM `initialize_position2`.
+The generated `position` signer must sign the transaction that includes the zap-in instruction because the Zap program calls DLMM `initialize_position2`.
 
 ## Zap into a New DLMM Pro Position
 
 Use this path when the input token is token X or token Y of the DLMM Pro pool. The position is given as tick ranges with weights. `buildLiquidityShape` of `@meteora-ag/dlmm-pro-sdk` builds them from a strategy.
 
 ```typescript zap-in-dlmm-pro.ts
-import { DlmmProClient, StrategyType, buildLiquidityShape } from "@meteora-ag/dlmm-pro-sdk";
+import { DlmmProClient, NATIVE_MINT, StrategyType, buildLiquidityShape } from "@meteora-ag/dlmm-pro-sdk";
 import { estimateDlmmProDirectSwap } from "@meteora-ag/zap-sdk";
-import { NATIVE_MINT } from "@solana/spl-token";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, jupiterConfig, send, wallet, zap } from "./setup.ts";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { jupiterConfig, rpc, send, wallet, zap } from "./setup.ts";
 
-const user = wallet.publicKey;
-const pool = new PublicKey("AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5"); // SOL-USDC
+const pool = address("AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5"); // SOL-USDC
 const inputTokenMint = NATIVE_MINT;
-const amountIn = new BN(100_000_000); // 0.1 SOL
+const amountIn = 100_000_000n; // 0.1 SOL
 
 // A Spot shape 20 tick spacings on each side of the pool tick
-const { tickCurrentId, tickSpacing } = await new DlmmProClient(connection).state.fetchPool(pool);
+const { tickCurrentId, tickSpacing } = await new DlmmProClient(rpc).state.fetchPool(pool);
 const alignedTickId = Math.floor(tickCurrentId / tickSpacing) * tickSpacing;
 const tickDelta = 20 * tickSpacing;
 const { ranges } = buildLiquidityShape({
@@ -406,11 +326,11 @@ const { ranges } = buildLiquidityShape({
 });
 
 const estimate = await estimateDlmmProDirectSwap({
-  user,
+  user: wallet.address,
   amountIn,
   inputTokenMint,
   pool,
-  connection,
+  rpc,
   swapSlippageBps: 150,
   ranges,
   jupiterQuoteOptions: { maxAccounts: 50 },
@@ -418,11 +338,11 @@ const estimate = await estimateDlmmProDirectSwap({
 });
 
 const params = await zap.getZapInDlmmProDirectParams({
-  user,
+  user: wallet,
   directSwapEstimate: estimate.result,
   maxTickSlippage: 5 * tickSpacing,
   // Fails the zap in when it adds less than 99% of the estimated liquidity
-  minMultiplier: estimate.result.multiplier.muln(99).divn(100),
+  minMultiplier: (estimate.result.multiplier * 99n) / 100n,
   // Takes what the shape leaves over, one single-sided range per side
   leftover: {
     rangeX: { innerTickId: 0, outerTickId: alignedTickId + 40 * tickSpacing },
@@ -434,14 +354,11 @@ const params = await zap.getZapInDlmmProDirectParams({
 });
 
 // The NFT mint of the new position. It signs the zap-in transaction
-const nftMint = Keypair.generate();
-const { instructions, addressLookupTableAccounts } = await zap.buildZapInDlmmProTransaction({
-  ...params,
-  nftMint: nftMint.publicKey,
-});
+const nftMint = await generateKeyPairSigner();
+const { instructions } = await zap.buildZapInDlmmProTransaction({ ...params, nftMint });
 
-await send(instructions, { lookupTables: addressLookupTableAccounts, signers: [nftMint] });
-console.log(`Position NFT mint: ${nftMint.publicKey}`);
+await send(instructions);
+console.log(`Position NFT mint: ${nftMint.address}`);
 ```
 
 ```bash
@@ -449,9 +366,8 @@ npx tsx --env-file=.env zap-in-dlmm-pro.ts
 ```
 
 ```text
-Confirmed: 3B6sr1oyF4M43LCfmxBxiuuYrrJRXbBYo9p9ErECBGBDTMcY9hwUv4n3JSX3F1qpkSR3k36BY8pxqG9rje1z7yVP
-Confirmed: 49UPEHrPFQtNySJegY2QdfhkzgE6ZLvj3uW8M8g5jerfRWb9Ev53TxbKJhFiWfXv4NS1gTr9VdTSS5UiDB9PeFwh
-Position NFT mint: 4b2uH1o4apHpdEQhDHdfuHKYEb714MuDq9cik7ECshCU
+Confirmed: 2qnSJPzFrPBVFbpvUvXyNQ1DjM59o8UWzu4ZQtnEnRgwCfv19vVguTtry2MQDq8LnQZaWNWQfJiiRzNdMJSP9nKb
+Position NFT mint: 7xBQRseztUkgNfKuxuacFA17cTae2iEFfJdkiiTyFRuE
 ```
 
 Ranges on one side of the pool tick only make a single-sided position. The compute units of the zap-in instruction grow with the number of ranges and with each tick array it creates, so set a compute unit limit. See [Transaction Limits](/developer-guides/zap/program/instructions#transaction-limits).
@@ -466,34 +382,33 @@ Keep each `outerTickId` at least `maxTickSlippage + 2 * tickSpacing` away from t
 
 ```typescript crossed-limit-order.ts
 import { DlmmProClient, deriveLimitOrder } from "@meteora-ag/dlmm-pro-sdk";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, send, wallet, zap } from "./setup.ts";
+import { address, fetchEncodedAccount, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet, zap } from "./setup.ts";
 
-const pool = new PublicKey("AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5"); // SOL-USDC
-const amount = new BN(1_000_000); // 1 USDC
+const pool = address("AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5"); // SOL-USDC
+const amount = 1_000_000n; // 1 USDC
 const spacings = Number(process.argv[2] ?? 5); // tick spacings from the pool tick
 
-const { tickCurrentId, tickSpacing } = await new DlmmProClient(connection).state.fetchPool(pool);
+const { tickCurrentId, tickSpacing } = await new DlmmProClient(rpc).state.fetchPool(pool);
 const alignedTickId = Math.floor(tickCurrentId / tickSpacing) * tickSpacing;
 const tickId = alignedTickId + spacings * tickSpacing;
 
 // The NFT mint of the limit order. It signs the transaction
-const nftMint = Keypair.generate();
-const { instructions, addressLookupTableAccounts } = await zap.openDlmmProCrossedLimitOrder({
-  user: wallet.publicKey,
+const nftMint = await generateKeyPairSigner();
+const { instructions } = await zap.openDlmmProCrossedLimitOrder({
+  user: wallet,
   pool,
-  nftMint: nftMint.publicKey,
+  nftMint,
   isAskSide: false,
   amount,
   tickId,
 });
 
-await send(instructions, { lookupTables: addressLookupTableAccounts, signers: [nftMint] });
+await send(instructions);
 
-const order = deriveLimitOrder(nftMint.publicKey);
+const order = await deriveLimitOrder(nftMint.address);
 console.log(
-  (await connection.getAccountInfo(order))
+  (await fetchEncodedAccount(rpc, order)).exists
     ? `Limit order at tick ${tickId}: ${order}`
     : `No order: the swap below tick ${tickId} took the whole amount`,
 );
@@ -504,8 +419,8 @@ npx tsx --env-file=.env crossed-limit-order.ts
 ```
 
 ```text
-Confirmed: 5ZfFZgfCEmMs7ZEwgKDGvw7r9T3L3kKJkr6aYaCLaqiPuQuywockkTxhCioypnGWuhJomMhSWwH9NW8o16qBQV87
-No order: the swap below tick -28372 took the whole amount
+Confirmed: 4md3n2BTdYD2RdvMdvLjyh2CVkrcShyiQh18Z9ko2pzy157BmPSsFfpyv1Vkor8nbyVUbT39ASHN64GgeB3Jkutf
+No order: the swap below tick -27892 took the whole amount
 ```
 
 A deep pool fills 1 USDC before the price gets there. To see an order rest, pass a tick below the pool tick, so the price has already reached it:
@@ -515,8 +430,8 @@ npx tsx --env-file=.env crossed-limit-order.ts -5
 ```
 
 ```text
-Confirmed: kKGqrpBcS2Wpgdu7dstU5R8dgSEQkT5WhFwbaW46cPQyFPgHKWAbx4AkTVdipjUx2A9Shie4QA9cntyEiKRjivn
-Limit order at tick -28408: 4Ga5b17Dht68xoAKo1WetkwZ9rZM1crbgPchARyisaeR
+Confirmed: 5mgjMt7a5KXz1DqtzfGhBeycwdnYCJLwiG4ww4HbeSLi6cU8nXKvty2sbvYH5AjuWVW1UQMJQ3Qnhpeoy5DqSjHP
+Limit order at tick -27932: BRrUdHs1SRufEMXXj55h2M9YCQdrMLDJLd7J3zxJ891w
 ```
 
 | Outcome | What to expect |
@@ -525,39 +440,34 @@ Limit order at tick -28408: 4Ga5b17Dht68xoAKo1WetkwZ9rZM1crbgPchARyisaeR
 | The swap takes the whole `amount` | No order is placed. `nftMint` must still sign. |
 | The swap needs more than `maxTickArrays` tick arrays | It stops short of `tickId`. The call fails with `TickIdNotReached`, or keeps the fill when `allowPartialFill` is set. Send the rest of `amount` in a new order. |
 
-Read the result from the [`EvtDlmmProCrossedLimitOrder`](/developer-guides/zap/program/events) event, or check the limit order account at `deriveLimitOrder(nftMint.publicKey)` of `@meteora-ag/dlmm-pro-sdk`. It exists only when an order was placed.
+Read the result from the [`EvtDlmmProCrossedLimitOrder`](/developer-guides/zap/program/events) event, or check the limit order account at `deriveLimitOrder(nftMint.address)` of `@meteora-ag/dlmm-pro-sdk`. It exists only when an order was placed.
 
 ## Zap Out Through Jupiter
 
 Use zap out when another instruction first creates a balance increase in the user's input token account, for example after a claim or remove-liquidity action. Here the balance increase is SOL that the same transaction wraps.
 
 ```typescript zap-out-jupiter.ts
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
 import {
   getJupiterQuote,
   getJupiterSwapInstruction,
+  getOrCreateATAInstruction,
   getTokenProgramFromMint,
   wrapSOLInstruction,
 } from "@meteora-ag/zap-sdk";
-import {
-  NATIVE_MINT,
-  createAssociatedTokenAccountIdempotentInstruction,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, jupiterConfig, send, wallet, zap } from "./setup.ts";
+import { address } from "@solana/kit";
+import { jupiterConfig, rpc, send, wallet, zap } from "./setup.ts";
 
-const user = wallet.publicKey;
 const inputMint = NATIVE_MINT;
-const outputMint = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"); // USDC
-const maxSwapAmount = new BN(10_000_000); // 0.01 SOL
+const outputMint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"); // USDC
+const maxSwapAmount = 10_000_000n; // 0.01 SOL
 
 const quote = await getJupiterQuote(
   {
     inputMint,
     outputMint,
     amount: maxSwapAmount,
-    user,
+    user: wallet.address,
     queryParams: { maxAccounts: 40, slippageBps: 50 },
   },
   jupiterConfig,
@@ -565,27 +475,25 @@ const quote = await getJupiterQuote(
 if (!quote) throw new Error("Jupiter quote unavailable");
 console.log(`Jupiter quotes ${Number(quote.outAmount) / 1e6} USDC`);
 
-const swapInstructionResponse = await getJupiterSwapInstruction(user, quote, jupiterConfig);
+const swapInstructionResponse = await getJupiterSwapInstruction(wallet.address, quote, jupiterConfig);
+const inputTokenProgram = await getTokenProgramFromMint(rpc, inputMint);
 
-const { instructions, addressLookupTableAccounts } = await zap.zapOutThroughJupiter({
-  user,
+const { instructions } = await zap.zapOutThroughJupiter({
+  user: wallet,
   inputMint,
   outputMint,
-  inputTokenProgram: await getTokenProgramFromMint(connection, inputMint),
-  outputTokenProgram: await getTokenProgramFromMint(connection, outputMint),
+  inputTokenProgram,
+  outputTokenProgram: await getTokenProgramFromMint(rpc, outputMint),
   jupiterSwapResponse: swapInstructionResponse,
   maxSwapAmount,
   percentageToZapOut: 100,
 });
 
 // The instructions that add the input token. Here they wrap SOL, yours can claim or withdraw
-const wrappedSol = getAssociatedTokenAddressSync(NATIVE_MINT, user);
-const upstreamInstructions = [
-  createAssociatedTokenAccountIdempotentInstruction(user, wrappedSol, user, NATIVE_MINT),
-  ...wrapSOLInstruction(user, wrappedSol, BigInt(maxSwapAmount.toString())),
-];
+const wrappedSol = await getOrCreateATAInstruction(inputMint, wallet.address, wallet, inputTokenProgram);
+const upstreamInstructions = [wrappedSol.ix, ...wrapSOLInstruction(wallet, wrappedSol.ataPubkey, maxSwapAmount)];
 
-await send([...upstreamInstructions, ...instructions], { lookupTables: addressLookupTableAccounts });
+await send([...upstreamInstructions, ...instructions]);
 ```
 
 ```bash
@@ -593,8 +501,8 @@ npx tsx --env-file=.env zap-out-jupiter.ts
 ```
 
 ```text
-Jupiter quotes 0.584935 USDC
-Confirmed: 4CLQhgomeLmw9ACRyS861samMpsRe37WziKtKpCsoy9VZiqMg5G6NWY5KR1imdFSumDtRYYZxrccfQAhYbHFbRsf
+Jupiter quotes 0.613647 USDC
+Confirmed: wqhkvK4BHMg47MN4yxHo1W1dtVhNzqW2tKAweTBusaqQFYRzeRfmKTEiwZwr581kNDsrB2JYL4dqMr8xYC7ejDV
 ```
 
 `zapOutThroughJupiter` reads the user's input token balance before the zap-out instruction is built. Build the zap-out instructions after you know which token account receives the upstream balance increase.
@@ -604,41 +512,36 @@ Confirmed: 4CLQhgomeLmw9ACRyS861samMpsRe37WziKtKpCsoy9VZiqMg5G6NWY5KR1imdFSumDtR
 `zapOutThroughDlmmPro` swaps the balance increase through a DLMM Pro pool. `inputMint` and `outputMint` must be the two tokens of the pool.
 
 ```typescript zap-out-dlmm-pro.ts
-import { DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
-import { getTokenProgramFromMint, wrapSOLInstruction } from "@meteora-ag/zap-sdk";
-import {
-  NATIVE_MINT,
-  createAssociatedTokenAccountIdempotentInstruction,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { connection, send, wallet, zap } from "./setup.ts";
+import { DlmmProClient, NATIVE_MINT } from "@meteora-ag/dlmm-pro-sdk";
+import { getOrCreateATAInstruction, getTokenProgramFromMint, wrapSOLInstruction } from "@meteora-ag/zap-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet, zap } from "./setup.ts";
 
-const user = wallet.publicKey;
-const poolAddress = new PublicKey("AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5"); // SOL-USDC
+const poolAddress = address("AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5"); // SOL-USDC
 const inputMint = NATIVE_MINT;
-const outputMint = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"); // USDC
-const swapAmount = new BN(10_000_000); // 0.01 SOL
+const outputMint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"); // USDC
+const swapAmount = 10_000_000n; // 0.01 SOL
 
-const client = new DlmmProClient(connection);
+const client = new DlmmProClient(rpc);
 const { tokenXMint } = await client.state.fetchPool(poolAddress);
 const { quote } = await client.pool.quoteExactIn({
   pool: poolAddress,
   inputAmount: swapAmount,
-  swapForY: tokenXMint.equals(inputMint),
+  swapForY: tokenXMint === inputMint,
 });
-if (!quote.amountLeft.isZero()) throw new Error("Not enough liquidity for this input");
-const minimumSwapAmountOut = quote.transferFeeExcludedOutAmount.muln(99).divn(100); // 1% slippage
-console.log(`Receive at least ${minimumSwapAmountOut.toNumber() / 1e6} USDC`);
+if (quote.amountLeft !== 0n) throw new Error("Not enough liquidity for this input");
+const minimumSwapAmountOut = (quote.transferFeeExcludedOutAmount * 99n) / 100n; // 1% slippage
+console.log(`Receive at least ${Number(minimumSwapAmountOut) / 1e6} USDC`);
+
+const inputTokenProgram = await getTokenProgramFromMint(rpc, inputMint);
 
 const { instructions } = await zap.zapOutThroughDlmmPro({
-  user,
+  user: wallet,
   poolAddress,
   inputMint,
   outputMint,
-  inputTokenProgram: await getTokenProgramFromMint(connection, inputMint),
-  outputTokenProgram: await getTokenProgramFromMint(connection, outputMint),
+  inputTokenProgram,
+  outputTokenProgram: await getTokenProgramFromMint(rpc, outputMint),
   amountIn: swapAmount,
   minimumSwapAmountOut,
   maxSwapAmount: swapAmount,
@@ -646,12 +549,8 @@ const { instructions } = await zap.zapOutThroughDlmmPro({
 });
 
 // The instructions that add the input token. Here they wrap SOL, yours can claim or withdraw
-const wrappedSol = getAssociatedTokenAddressSync(NATIVE_MINT, user);
-await send([
-  createAssociatedTokenAccountIdempotentInstruction(user, wrappedSol, user, NATIVE_MINT),
-  ...wrapSOLInstruction(user, wrappedSol, BigInt(swapAmount.toString())),
-  ...instructions,
-]);
+const wrappedSol = await getOrCreateATAInstruction(inputMint, wallet.address, wallet, inputTokenProgram);
+await send([wrappedSol.ix, ...wrapSOLInstruction(wallet, wrappedSol.ataPubkey, swapAmount), ...instructions]);
 ```
 
 ```bash
@@ -659,8 +558,8 @@ npx tsx --env-file=.env zap-out-dlmm-pro.ts
 ```
 
 ```text
-Receive at least 0.579118 USDC
-Confirmed: 1McMUURcHT4HgeVtEx5aS8dQFGhoLxCiWCB5nZdBDQr7iyTnZQ6TNhX6RuCgCXhPC9rCtVALTnmK5Rw3JKsrJwR
+Receive at least 0.607202 USDC
+Confirmed: 3gS8HN3oVArJiq4kvjEqrfsoeD7YxbWkVLc4S6MswgL4J5xgnLDmLMAeQC6scxodDgbLAPsPHkYoLAEeTgBHVBAw
 ```
 
 Place the upstream instruction that adds the input tokens before these instructions. When the input token is SOL, leave it wrapped in the user's token account until the zap out has run. `minimumSwapAmountOut` comes from a quote of the same pool, 1% lower. With `0` the swap accepts any output.
@@ -672,31 +571,21 @@ Place the upstream instruction that adds the input tokens before these instructi
 ```typescript rebalance-dlmm.ts
 import DLMM, { StrategyType } from "@meteora-ag/dlmm";
 import { estimateDlmmRebalanceSwap } from "@meteora-ag/zap-sdk";
-import {
-  NATIVE_MINT,
-  createAssociatedTokenAccountIdempotentInstruction,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
-import { connection, jupiterConfig, send, wallet, zap } from "./setup.ts";
+import { address } from "@solana/kit";
+import { jupiterConfig, rpc, send, wallet, zap } from "./setup.ts";
 
-const user = wallet.publicKey;
-const lbPair = new PublicKey("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"); // SOL-USDC
+const lbPair = address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"); // SOL-USDC
 
-const dlmm = await DLMM.create(connection, lbPair);
-const { userPositions } = await dlmm.getPositionsByUserAndLbPair(user);
+const dlmm = await DLMM.create(rpc, lbPair);
+const { userPositions } = await dlmm.getPositionsByUserAndLbPair(wallet.address);
 if (!userPositions[0]) throw new Error("No position in this pool. Run zap-in-dlmm.ts first");
 const position = userPositions[0].publicKey;
 
-// The DLMM SDK simulates while it builds, so the wrapped SOL account has to exist first
-const wrappedSol = getAssociatedTokenAddressSync(NATIVE_MINT, user);
-await send([createAssociatedTokenAccountIdempotentInstruction(user, wrappedSol, user, NATIVE_MINT)]);
-
 const estimate = await estimateDlmmRebalanceSwap({
-  user,
+  user: wallet.address,
   lbPair,
   position,
-  connection,
+  rpc,
   swapSlippageBps: 150,
   minDeltaId: -34,
   maxDeltaId: 34,
@@ -704,8 +593,8 @@ const estimate = await estimateDlmmRebalanceSwap({
   config: jupiterConfig,
 });
 
-const { instructions, addressLookupTableAccounts, estimation } = await zap.rebalanceDlmmPosition({
-  user,
+const { instructions, estimation } = await zap.rebalanceDlmmPosition({
+  user: wallet,
   liquiditySlippageBps: 50,
   favorXInActiveId: false,
   directSwapEstimate: estimate.result,
@@ -713,8 +602,8 @@ const { instructions, addressLookupTableAccounts, estimation } = await zap.rebal
 });
 
 const { tokenX, tokenY } = estimation.afterSwap;
-console.log(`Deposits ${tokenX.toNumber() / 1e9} SOL and ${tokenY.toNumber() / 1e6} USDC`);
-await send(instructions, { lookupTables: addressLookupTableAccounts });
+console.log(`Deposits ${Number(tokenX) / 1e9} SOL and ${Number(tokenY) / 1e6} USDC`);
+await send(instructions);
 ```
 
 ```bash
@@ -722,10 +611,8 @@ npx tsx --env-file=.env rebalance-dlmm.ts
 ```
 
 ```text
-Confirmed: 3YgbjvdcEhGrho2cRj25tCPKnVRigdPgWssZVED6nKX4XZYrS4n4XqrcFayff7xSAm6K9AywH4Z4GEnB6vAfF7hx
-Deposits 0.049810805 SOL and 2.934897 USDC
-Confirmed: 42kKTRMzQApR6bbRRYL8Zo8tSwbfJUJe2Srm7XqefM7FXiJWBYbG1NnVvSU6u5qHNrWaPHQRJFG2sYtQXPjDSZr5
-Confirmed: wGPZnrgTVgQ3PRjhFGqJ4yK78TWDyuUAC2T9WxqfWFJytwcDNbTK71ZnuEvXMYd44Mo7We4PCMbG2LBxWXN6vgi
+Deposits 0.049821877 SOL and 3.078659 USDC
+Confirmed: eqCvi75oXRT8vNLu3FDNEXFMRGQ37Yn5DsJMEKRKJp8NLu9ncrXXdHZKe65z7rVYkPHppTxkn8GTVTriLSknKXW
 ```
 
 The DLMM zap-in instruction of a rebalance was measured at about 462k compute units. Without a compute unit limit a transaction gets 200k units per instruction, which may not cover it.

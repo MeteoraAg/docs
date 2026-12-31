@@ -1,0 +1,471 @@
+---
+title: "DLMM Pro Liquidity Instructions"
+sidebarTitle: "Liquidity"
+description: "Deposit into and withdraw from the ranges of a DLMM Pro position with add_liquidity, remove_liquidity and their variants."
+---
+
+The instructions that deposit into the ranges of a DLMM Pro position and withdraw from them. Units, optional accounts and errors that every instruction shares are under [Conventions](/developer-guides/dlmm-pro/program/instructions#conventions).
+
+## Deposits
+
+### add_liquidity
+
+Deposits chosen liquidity amounts into selected range slots of a position, paying both tokens as needed. The NFT owner can call it, or a delegate with the AddLiquidity permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `AddLiquidityParameters` | Deposit request. The fields follow. |
+| `parameters.max_amount_x` | `u64` | Most token X to take from `user_token_x`, in atoms, including the Token 2022 transfer fee of mint X. Set it above the quote to leave headroom for price movement. |
+| `parameters.max_amount_y` | `u64` | Most token Y to take from `user_token_y`, in atoms, including the Token 2022 transfer fee of mint Y. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+| `parameters.bitmap` | `u64` | Bit i selects position slot i. The number of set bits must equal the number of entries in `liquidities`, and no bit may be at or above the slot count. |
+| `parameters.liquidities` | `Vec<u128>` | Liquidity to add per selected slot, as unscaled integers, in ascending slot order. Each must be above 0 and at most 170141183460469231731687303715884105727. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
+| `user_token_x` | Yes | No | Token account that pays token X, for the token X mint. The `signer` must be its authority. |
+| `user_token_y` | Yes | No | Token account that pays token Y, for the token Y mint. The `signer` must be its authority. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with AddLiquidity. It pays the tokens, so it must also be the authority of `user_token_x` and `user_token_y`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_account_info` argument, then tick arrays. `TransferHookX` and `TransferHookY` are accepted. The tick arrays are all writable, in any order, and every account after the hook slices must be a tick array of the pool. Pass the arrays that hold the lower and upper tick id of every selected slot.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The position must exist for the NFT: `nft_account` holds 1 of the position NFT. The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the AddLiquidity permission.
+- The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
+- `expected_layout_version`, when set, must match the position layout version.
+- For each selected slot the position and its ticks are brought up to date first: released vesting liquidity becomes unlocked, and fees and rewards are accrued to the position. Then the liquidity is added to the slot unlocked liquidity and to the gross liquidity of its two ticks. The net liquidity of the lower tick goes up by the same amount and the net liquidity of the upper tick goes down by it. A tick cannot hold more gross liquidity than the largest `u128` divided by the number of ticks of the pool.
+- Pool liquidity increases only by the liquidity of slots whose range contains the current tick, meaning lower tick id at or below it and upper tick id above it.
+- Token amounts follow the current price: only token X when the price is below the range, only token Y when above, both when inside. Each amount is rounded up and summed over the slots. The program then adds the Token 2022 transfer fee of each mint, so that the reserve receives exactly the required amount. The fee-included total must not exceed the matching `max_amount`. Nothing is paid for a token whose total is 0.
+- Tick arrays that change between holding no liquidity and holding some flip their bit in the pool bitmap, or in the extension for indexes outside -512 to 511.
+
+#### Events
+
+[`EvtAddLiquidity`](/developer-guides/dlmm-pro/program/events#evtaddliquidity) is emitted with the amounts paid, which include the transfer fee, and the pool price at execution.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `InvalidParameters` | `bitmap` and `liquidities` do not match: empty list, a count different from the set bits, or a bit at or above the slot count. |
+| `LiquidityIsZero` | A selected liquidity is 0. |
+| `LiquidityIsTooHigh` | A liquidity is above the largest signed 128-bit value, or a tick would exceed the gross liquidity limit. |
+| `ExceededSlippage` | The transfer-fee-included amount of token X or Y is above `max_amount_x` or `max_amount_y`. |
+| `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the NFT owner. |
+| `InvalidTickArray` | A remaining account after the hook slices belongs to another pool. |
+| `CannotFindTickFromId` | A tick of a selected slot is not in any tick array passed. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 flips and `tick_array_bitmap_extension` was not passed. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+| `TypeCastFailed` | The token X or Y amount for a selected liquidity does not fit in a `u64`. |
+
+#### SDK
+
+`client.position.addLiquidity`.
+
+### add_liquidity_by_weight
+
+Like `add_liquidity`, but each slot liquidity is given as a weight times a shared multiplier. The NFT owner can call it, or a delegate with the AddLiquidity permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `AddLiquidityByWeightParameters` | Deposit request. The fields follow. |
+| `parameters.max_amount_x` | `u64` | Most token X to take from `user_token_x`, in atoms, including the Token 2022 transfer fee of mint X. |
+| `parameters.max_amount_y` | `u64` | Most token Y to take from `user_token_y`, in atoms, including the Token 2022 transfer fee of mint Y. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+| `parameters.bitmap` | `u64` | Bit i selects position slot i. The number of set bits must equal the number of entries in `liquidities`, and no bit may be at or above the slot count. |
+| `parameters.multiplier` | `u128` | Liquidity per unit of weight. The liquidity of a slot is `multiplier * weight`, which fails when it overflows `u128`. |
+| `parameters.liquidities` | `bytes` | One `u8` weight per selected slot, in ascending slot order. A weight of 0 gives liquidity 0 and fails. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
+| `user_token_x` | Yes | No | Token account that pays token X, for the token X mint. The `signer` must be its authority. |
+| `user_token_y` | Yes | No | Token account that pays token Y, for the token Y mint. The `signer` must be its authority. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with AddLiquidity. It pays the tokens, so it must also be the authority of `user_token_x` and `user_token_y`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_account_info` argument, then tick arrays. `TransferHookX` and `TransferHookY` are accepted. The tick arrays are all writable, in any order, and every account after the hook slices must be a tick array of the pool. Pass the arrays that hold the lower and upper tick id of every selected slot.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- Each liquidity is `multiplier * weight`, then the call behaves exactly as `add_liquidity` with those liquidities.
+- The position must exist for the NFT: `nft_account` holds 1 of the position NFT. The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the AddLiquidity permission.
+- The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
+- `expected_layout_version`, when set, must match the position layout version.
+- For each selected slot the position and its ticks are brought up to date first: released vesting liquidity becomes unlocked, and fees and rewards are accrued to the position. Then the liquidity is added to the slot unlocked liquidity and to the gross liquidity of its two ticks. The net liquidity of the lower tick goes up by the same amount and the net liquidity of the upper tick goes down by it. A tick cannot hold more gross liquidity than the largest `u128` divided by the number of ticks of the pool.
+- Pool liquidity increases only by the liquidity of slots whose range contains the current tick, meaning lower tick id at or below it and upper tick id above it.
+- Token amounts follow the current price: only token X when the price is below the range, only token Y when above, both when inside. Each amount is rounded up and summed over the slots. The program then adds the Token 2022 transfer fee of each mint, so that the reserve receives exactly the required amount. The fee-included total must not exceed the matching `max_amount`. Nothing is paid for a token whose total is 0.
+- Tick arrays that change between holding no liquidity and holding some flip their bit in the pool bitmap, or in the extension for indexes outside -512 to 511.
+
+#### Events
+
+[`EvtAddLiquidity`](/developer-guides/dlmm-pro/program/events#evtaddliquidity) is emitted with the amounts paid and the resulting liquidities, as for `add_liquidity`.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `InvalidParameters` | `bitmap` and `liquidities` do not match: empty list, a count different from the set bits, or a bit at or above the slot count. |
+| `LiquidityIsZero` | A selected liquidity is 0. |
+| `LiquidityIsTooHigh` | A liquidity is above the largest signed 128-bit value, or a tick would exceed the gross liquidity limit. |
+| `ExceededSlippage` | The transfer-fee-included amount of token X or Y is above `max_amount_x` or `max_amount_y`. |
+| `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the NFT owner. |
+| `InvalidTickArray` | A remaining account after the hook slices belongs to another pool. |
+| `CannotFindTickFromId` | A tick of a selected slot is not in any tick array passed. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 flips and `tick_array_bitmap_extension` was not passed. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+| `MathOverflow` | `multiplier * weight` overflows `u128`. |
+| `TypeCastFailed` | The token X or Y amount for a selected liquidity does not fit in a `u64`. |
+
+#### SDK
+
+`client.position.addLiquidityByWeight`.
+
+### add_liquidity_imbalance
+
+Deposits into one range slot of a position, using up to the given maximum of each token and minting the liquidity that the smaller side allows. The NFT owner can call it, or a delegate with the AddLiquidity permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `AddLiquidityImbalanceParameters` | Deposit request. The fields follow. |
+| `parameters.max_amount_x` | `Option<u64>` | Most token X to use, in atoms, including the Token 2022 transfer fee. `None` deposits no token X. When set it must be above 0. The amount used is the smaller of this value and the balance of `user_token_x`. |
+| `parameters.max_amount_y` | `Option<u64>` | Most token Y to use, in atoms, including the Token 2022 transfer fee. `None` deposits no token Y. When set it must be above 0. The amount used is the smaller of this value and the balance of `user_token_y`. At least one of the two maximums must be `Some`. |
+| `parameters.slippage` | `AddLiquidityImbalanceSlippage` | Bounds on the execution price and on the liquidity minted. |
+| `parameters.slippage.sqrt_price_slippage` | `Option<SqrtPriceSlippage>` | `None` skips the price check. `Some` requires the current pool price to be inside the bounds below. |
+| `parameters.slippage.sqrt_price_slippage.min_sqrt_price` | `u128` | Lowest accepted pool square root price, Q64.64. At least 4295048016 and at most `max_sqrt_price`. |
+| `parameters.slippage.sqrt_price_slippage.max_sqrt_price` | `u128` | Highest accepted pool square root price, Q64.64. At most 79226673515401279992447579055. |
+| `parameters.slippage.min_liquidity` | `Option<u128>` | `None` skips the check. `Some` requires the liquidity minted to be at least this value, which guards against a deposit that ends up almost empty. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+| `parameters.index` | `u8` | Index of the position slot to deposit into. Must be below the slot count. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
+| `user_token_x` | Yes | No | Token account that pays token X, for the token X mint. The `signer` must be its authority. |
+| `user_token_y` | Yes | No | Token account that pays token Y, for the token Y mint. The `signer` must be its authority. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with AddLiquidity. It pays the tokens, so it must also be the authority of `user_token_x` and `user_token_y`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_account_info` argument, then tick arrays. `TransferHookX` and `TransferHookY` are accepted. The tick arrays are all writable, in any order, and every account after the hook slices must be a tick array of the pool. Pass the arrays that hold the lower and upper tick id of the slot.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- Parameters are validated: at least one maximum is set and above 0, `index` is a valid slot, the layout version matches, and when `sqrt_price_slippage` is set its bounds are inside the price limits, ordered, and contain the current price.
+- For each side with a maximum, the amount used is the smaller of the maximum and the token account balance. The Token 2022 transfer fee is removed from it, and the liquidity that this amount buys in the slot range is computed. A side that the range cannot take at the current price gives no liquidity and is ignored. When both sides give a value, the smaller liquidity is minted, so one side may be only partly used.
+- The maximum passed on to the deposit is the given maximum for a side, and 0 for a side that is `None`. The call then runs as `add_liquidity` for that single slot with that liquidity, so the amounts actually paid are rounded up from the liquidity and checked against the maximums.
+- A side that is `None` has a maximum of 0. If the range needs that token at the current price, which is the case whenever the pool price is strictly between the two ends of the range, the call fails with `ExceededSlippage`. Use a one-sided deposit only for a range that is entirely above the current tick (token X only) or that ends at or below it (token Y only).
+- The position must exist for the NFT: `nft_account` holds 1 of the position NFT. The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the AddLiquidity permission.
+- The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
+- `expected_layout_version`, when set, must match the position layout version.
+- For each selected slot the position and its ticks are brought up to date first: released vesting liquidity becomes unlocked, and fees and rewards are accrued to the position. Then the liquidity is added to the slot unlocked liquidity and to the gross liquidity of its two ticks. The net liquidity of the lower tick goes up by the same amount and the net liquidity of the upper tick goes down by it. A tick cannot hold more gross liquidity than the largest `u128` divided by the number of ticks of the pool.
+- Pool liquidity increases only by the liquidity of slots whose range contains the current tick, meaning lower tick id at or below it and upper tick id above it.
+- Token amounts follow the current price: only token X when the price is below the range, only token Y when above, both when inside. Each amount is rounded up and summed over the slots. The program then adds the Token 2022 transfer fee of each mint, so that the reserve receives exactly the required amount. The fee-included total must not exceed the matching `max_amount`. Nothing is paid for a token whose total is 0.
+- Tick arrays that change between holding no liquidity and holding some flip their bit in the pool bitmap, or in the extension for indexes outside -512 to 511.
+
+#### Events
+
+[`EvtAddLiquidity`](/developer-guides/dlmm-pro/program/events#evtaddliquidity) is emitted with a bitmap of the single slot and the liquidity minted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `LiquidityIsTooHigh` | A liquidity is above the largest signed 128-bit value, or a tick would exceed the gross liquidity limit. |
+| `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the NFT owner. |
+| `InvalidTickArray` | A remaining account after the hook slices belongs to another pool. |
+| `CannotFindTickFromId` | A tick of a selected slot is not in any tick array passed. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 flips and `tick_array_bitmap_extension` was not passed. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+| `InvalidParameters` | Both maximums are `None`, `index` is not below the slot count, or the price bounds are outside the price limits or reversed. |
+| `AmountIsZero` | A maximum is 0, or no side can take liquidity at the current price. |
+| `LiquidityIsZero` | The liquidity computed is 0. |
+| `ExceededSlippage` | The pool price is outside the `sqrt_price_slippage` bounds, the liquidity is below `min_liquidity`, the transfer-fee-included amount is above a maximum, or the range needs a token whose maximum is `None`. |
+
+#### SDK
+
+`client.position.addLiquidityImbalance`.
+
+## Withdrawals
+
+### remove_liquidity
+
+Withdraws chosen liquidity amounts from selected range slots of a position and pays out the tokens. The NFT owner can call it, or a delegate with the RemoveLiquidity permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `RemoveLiquidityParameters` | Withdrawal request. The fields follow. |
+| `parameters.min_amount_x` | `u64` | Least token X the receiver must get, in atoms, after the Token 2022 transfer fee of mint X. 0 skips the check. |
+| `parameters.min_amount_y` | `u64` | Least token Y the receiver must get, in atoms, after the Token 2022 transfer fee of mint Y. 0 skips the check. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+| `parameters.bitmap` | `u64` | Bit i selects position slot i. The number of set bits must equal the number of entries in `liquidities`, and no bit may be at or above the slot count. |
+| `parameters.liquidities` | `Vec<u128>` | Liquidity to remove per selected slot, as unscaled integers, in ascending slot order. Each must be above 0, at most the unlocked liquidity of the slot, and at most 170141183460469231731687303715884105727. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
+| `user_token_x` | Yes | No | Token account that receives token X. Only used when the withdrawal includes token X, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `user_token_y` | Yes | No | Token account that receives token Y. Only used when the withdrawal includes token Y, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with RemoveLiquidity. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_account_info` argument, then tick arrays. `TransferHookX` and `TransferHookY` are accepted. The tick arrays are all writable, in any order, and every account after the hook slices must be a tick array of the pool. Pass the arrays that hold the lower and upper tick id of every slot that is withdrawn from.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `RemoveLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the RemoveLiquidity permission.
+- Removing liquidity cannot be disabled in `pool_status`. With ActivationAccess every activation slot must allow removing at the current point unless the NFT owner is `whitelisted_remove_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its remove liquidity point.
+- `expected_layout_version`, when set, must match the position layout version.
+- For each selected slot the position is brought up to date first: released vesting liquidity becomes unlocked, and fees and rewards are accrued to the position. Liquidity is then taken from the slot unlocked liquidity only, so permanently locked and still vesting liquidity cannot leave. The gross liquidity of the two ticks drops by the same amount. The net liquidity of the lower tick drops by it and the net liquidity of the upper tick rises by it. Tick references are only dropped when the slot is removed or the position is closed.
+- Pool liquidity decreases only by the liquidity of slots whose range contains the current tick.
+- Token amounts follow the current price and are rounded down, summed over the slots. The amounts are taken out of the reserves in full, and the receiver gets them minus the Token 2022 transfer fee of each mint. `min_amount_x` and `min_amount_y` are checked against the amounts after that fee, and a minimum of 0 skips the check.
+- Fees and rewards that the slots earned are not paid out here. They stay pending on the position until `claim_fee` and `claim_reward`.
+- A delegate can only pay into the associated token account of the NFT owner for each mint and token program. The NFT owner can pay anywhere. If the receiver is a Token 2022 account that requires incoming transfer memos, a memo is written first.
+- Tick arrays that change between holding no liquidity and holding some flip their bit in the pool bitmap, or in the extension for indexes outside -512 to 511.
+
+#### Events
+
+[`EvtRemoveLiquidity`](/developer-guides/dlmm-pro/program/events#evtremoveliquidity) is emitted with the amounts taken from the reserves, before the transfer fee, and the pool price at execution.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `RemoveLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `MathOverflow` | A liquidity to remove is larger than the unlocked liquidity of the slot or the liquidity of a tick. |
+| `LiquidityIsTooHigh` | A liquidity is above the largest signed 128-bit value. |
+| `TypeCastFailed` | The token X or Y amount for a selected liquidity does not fit in a `u64`. |
+| `ExceededSlippage` | The amount of token X or Y after the transfer fee is below `min_amount_x` or `min_amount_y`. |
+| `IncorrectATA` | A delegate signed and the receiving account is not the associated token account of the NFT owner for that mint. |
+| `InvalidActivationAccess` | The activation rules do not allow removing liquidity yet for the NFT owner. |
+| `InvalidTickArray` | A remaining account after the hook slices belongs to another pool. |
+| `CannotFindTickFromId` | A tick of a selected slot is not in any tick array passed. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 flips and `tick_array_bitmap_extension` was not passed. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+| `InvalidParameters` | `bitmap` and `liquidities` do not match: empty list, a count different from the set bits, or a bit at or above the slot count. |
+| `LiquidityIsZero` | A selected liquidity is 0. |
+
+#### SDK
+
+`client.position.removeLiquidity`.
+
+### remove_liquidity_by_bps
+
+Withdraws a share of the unlocked liquidity of selected range slots, after releasing vested liquidity. The NFT owner can call it, or a delegate with the RemoveLiquidity permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `RemoveLiquidityByBpsParameters` | Withdrawal request. The fields follow. |
+| `parameters.min_amount_x` | `u64` | Least token X the receiver must get, in atoms, after the Token 2022 transfer fee of mint X. 0 skips the check. |
+| `parameters.min_amount_y` | `u64` | Least token Y the receiver must get, in atoms, after the Token 2022 transfer fee of mint Y. 0 skips the check. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+| `parameters.bps` | `u16` | Share of the unlocked liquidity of each selected slot to remove, in basis points, 1 to 10000 inclusive. 10000 removes everything that is unlocked. |
+| `parameters.bitmap` | `Option<u64>` | `None` selects every slot. `Some` selects slot i with bit i, with at least one bit set and no bit at or above the slot count. Slots whose share rounds down to 0 are skipped. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Its liquidity changes when a selected range contains the current tick, and rewards are accrued. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to modify. Its `pool` field must equal `pool`. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 changes between empty and non-empty. When omitted, pass the program ID as placeholder. |
+| `user_token_x` | Yes | No | Token account that receives token X. Only used when the withdrawal includes token X, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `user_token_y` | Yes | No | Token account that receives token Y. Only used when the withdrawal includes token Y, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with RemoveLiquidity. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_account_info` argument, then tick arrays. `TransferHookX` and `TransferHookY` are accepted. The tick arrays are all writable, in any order, and every account after the hook slices must be a tick array of the pool. Pass the arrays that hold the lower and upper tick id of every slot that is withdrawn from.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `RemoveLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- Released vesting liquidity of the position is unlocked first, so the share applies to the liquidity that is unlocked now.
+- For each selected slot the liquidity removed is `unlocked liquidity * bps / 10000`, rounded down. Slots that give 0 are left out. If every slot gives 0 the call fails.
+- The rest follows `remove_liquidity` with those liquidities and bitmap.
+- The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the RemoveLiquidity permission.
+- Removing liquidity cannot be disabled in `pool_status`. With ActivationAccess every activation slot must allow removing at the current point unless the NFT owner is `whitelisted_remove_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its remove liquidity point.
+- `expected_layout_version`, when set, must match the position layout version.
+- For each selected slot the position is brought up to date first: released vesting liquidity becomes unlocked, and fees and rewards are accrued to the position. Liquidity is then taken from the slot unlocked liquidity only, so permanently locked and still vesting liquidity cannot leave. The gross liquidity of the two ticks drops by the same amount. The net liquidity of the lower tick drops by it and the net liquidity of the upper tick rises by it. Tick references are only dropped when the slot is removed or the position is closed.
+- Pool liquidity decreases only by the liquidity of slots whose range contains the current tick.
+- Token amounts follow the current price and are rounded down, summed over the slots. The amounts are taken out of the reserves in full, and the receiver gets them minus the Token 2022 transfer fee of each mint. `min_amount_x` and `min_amount_y` are checked against the amounts after that fee, and a minimum of 0 skips the check.
+- Fees and rewards that the slots earned are not paid out here. They stay pending on the position until `claim_fee` and `claim_reward`.
+- A delegate can only pay into the associated token account of the NFT owner for each mint and token program. The NFT owner can pay anywhere. If the receiver is a Token 2022 account that requires incoming transfer memos, a memo is written first.
+- Tick arrays that change between holding no liquidity and holding some flip their bit in the pool bitmap, or in the extension for indexes outside -512 to 511.
+
+#### Events
+
+[`EvtRemoveLiquidity`](/developer-guides/dlmm-pro/program/events#evtremoveliquidity) is emitted with the bitmap of the slots withdrawn from and the liquidities removed.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `RemoveLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `ExceededSlippage` | The amount of token X or Y after the transfer fee is below `min_amount_x` or `min_amount_y`. |
+| `IncorrectATA` | A delegate signed and the receiving account is not the associated token account of the NFT owner for that mint. |
+| `InvalidActivationAccess` | The activation rules do not allow removing liquidity yet for the NFT owner. |
+| `InvalidTickArray` | A remaining account after the hook slices belongs to another pool. |
+| `CannotFindTickFromId` | A tick of a selected slot is not in any tick array passed. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 flips and `tick_array_bitmap_extension` was not passed. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+| `InvalidParameters` | `bps` is 0 or above 10000, `bitmap` is `Some` and empty or selects a slot beyond the slot count, or no selected slot has a share above 0 after rounding. |
+
+#### SDK
+
+`client.position.removeLiquidityByBps`.
