@@ -79,7 +79,7 @@ Use these terms consistently:
 
 ### Code patterns
 
-The DLMM, DLMM Pro, DAMM v2, DBC and Met Lock SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault, Dynamic Fee Sharing and Zap SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
+The DLMM, DLMM Pro, DAMM v2, DBC, Met Lock and Zap SDKs are built on `@solana/kit`. The Alpha Vault, Presale Vault and Dynamic Fee Sharing SDKs are built on `@solana/web3.js`. Use the client that the SDK needs:
 
 ```typescript
 import { createSolanaRpc } from "@solana/kit";
@@ -121,6 +121,8 @@ User guides show the app with animated replicas from `/snippets/replica`, such a
 
 Product pages explain their settings with interactive charts from `/snippets/widgets`, such as `<FeeSplit product="dlmm" />`. Build a new one from the parts in `kit.jsx`. Call those parts as functions, such as `panel(...)`, because Mintlify does not render a component that one snippet imports from another.
 
+AI agents read the Markdown copy of a page, which has no charts. When a chart holds facts that the text does not give, add them as a table in `<Visibility for="agents">` and change both together. Put sentences about sliders, tabs or Play in `<Visibility for="humans">`.
+
 Charts look like the Meteora app, which has one dark theme. Their styles are in `/charts.css` and their colors in `kit.jsx`. Token X or the base token is purple (`TOKEN_X`) and sits at the right of the price. Token Y or the quote token is cyan (`TOKEN_Y`) and sits at the left. List token X first in a legend. Do not write new colors or sizes into a chart.
 
 `plot({ look })` draws the plot as the app does:
@@ -142,8 +144,7 @@ MET and revenue figures come from [Meteora Investor Relations](https://ir.meteor
 ## Frontmatter requirements for pages
 
 - title: Clear, descriptive page title
-- description: One sentence of 80 to 160 characters that names the product and is not used on another page
-- llmsDescription: What the page covers, for AI agents that choose a page from `llms.txt`
+- description: One sentence of 80 to 160 characters that names the product and is not used on another page. `llms.txt` shows AI agents only the title and this sentence, so say what the page answers
 - keywords: On product pages, the other words people search for, such as "anti-sniper fee"
 - Additional fields as needed (icon, iconType for cards)
 
@@ -244,14 +245,14 @@ A page's URL comes from its file path. An API endpoint's URL comes from its tag 
 
 ### SDK installation
 
-Install the SDK with its Solana client, `@solana/kit` or `@solana/web3.js`:
+Install every Meteora SDK with `@latest`. Give other packages the major version that the SDK needs, such as `@solana/kit@8` or `@solana/web3.js@1`:
 
 ```bash
-npm install @meteora-ag/[sdk-name] @solana/kit
+npm install @meteora-ag/[sdk-name]@latest @solana/kit@8
 # or
-pnpm add @meteora-ag/[sdk-name] @solana/kit
+pnpm add @meteora-ag/[sdk-name]@latest @solana/kit@8
 # or
-yarn add @meteora-ag/[sdk-name] @solana/kit
+yarn add @meteora-ag/[sdk-name]@latest @solana/kit@8
 ```
 
 ### Feature cards

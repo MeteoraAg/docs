@@ -47,17 +47,17 @@ If the user is unsure, compare the pools at https://docs.meteora.ag/get-started/
 | Alpha Vault | `@meteora-ag/alpha-vault` | `@solana/web3.js` |
 | Met Lock | `@meteora-ag/met-lock-sdk` | `@solana/kit` |
 | Dynamic Fee Sharing | `@meteora-ag/dynamic-fee-sharing-sdk` | `@solana/web3.js` |
-| Zap | `@meteora-ag/zap-sdk` | `@solana/web3.js` |
+| Zap | `@meteora-ag/zap-sdk` | `@solana/kit` |
 
 Current versions, program addresses and older majors that support `@solana/web3.js`: https://docs.meteora.ag/developer-guides.
 
 ## Set Up a Project
 
-This is the setup for the SDKs on `@solana/kit`, here with DLMM. Every example in the docs imports `rpc`, `wallet` and `send` from this `setup.ts`. Reuse it and do not write another send function. For the SDKs on `@solana/web3.js`, copy `setup.ts` from the Getting Started page of the product.
+This is the setup for the SDKs on `@solana/kit`, here with DLMM. The examples for these SDKs import `rpc`, `wallet` and `send` from this `setup.ts`. Reuse it and do not write another send function. For the SDKs on `@solana/web3.js`, copy `setup.ts` from the Getting Started page of the product.
 
 ```bash
 npm init -y && npm pkg set type=module
-npm install @meteora-ag/dlmm@2 @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
+npm install @meteora-ag/dlmm@latest @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
 npm install -D tsx typescript @types/node
 ```
 
@@ -102,6 +102,7 @@ KEYPAIR_PATH=keypair.json
 
 - Token launchpad: https://docs.meteora.ag/developer-guides/build/token-launchpad
 - Swap integration: https://docs.meteora.ag/developer-guides/build/swap-integration
+- Swap app in React: https://docs.meteora.ag/developer-guides/build/swap-app
 - DLMM rebalancing bot: https://docs.meteora.ag/developer-guides/build/rebalancing-bot
 - Portfolio dashboard: https://docs.meteora.ag/developer-guides/build/portfolio-dashboard
 - One complete file per task, for each SDK: https://docs.meteora.ag/developer-guides/build

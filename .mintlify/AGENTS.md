@@ -36,11 +36,11 @@ Act on a merged pull request only when it is in this table. Ignore every other o
 | Presale Vault | Fixed Price, FCFS and Pro Rata token sales | `@solana/web3.js` |
 | Met Lock | Token vesting locks, one by one or in batches from a Merkle root. Jupiter Lock is now Meteora Lock, or Met Lock for short | `@solana/kit` |
 | Dynamic Fee Sharing | Splits claimed fees between wallets | `@solana/web3.js` |
-| Zap | Deposits and withdrawals with any token | `@solana/web3.js` |
+| Zap | Deposits and withdrawals with any token | `@solana/kit` |
 
 DAMM v1, Dynamic Vault and Stake2Earn are no longer documented. Do not add pages for them.
 
-Kit builders return `{ instructions }`. The caller builds, signs and sends the transaction.
+Kit builders return `{ instructions }`. The caller builds, signs and sends the transaction. Install every Meteora SDK with `@latest`.
 
 ## Folders
 
@@ -65,6 +65,8 @@ Never edit these by hand. `.github/workflows/sync.yml` writes them.
 Do not edit `snippets/replica` or `app-replica.css` either. They copy the live app, which you cannot see.
 
 The charts in `snippets/widgets` open on the worked example of the page they are on, which the text gives as well. When you change the numbers on a page, pass the same numbers to its chart. Their styles are in `charts.css` and their colors in `snippets/widgets/kit.jsx`, both taken from the Meteora app. Do not write new colors or sizes into a chart. `plot({ look })` draws DLMM bins (`bars`), DLMM Pro liquidity (`squares`), a DAMM v2 price range (`range`), a fee schedule (`fee`) or a bonding curve or vesting schedule (`curve`). List token X first in a legend and draw one curve in a fee or curve chart.
+
+AI agents read the Markdown copy of a page, which has no charts. When a chart holds facts that the text does not give, add them as a table in `<Visibility for="agents">` and change both together. Put sentences about sliders, tabs or Play in `<Visibility for="humans">`.
 
 ## MET and Revenue Figures
 
@@ -103,7 +105,7 @@ MET and revenue figures come from [Meteora Investor Relations](https://ir.meteor
 
 ## Page Structures
 
-Every page starts with frontmatter that has a `title` and a `description` of 80 to 160 characters. The description names the product and is not used on another page.
+Every page starts with frontmatter that has a `title` and a `description` of 80 to 160 characters. The description names the product and is not used on another page. `llms.txt` shows AI agents only the title and the description, so say what the page answers.
 
 Product overviews (`core-products/*/what-is-*`, `helper-products/*/what-is-*`):
 
