@@ -1,0 +1,175 @@
+---
+title: "Presale Vault Formulas"
+sidebarTitle: "Formulas"
+description: "The integer math behind Presale Vault prices, fees, token allocation, refunds, creator amounts and vesting, with rounding."
+---
+
+[Presale Vault](/helper-products/presale-vault/what-is-presale-vault) counts every amount as an integer in the token's smallest unit. Divisions round down unless a ceiling is shown. A calculation that overflows fails the transaction.
+
+## Constants
+
+| Constant | Value |
+| --- | --- |
+| Basis point denominator | `10,000` |
+| Price scale | `2^64` |
+| Maximum deposit fee | `5,000` basis points |
+| Maximum immediate release | `10,000` basis points |
+
+## Sale Success
+
+Once the current time reaches `presale_end_time`:
+
+```math
+\text{completed} = \text{total\_deposit} \ge \text{presale\_minimum\_cap}
+```
+
+Otherwise the sale is failed.
+
+## Deposit Fee
+
+`D` is the amount that counts toward the sale and `f` the registry's fee in basis points. Each deposit is calculated on its own.
+
+```math
+\text{gross} = \left\lceil \frac{D \times 10{,}000}{10{,}000 - f} \right\rceil
+```
+
+```math
+\text{deposit\_fee} = \text{gross} - D
+```
+
+## Fixed Price
+
+```math
+\text{q\_price} = \text{quote smallest units per base smallest unit} \times 2^{64}
+```
+
+```math
+\text{base\_bought} = \left\lfloor \frac{D \times 2^{64}}{\text{q\_price}} \right\rfloor
+```
+
+```math
+\text{quote\_needed} = \left\lceil \frac{\text{base\_amount} \times \text{q\_price}}{2^{64}} \right\rceil
+```
+
+Each registry sells what its deposits buy, up to its supply:
+
+```math
+\text{registry\_sold} = \min\left(\left\lfloor \frac{\text{registry\_total\_deposit} \times 2^{64}}{\text{q\_price}} \right\rfloor,\ \text{registry\_supply}\right)
+```
+
+## FCFS and Pro Rata Allocation
+
+A registry with at least one deposit sells its whole supply:
+
+```math
+\text{registry\_sold} = \text{registry\_supply}
+```
+
+A registry with no deposits sells nothing.
+
+## A Buyer's Allocation
+
+In every mode, before vesting:
+
+```math
+\text{user\_allocation} = \left\lfloor \frac{\text{registry\_sold} \times \text{user\_deposit}}{\text{registry\_total\_deposit}} \right\rfloor
+```
+
+With 800,000 tokens sold on 60,000 USDC of deposits, a 30,000 USDC deposit gets 400,000 tokens.
+
+## Pro Rata Overflow
+
+```math
+\text{remaining\_quote} = \max(\text{total\_deposit} - \text{presale\_maximum\_cap},\ 0)
+```
+
+```math
+\text{registry\_remaining\_quote} = \left\lfloor \frac{\text{remaining\_quote} \times \text{registry\_total\_deposit}}{\text{total\_deposit}} \right\rfloor
+```
+
+```math
+\text{user\_refund} = \left\lfloor \frac{\text{registry\_remaining\_quote} \times \text{user\_deposit}}{\text{registry\_total\_deposit}} \right\rfloor
+```
+
+The deposit fee follows the same proportion:
+
+```math
+\text{registry\_refund\_fee} = \left\lfloor \frac{\text{registry\_total\_fee} \times \text{registry\_remaining\_quote}}{\text{registry\_total\_deposit}} \right\rfloor
+```
+
+```math
+\text{user\_refund\_fee} = \left\lfloor \frac{\text{user\_total\_fee} \times \text{registry\_refund\_fee}}{\text{registry\_total\_fee}} \right\rfloor
+```
+
+With 160,000 USDC against a 100,000 cap, a 20,000 USDC deposit with a 202.020203 USDC fee gets back 7,500 USDC and 75.757576 USDC.
+
+## Failed Sale Refund
+
+```math
+\text{refund} = \text{user\_deposit} + \text{user\_total\_fee}
+```
+
+`user_total_fee` includes fees on amounts withdrawn during the sale.
+
+## Creator Withdrawal
+
+After a completed sale:
+
+```math
+\text{quote\_withdrawn} = \min(\text{total\_deposit},\ \text{presale\_maximum\_cap})
+```
+
+After a failed sale, the creator withdraws `presale_supply` base tokens.
+
+## Collectible Deposit Fee
+
+| Mode | Collectible fee |
+| --- | --- |
+| Fixed Price, FCFS | `total_deposit_fee` |
+| Pro Rata | Sum over registries of `registry_total_fee - registry_refund_fee` |
+
+## Unsold Tokens
+
+```math
+\text{unsold} = \text{presale\_supply} - \sum \text{registry\_sold}
+```
+
+## Unlock and Vesting
+
+Without a schedule, everything is claimable when the sale completes. With one, the split is taken from what the registry sold:
+
+```math
+\text{immediate\_amount} = \left\lfloor \frac{\text{registry\_sold} \times \text{immediate\_release\_bps}}{10{,}000} \right\rfloor
+```
+
+```math
+\text{vested\_amount} = \text{registry\_sold} - \text{immediate\_amount}
+```
+
+The immediate part counts once the time reaches `immediate_release_timestamp`. The vested part runs between:
+
+```math
+\text{vesting\_start\_time} = \text{presale\_end\_time} + \text{lock\_duration}
+```
+
+```math
+\text{vesting\_end\_time} = \text{vesting\_start\_time} + \text{vest\_duration}
+```
+
+Before `vesting_start_time` it is zero. With `vest_duration` of zero it is all available at `vesting_start_time`. Otherwise:
+
+```math
+\text{dripped} = \left\lfloor \frac{\text{vested\_amount} \times \min(\text{now} - \text{vesting\_start\_time},\ \text{vest\_duration})}{\text{vest\_duration}} \right\rfloor
+```
+
+The buyer's share of each part is rounded down separately, then added:
+
+```math
+\text{user\_claimable} = \left\lfloor \frac{\text{released\_immediate} \times \text{user\_deposit}}{\text{registry\_total\_deposit}} \right\rfloor + \left\lfloor \frac{\text{dripped} \times \text{user\_deposit}}{\text{registry\_total\_deposit}} \right\rfloor
+```
+
+A claim pays `user_claimable` minus what was already claimed. [Unlocks and Vesting](/helper-products/presale-vault/sale-settings#unlocks-and-vesting) shows a timeline.
+
+## Transfer Fees
+
+A Token 2022 transfer fee raises what a sender transfers and lowers what a receiver gets. Allocation and refunds are still computed from net deposits. See [Token 2022 Support](/helper-products/presale-vault/token-2022-support#transfer-fees).

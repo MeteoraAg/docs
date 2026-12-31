@@ -1,89 +1,83 @@
 ---
 title: "DAMM v2 Fees"
 sidebarTitle: "Fees Overview"
-description: "Understand DAMM v2 fee layers, collect fee modes, base fee modes, dynamic fees, protocol fees, referral fees, and update constraints."
-llmsDescription: "Overview of DAMM v2 fees, covering total fee numerator, base fee modes, dynamic fee, protocol fee, referral fee, LP fee, BothToken collect fee mode, OnlyB collect fee mode, Compounding collect fee mode, compounding_fee_bps, fee caps, update constraints, and rate-limiter limitations."
+description: "Choose how your DAMM v2 pool charges traders, how the fee behaves at launch and which token it is collected in, and see who earns it."
+keywords: ["swap fee", "trading fee", "protocol fee", "LP fee"]
 ---
 
-DAMM v2 fees are configurable, but they are not arbitrary. The `cp-amm` program combines one base fee mode, an optional dynamic fee layer, a protocol fee split, an optional referral split, and a collect fee mode that determines which token pays the fee.
+import { FeeSplit } from "/snippets/widgets/fee-split.jsx";
+import { FeeToken } from "/snippets/widgets/fee-token.jsx";
 
-## Fee Layers
+Every swap pays one trading fee, which you set when you create the pool.
 
-DAMM v2 first calculates the total fee numerator:
+## Where a 1,000 USDC Swap Pays Its Fee
 
-```math
-\text{Total Fee Numerator} = \min(\text{Base Fee Numerator} + \text{Dynamic Fee Numerator}, \text{Pool Fee Cap})
-```
+A pool charges 1% and collects it in USDC. A swap from an app with a referral pays 10.00 USDC: 8.00 to the liquidity providers, 0.40 to the app and 1.60 to Meteora.<Visibility for="humans"> Change the referral or the compounding share to see who earns what.</Visibility>
 
-The denominator is `1,000,000,000`. A fee of 1 bps is `100,000` in numerator units.
+<FeeSplit product="damm-v2" />
 
-After the trading fee is calculated, DAMM v2 splits it:
+| Recipient | Share | How it is paid |
+| --- | --- | --- |
+| Liquidity providers | 80% of the fee | Claimed from the position. In a [compounding pool](/core-products/damm-v2/compounding-liquidity), a set part goes into the pool's reserves instead |
+| App that sent the swap | 20% of the protocol fee, only when the swap names a referral account | Paid inside the swap |
+| Meteora | The rest of the 20% protocol fee | |
 
-| Component | Program Behavior |
-| --- | --- |
-| Protocol fee | Defaults to `20%` of the trading fee |
-| Referral fee | Defaults to `20%` of the protocol fee when a referral is present |
-| LP fee | Trading fee after protocol fee |
-| Compounding fee | In compounding mode only, a share of the LP fee added back to reserves |
-| Claimable fee | LP fee remaining after the compounding share |
+The trader pays the same amount with or without a referral.
 
 ## Base Fee Modes
 
-DAMM v2 has five on-chain base fee modes, where Time Scheduler and Market Cap Scheduler each have linear and exponential curves. Rate limiter mode is deprecated for new configs and new pools.
+| Base fee | How it behaves | Pick it when |
+| --- | --- | --- |
+| Fixed | The same fee on every swap | The pair already trades and needs no launch protection |
+| [Time Scheduler](/core-products/damm-v2/fees/time-scheduler) | Starts high and falls as time passes | You want a schedule you can announce, with a known end |
+| [Market Cap Scheduler](/core-products/damm-v2/fees/market-cap-scheduler) | Starts high and falls as the price rises, until an expiration time | You want the fee to stay high until there is demand |
 
-<CardGroup cols={2}>
-  <Card title="Time Scheduler" href="/core-products/damm-v2/fees/time-scheduler" icon="clock">
-    Fee is fixed or decays over time using a linear or exponential curve.
-  </Card>
-  <Card title="Market Cap Scheduler" href="/core-products/damm-v2/fees/market-cap-scheduler" icon="chart-line">
-    Fee decreases as the square-root price moves above the initial price, using a linear or exponential curve.
-  </Card>
-</CardGroup>
-<CardGroup cols={1}>
-  <Card title="Rate Limiter" href="/core-products/damm-v2/fees/rate-limiter" icon="gauge-high">
-    Deprecated for new configs. From release 0.2.6, existing pools charge the cliff fee as a flat base fee.
-  </Card>
-</CardGroup>
+Both schedulers have two curves:
 
-## Dynamic Fees
+- **Linear** lowers the fee by the same amount at every step, which makes a timetable or price milestones easy to announce, such as "the fee drops 1% every minute".
+- **Exponential** lowers the fee by the same percentage at every step. On a time scheduler it drops fast in the first minutes, when sniping is most likely, and then levels off. On a market cap scheduler most of the reduction happens at the lowest prices. It can settle slightly above the final fee you ask for, never below it, such as 1.01% in the [market cap example](/core-products/damm-v2/fees/market-cap-scheduler#fee-schedule).
 
-<CardGroup cols={1}>
-  <Card title="Dynamic Fees" href="/core-products/damm-v2/fees/dynamic-fees" icon="wave-pulse">
-    Optional volatility-based fee layer on top of the selected base fee mode.
-  </Card>
-</CardGroup>
+A fixed fee is a time scheduler with the same opening and final fee and no drops. The mode cannot be changed after creation.
+
+## Dynamic Fee
+
+The [dynamic fee](/core-products/damm-v2/fees/dynamic-fees) is an optional second fee that can be added to any base fee mode, so LPs earn more in volatile markets. It rises after sharp price moves and fades when trading slows. The base fee and the dynamic fee together are at least 0.01% and at most 99%.
 
 ## Collect Fee Modes
 
-Collect fee mode determines which token pays LP and protocol fees.
+The collect fee mode decides which token the fee is taken in. This pool trades SOL at 150 USDC with a 1% fee, and USDC is token B. A buy with 1,000 USDC pays 0.067 SOL in Both Tokens mode and 10 USDC in Token B Only mode:
 
-| Mode | A-to-B swap | B-to-A swap | Notes |
+<FeeToken product="damm-v2" />
+
+| Mode | Buying A with B | Selling A for B | SDK value |
 | --- | --- | --- | --- |
-| `BothToken` | Fee taken from token B output | Fee taken from token A output | Fees can accrue in both tokens |
-| `OnlyB` | Fee taken from token B output | Fee taken from token B input | Quote-token fee collection |
-| `Compounding` | Fee taken from token B output | Fee taken from token B input | Token B fees. `compounding_fee_bps` (`0` to `10000`) is the share added back to reserves. `0` leaves the LP fee claimable. |
+| Both tokens | Fee in A | Fee in B | `BothToken` |
+| Token B only | Fee in B | Fee in B | `OnlyB` |
+| Compounding | Fee in B | Fee in B | `Compounding` |
 
-<Note>
-  Rate limiter mode is valid only with `OnlyB`. A compounding pool uses `Compounding` collect fee mode. `compounding_fee_bps` on that pool is `0` to `10000`.
-</Note>
+Token B is usually the quote token, such as SOL or USDC. Compounding pools also set the [share](/core-products/damm-v2/compounding-liquidity#compounding-share) of the LP fee that goes back into the pool. The mode cannot change after the pool is created.
 
-## Fee Caps and Updates
+## Changing Fees After Creation
 
-The current pool version supports total fee caps up to `99%`. Older version 0 pools are capped at `50%`. The minimum fee is 1 bps.
+The pool creator cannot change the fees. After launch, Meteora can:
 
-## Choosing a Fee Design
+- Set a new base fee between 0.01% and 10%, once any schedule has finished.
+- Turn the dynamic fee on, change it or turn it off.
+- Change the compounding share of a compounding pool.
 
-<AccordionGroup>
-  <Accordion title="I want fees to decay over time after launch">
-    Use a time scheduler. Linear decay changes by a fixed amount each period; exponential decay changes by a percentage-style factor each period.
-  </Accordion>
-  <Accordion title="I want fees to decay only if price grows">
-    Use a market-cap scheduler. Fees stay elevated until the square-root price advances through configured steps, or until the scheduler expires.
-  </Accordion>
-  <Accordion title="I want large launch buys to pay more">
-    Rate limiter mode is deprecated for new configs. Use a high starting scheduler fee, or add dynamic fees, instead of creating a new rate-limiter config.
-  </Accordion>
-  <Accordion title="I want fees to react to volatility">
-    Add dynamic fees. They sit on top of the base fee and rise when recent price movement increases the volatility accumulator.
-  </Accordion>
-</AccordionGroup>
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Time Scheduler" icon="clock" iconType="solid" href="/core-products/damm-v2/fees/time-scheduler">
+    A launch fee that falls on a timetable.
+  </Card>
+  <Card title="Market Cap Scheduler" icon="chart-line" iconType="solid" href="/core-products/damm-v2/fees/market-cap-scheduler">
+    A launch fee that falls as the price rises.
+  </Card>
+  <Card title="Dynamic Fees" icon="wave-pulse" iconType="solid" href="/core-products/damm-v2/fees/dynamic-fees">
+    The second fee for volatile markets.
+  </Card>
+  <Card title="Create a Pool With the SDK" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/examples#create-a-customizable-pool">
+    Pass the fee settings in TypeScript.
+  </Card>
+</CardGroup>

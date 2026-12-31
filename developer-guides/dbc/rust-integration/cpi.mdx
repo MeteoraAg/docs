@@ -1,11 +1,12 @@
 ---
-title: "DBC Rust Integration CPI"
+title: "Call DBC From Your Program"
 sidebarTitle: "CPI"
-description: "Learn how to plan DBC Anchor CPI integrations with generated bindings, event-CPI accounts, remaining accounts, swap limits, and migration constraints."
-llmsDescription: "Explains DBC Rust CPI integration for programs that call the public Meteora dynamic_bonding_curve program. Covers program ID, enabling Anchor CPI bindings, generated IDL clients, instruction scope, account planning for config, pool, swap, fee claim, and migration flows, event authority accounts, instructions sysvar remaining accounts, first-swap and rate-limiter behavior, Token-2022 token program handling, CPI invariant checks and common failures."
+description: "Call DBC from your Solana program: bindings, the accounts to pass and the failures to expect."
 ---
 
-Use CPI when your Solana program must call DBC directly, for example to swap, add or remove liquidity, claim fees or rewards, or manage a DBC position as part of a larger protocol instruction.
+Swap, create pools or claim fees from your own Solana program, as part of a larger instruction. This page lists what to pass and what can fail.
+
+To start from working code, copy the [CPI example](https://github.com/MeteoraAg/dynamic-bonding-curve-sdk/tree/main/examples/cpi). It is an Anchor program with one instruction for each DBC instruction that traders, pool creators and partners can call, signed by their wallet, with tests against the DBC binary.
 
 ## Program ID
 
@@ -16,14 +17,23 @@ Use CPI when your Solana program must call DBC directly, for example to swap, ad
 
 ## Generated Bindings
 
-For a Rust program in the same workspace, enable the DBC program crate with the `cpi` feature:
+Generate CPI bindings from the published [DBC IDL](https://github.com/MeteoraAg/dynamic-bonding-curve-sdk/blob/main/src/idl/dynamic-bonding-curve/idl.json). Save it as `idls/dynamic_bonding_curve.json` in your program crate and declare it with [`declare_program!`](https://www.anchor-lang.com/docs/features/declare-program):
+
+```rust
+use anchor_lang::prelude::*;
+
+declare_program!(dynamic_bonding_curve);
+```
+
+This gives you the `dynamic_bonding_curve::cpi`, `dynamic_bonding_curve::types`, `dynamic_bonding_curve::accounts` and `dynamic_bonding_curve::program` modules. The generated code uses `bytemuck`, so add it to your crate. The CPI example uses the same Anchor version:
 
 ```toml
 [dependencies]
-dynamic-bonding-curve = { git = "https://github.com/MeteoraAg/dynamic-bonding-curve", package = "dynamic-bonding-curve", features = ["cpi"] }
+anchor-lang = "1.2.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 ```
 
-If you are outside the repository, generate bindings from the published IDL and pin the IDL version you tested against.
+Pin the IDL version you tested against.
 
 ## CPI Instruction Scope
 
@@ -32,7 +42,7 @@ If you are outside the repository, generate bindings from the published IDL and 
 | Fee claims | Good | Account lists are smaller and signer roles are clear. |
 | Swaps | Possible | Plan slippage, token accounts, token program variants, optional referral account, event authority, and optional instructions sysvar. |
 | Pool creation | Possible, but heavier | Requires mint signer, metadata accounts, vault PDAs, token program variant, event authority, and payer accounts. |
-| DAMM v1/v2 migration | Advanced | DBC migration instructions perform downstream CPIs into DAMM, locker, and token programs. Prefer SDK-built top-level transactions unless your program owns the keeper flow. Migration to DAMM v1 fails from DAMM v1 release 0.6.0. |
+| DAMM v2 migration | Advanced | DBC migration instructions perform downstream CPIs into DAMM, locker, and token programs. Prefer SDK-built top-level transactions unless your program owns the keeper flow. |
 | Protocol operator flows | Usually internal | Require admin-created operator accounts and protocol permissions. |
 
 ## Event CPI Accounts
@@ -47,18 +57,21 @@ Most public DBC instructions use `#[event_cpi]`. Include these accounts when con
 
 ## Remaining Accounts
 
-Config and pool creation may require a token badge. Swaps may require the instructions sysvar.
+Config and pool creation may require a token badge. Transfer hook pools and the DAMM v2 migration have their own.
 
 | Case | Remaining account |
 | --- | --- |
-| Quote mint is not permissionless-supported | Token badge PDA at remaining account index `0` on `create_config2`, `create_config`, `create_config_with_transfer_hook`, and `initialize_virtual_pool_*`. |
-| Existing rate limiter base fee is active | `SYSVAR_INSTRUCTIONS_PUBKEY` on swap instructions. |
-| `enable_first_swap_with_min_fee` is enabled | `SYSVAR_INSTRUCTIONS_PUBKEY` on swap instructions. |
-| Permissionless quote mint, no rate limiter, and no first-swap minimum fee | No extra remaining account is required by these rules. |
+| Quote mint is not permissionless-supported | Token badge PDA at remaining account index `0` on `create_config2`, `create_config_with_transfer_hook` and `initialize_virtual_pool_*`. |
+| Swap on a transfer hook pool | The hook accounts of the base mint on `swap2_with_transfer_hook`, after the instructions sysvar if you pass it. Pass them once more when the swap pays a referral fee in the base token. |
+| Trading fee claim on a transfer hook pool | The hook accounts of the base mint on `claim_trading_fee2` and `claim_creator_trading_fee2`. |
+| Migration to DAMM v2 | The DAMM v2 config at index `0` on `migration_damm_v2`. |
+| None of these | No remaining accounts. |
+
+Describe hook accounts in `transfer_hook_accounts_info`: a `TransferHookBase` slice, and a `TransferHookBaseReferral` slice for the referral fee.
 
 The token badge PDA is derived from `["token_badge", quote_mint]`. A DBC badge does not satisfy DAMM v2 mint validation. DAMM v2 migration uses a config with `CreatePoolWithoutMintValidation`.
 
-The program validates single-swap behavior for existing rate limiter pools. The first-swap minimum-fee path also validates that pool initialization appears earlier in the top-level transaction; do not assume a CPI-only path is eligible for that minimum fee.
+The first swap minimum fee applies only to a top level DBC swap that follows a top level DBC pool creation in the same transaction, so a swap through CPI pays the normal fee without an error.
 
 ## Swap CPI Shape
 
@@ -74,19 +87,19 @@ Before calling DBC from your program:
 
 1. Decode and validate `VirtualPool` and `PoolConfig`.
 2. Verify account ownership and data length before deserializing.
-3. Use the Rust quote library or TypeScript SDK math to calculate expected amounts.
+3. Calculate the expected amounts off-chain with the TypeScript SDK or the [Rust library](/developer-guides/dbc/rust-integration/library).
 4. Pass user-controlled slippage limits into your own instruction args.
 5. Recheck token mints, vaults, token program IDs, and signer authorities in your account constraints.
 
 ## Token Programs
 
-DBC supports SPL Token and Token-2022 base mints. Migration and pool creation account lists differ by token type.
+DBC supports SPL Token and Token 2022 base mints. Migration and pool creation account lists differ by token type.
 
 | Token side | Guidance |
 | --- | --- |
 | Base mint | Read `PoolConfig.token_type` and `VirtualPool.pool_type`; use the matching token program. |
 | Quote mint | Native SOL uses wrapped SOL account handling in SDK-built transactions. CPI integrations must prepare token accounts explicitly. |
-| Token-2022 | Include Token-2022 program accounts where required and validate associated token accounts carefully. |
+| Token 2022 | Include Token 2022 program accounts where required and validate associated token accounts carefully. |
 
 ## Common CPI Failures
 
@@ -94,18 +107,14 @@ Some DBC handlers wrap downstream CPIs with account invariant checks. If the dow
 
 | Error | Common CPI cause |
 | --- | --- |
-| `InvalidAccount` | PDA, vault, mint, owner, or token program mismatch. |
-| `IncorrectATA` | Associated token account owner or mint mismatch. |
-| `FailToValidateSingleSwapInstruction` | Missing instructions sysvar or invalid single-swap transaction context on an existing rate-limiter pool. |
-| `InvalidQuoteMint` | The quote mint is not permissionless and the token badge is missing, or `create_config` / `create_config_with_transfer_hook` was called with a non-zero quote transfer fee or a live transfer fee config authority. |
+| Anchor constraint errors | A PDA, vault or mint does not match the pool. |
+| `PoolTypeMismatch` | A transfer hook pool passed to a standard instruction, or the reverse. |
+| `InvalidQuoteMint` | The quote mint is not permissionless and the token badge is missing, or `create_config_with_transfer_hook` was called with a non-zero quote transfer fee or a live transfer fee config authority. |
 | `InvalidTokenBadge` | The supplied token badge does not match the quote mint. |
-| `QuoteMintHasNonZeroTransferFee` | Legacy `migration_damm_v2` saw a non-zero quote transfer fee. Version `1` configs use the transfer-fee migration path instead. |
+| `QuoteMintHasNonZeroTransferFee` | `migration_damm_v2` ran on a version `0` config while the quote mint charges a transfer fee. Version `1` configs use the transfer-fee migration path instead. |
 | `InvalidTransferFeeParameters` | Base transfer fee is above 10%, an authority value is unknown, or `0` basis points is combined with `Immutable` or `RevokeZeroFee`. |
-| `DeprecatedBaseFeeMode` | CPI attempted to create a config or pool with `BaseFeeMode::RateLimiter`. |
-| `DeprecatedMigrationOption` | CPI attempted to create a config or pool with `MigrationOption::MeteoraDamm`. |
-| `FirstSwapValidationFailed` | First-swap minimum-fee transaction context does not match program requirements. |
 | `AccountInvariantViolation` | Downstream CPI changed protected account invariants. |
-| `CpiDisabled` | Downstream protocol zap CPI disabled. |
+| `InvalidInstructionsSysvar` | The extra swap account is not the instructions sysvar. |
 
 ## Best Practices
 
@@ -116,3 +125,16 @@ Some DBC handlers wrap downstream CPIs with account invariant checks. If the dow
 | Pin IDL and program versions | Program `0.2.2` is live. Regenerate bindings from that IDL. |
 | Simulate on devnet or localnet | Migration and swap CPI failures are easier to diagnose before mainnet. |
 | Store raw event and account data in indexers | `EvtSwap2` and `VirtualPool` state are both needed for reliable charting and progress tracking. |
+
+All codes are on the [Errors](/developer-guides/dbc/program/errors) page.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Instructions" icon="list" iconType="solid" href="/developer-guides/dbc/program/instructions">
+    Account order and checks of each instruction.
+  </Card>
+  <Card title="Rust Library" icon="terminal" iconType="solid" href="/developer-guides/dbc/rust-integration/library">
+    Quote swaps in Rust before you call the program.
+  </Card>
+</CardGroup>

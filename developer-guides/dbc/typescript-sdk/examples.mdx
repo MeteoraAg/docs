@@ -1,18 +1,40 @@
 ---
-title: "DBC TS SDK Examples"
+title: "DBC TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Explore TypeScript examples for DBC config creation, pool creation, swap quotes, swaps, fee claims, migration, and state reads."
-llmsDescription: "DBC TypeScript SDK examples for @meteora-ag/dynamic-bonding-curve-sdk 2.0.0. Covers client construction, buildCurveWithCustomSqrtPrices, createConfig2, createPool, deriveDbcPoolAddress, getSwapQuoteTransferFees, swapQuote2 includedTransferFeeAmountIn and excludedTransferFeeAmountOut, swap2, fee claims, and DAMM v2 migration."
+description: "Copy a file, run it: create a DBC config and pool, swap, read progress, claim fees and migrate to DAMM v2."
 ---
 
-These examples are based on the local `dynamic-bonding-curve-sdk` examples and tests. They focus on transaction construction patterns. For the full method catalog, see the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference).
+import Env from "/snippets/sdk/env.mdx";
+import KitSetup from "/snippets/sdk/kit-setup.mdx";
+
+Launch a token from config to DAMM v2, one task at a time. Each task is one complete file. Save it next to `setup.ts` and run it. `create-config.ts` prints a config address and `create-pool.ts` a pool address, and later files take one of them as an argument. The examples use `@meteora-ag/dynamic-bonding-curve-sdk` `3.0.0` or later with `@solana/kit`. They send real transactions, so run them on the local copy of mainnet or on devnet first. For every method, see the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference).
 
 ## Setup
 
-```typescript
-import BN from "bn.js";
-import { NATIVE_MINT } from "@solana/spl-token";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+If you followed [Getting Started](/developer-guides/dbc/typescript-sdk/getting-started), you already have this. Go to the first task.
+
+In a new folder, install the packages:
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/dynamic-bonding-curve-sdk@latest @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
+npm install -D tsx typescript @types/node
+```
+
+Save your settings and the shared file that every task imports:
+
+<Env />
+
+<KitSetup />
+
+Then [create a wallet and start the network](/developer-guides/dbc/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/dbc/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
+
+## Build a Curve Config
+
+`buildCurveWithCustomSqrtPrices` gives explicit control over the curve checkpoints. Other supported helpers are listed in the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference/build-curve-functions). This file builds the curve and prints where it graduates. It sends nothing. The next file imports the curve from it.
+
+```typescript curve.ts
 import {
   ActivationType,
   BaseFeeMode,
@@ -21,65 +43,43 @@ import {
   createSqrtPrices,
   DammV2BaseFeeMode,
   DammV2DynamicFeeMode,
-  deriveDbcPoolAddress,
-  DynamicBondingCurveClient,
-  getSwapQuoteTransferFees,
   MigratedCollectFeeMode,
   MigrationFeeOption,
   MigrationOption,
-  SwapMode,
+  TokenAuthorityOption,
   TokenDecimal,
   TokenType,
-  TokenAuthorityOption,
 } from "@meteora-ag/dynamic-bonding-curve-sdk";
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const client = new DynamicBondingCurveClient(connection, "confirmed");
-```
-
-## Build A Curve Config
-
-`buildCurveWithCustomSqrtPrices` gives explicit control over the curve checkpoints. Other supported helpers are listed in the [SDK Reference](/developer-guides/dbc/typescript-sdk/reference#curve-builder-helpers).
-
-```typescript
-const sqrtPrices = createSqrtPrices(
-  [0.000000001, 0.00000000105, 0.000000002, 0.000001],
-  TokenDecimal.SIX,
-  TokenDecimal.NINE
-);
-
-const curveConfig = buildCurveWithCustomSqrtPrices({
+export const curveConfig = buildCurveWithCustomSqrtPrices({
   token: {
     tokenType: TokenType.SPLToken,
     tokenBaseDecimal: TokenDecimal.SIX,
     tokenQuoteDecimal: TokenDecimal.NINE,
     tokenAuthorityOption: TokenAuthorityOption.PartnerUpdateAuthority,
-    totalTokenSupply: 1_000_000_000,
+    totalTokenSupply: 1_000_000_000, // whole tokens
     leftover: 1_000,
   },
   fee: {
     baseFeeParams: {
       baseFeeMode: BaseFeeMode.FeeSchedulerExponential,
       feeSchedulerParam: {
-        startingFeeBps: 9000,
-        endingFeeBps: 120,
+        startingFeeBps: 9000, // 90%
+        endingFeeBps: 120, // 1.2%
         numberOfPeriod: 60,
-        totalDuration: 60,
+        totalDuration: 60, // seconds
       },
     },
     dynamicFeeEnabled: true,
     collectFeeMode: CollectFeeMode.QuoteToken,
-    creatorTradingFeePercentage: 0,
-    poolCreationFee: 1,
+    creatorTradingFeePercentage: 50,
+    poolCreationFee: 1, // SOL
     enableFirstSwapWithMinFee: false,
   },
   migration: {
     migrationOption: MigrationOption.MET_DAMM_V2,
     migrationFeeOption: MigrationFeeOption.Customizable,
-    migrationFee: {
-      feePercentage: 10,
-      creatorFeePercentage: 50,
-    },
+    migrationFee: { feePercentage: 10, creatorFeePercentage: 50 },
     migratedPoolFee: {
       collectFeeMode: MigratedCollectFeeMode.QuoteToken,
       dynamicFee: DammV2DynamicFeeMode.Enabled,
@@ -101,181 +101,366 @@ const curveConfig = buildCurveWithCustomSqrtPrices({
     cliffDurationFromMigrationTime: 0,
   },
   activationType: ActivationType.Timestamp,
-  sqrtPrices,
+  // Quote tokens per base token at each checkpoint
+  sqrtPrices: createSqrtPrices(
+    [0.000000001, 0.00000000105, 0.000000002, 0.000001],
+    TokenDecimal.SIX,
+    TokenDecimal.NINE,
+  ),
   liquidityWeights: [2, 1, 1],
 });
+
+console.log(`Segments: ${curveConfig.curve.length}`);
+console.log(`Graduates at ${Number(curveConfig.migrationQuoteThreshold) / 1e9} SOL raised`);
 ```
 
-## Create A Config
+```bash
+npx tsx curve.ts
+```
 
-```typescript
-const partner = Keypair.generate();
-const config = Keypair.generate();
+```text
+Segments: 3
+Graduates at 30.044747153 SOL raised
+```
 
-const createConfigTx = await client.partner.createConfig2({
-  config: config.publicKey,
-  feeClaimer: partner.publicKey,
-  leftoverReceiver: partner.publicKey,
-  payer: partner.publicKey,
-  quoteMint: NATIVE_MINT,
+## Create a Config
+
+The partner does this once. Pool creators reuse the config, and it cannot be changed later. This file stores the curve from `curve.ts` on-chain.
+
+```typescript create-config.ts
+import { DynamicBondingCurveClient, NATIVE_MINT } from "@meteora-ag/dynamic-bonding-curve-sdk";
+import { generateKeyPairSigner } from "@solana/kit";
+import { curveConfig } from "./curve.ts";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DynamicBondingCurveClient(rpc);
+const config = await generateKeyPairSigner();
+
+const { instructions } = await client.partner.createConfig2({
   ...curveConfig,
+  config,
+  feeClaimer: wallet.address,
+  leftoverReceiver: wallet.address,
+  payer: wallet,
+  quoteMint: NATIVE_MINT,
 });
-
-createConfigTx.feePayer = partner.publicKey;
+await send(instructions);
+console.log(`Config: ${config.address}`);
 ```
 
-The transaction must be signed by the payer and the new `config` signer.
+```bash
+npx tsx --env-file=.env create-config.ts
+```
 
-## Create A Pool
+```text
+Segments: 3
+Graduates at 30.044747153 SOL raised
+Confirmed: 5DH97KbWQT2UW5b52LKpUWCMeUdwwGq6pNQZa3QiV7to8XWRb1ug5rqZN1tyFZsW2NpfEieh9i4stbH3hS8vs2UE
+Config: FzahvrG9BujAZzDtzb5Jp3cMqDT8Pr6PGJ63GMX46mhr
+```
 
-```typescript
-const creator = Keypair.generate();
-const baseMint = Keypair.generate();
+The `config` signer is attached to the instructions, so `send` signs with it.
 
-const createPoolTx = await client.creator.createPool({
-  baseMint: baseMint.publicKey,
-  config: config.publicKey,
+## Create a Pool
+
+Creates the base mint and the pool. The creator pays the config's pool creation fee, if it has one. Pass the config address from `create-config.ts`.
+
+```typescript create-pool.ts
+import { deriveDbcPoolAddress, DynamicBondingCurveClient, NATIVE_MINT } from "@meteora-ag/dynamic-bonding-curve-sdk";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DynamicBondingCurveClient(rpc);
+const config = address(process.argv[2]!);
+const baseMint = await generateKeyPairSigner();
+
+const { instructions } = await client.creator.createPool({
+  baseMint,
+  config,
   name: "TEST",
   symbol: "TEST",
   uri: "https://example.com/token.json",
-  payer: creator.publicKey,
-  poolCreator: creator.publicKey,
+  payer: wallet,
+  poolCreator: wallet,
 });
+await send(instructions);
 
-createPoolTx.feePayer = creator.publicKey;
-
-const pool = deriveDbcPoolAddress(
-  NATIVE_MINT,
-  baseMint.publicKey,
-  config.publicKey
-);
+const pool = await deriveDbcPoolAddress(NATIVE_MINT, baseMint.address, config);
+console.log(`Token mint: ${baseMint.address}`);
+console.log(`Pool: ${pool}`);
 ```
 
-## Quote And Swap
+```bash
+npx tsx --env-file=.env create-pool.ts CONFIG_ADDRESS
+```
 
-```typescript
-const poolState = await client.state.getPool(pool);
-const configState = await client.state.getPoolConfig(poolState.poolState.config);
+```text
+Confirmed: 53zGP8y98wBXhSAtkmciAGyUq1ZvCAfQZBCo8hDra7BfDhjezGKrnT5TZ4aSkNe6ZM85WJ3SZCvyQTkLsExtiUY1
+Token mint: 4nsrdNLPNG7oGyrWJiQZRXhXnsyqZN1zsQ8UfTxJ852d
+Pool: B43H1qWqRJVLXf29UwEgdG829iYhm2GjJFC11Ubhz1xx
+```
 
-const currentPoint =
-  configState.activationType === ActivationType.Slot
-    ? new BN(await connection.getSlot())
-    : new BN(Math.floor(Date.now() / 1000));
+## Quote and Swap
 
-const transferFees = await getSwapQuoteTransferFees(connection, configState, {
-  baseMint: poolState.poolState.baseMint,
-});
+Quote right before you send, since the price moves with every trade. The quote helpers need the current slot or timestamp and, for Token 2022 mints, the transfer fees. This buys the token with 1 SOL. Pass the pool address from `create-pool.ts`. The fee on that pool starts at 90% and falls to 1.2% in its first 60 seconds, so wait a minute before you buy.
 
+```typescript swap.ts
+import {
+  DynamicBondingCurveClient,
+  getCurrentPoint,
+  getSwapQuoteTransferFees,
+  SwapMode,
+} from "@meteora-ag/dynamic-bonding-curve-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DynamicBondingCurveClient(rpc);
+const poolAddress = address(process.argv[2]!);
+const virtualPool = await client.state.getPool(poolAddress);
+if (!virtualPool) throw new Error("Pool not found");
+const config = await client.state.getPoolConfig(virtualPool.poolState.config);
+if (!config) throw new Error("Config not found");
+
+const amountIn = 1_000_000_000n; // 1 SOL
 const quote = client.pool.swapQuote2({
-  virtualPool: poolState,
-  config: configState,
-  swapBaseForQuote: false,
+  virtualPool,
+  config,
+  swapBaseForQuote: false, // buy the base token with the quote token
   swapMode: SwapMode.ExactIn,
-  amountIn: new BN(1_000_000_000),
-  slippageBps: 100,
-  hasReferral: false,
-  eligibleForFirstSwapWithMinFee: false,
-  currentPoint,
-  ...transferFees,
+  amountIn,
+  slippageBps: 100, // 1%
+  currentPoint: await getCurrentPoint(rpc, config.activationType),
+  ...(await getSwapQuoteTransferFees(rpc, config, { baseMint: virtualPool.poolState.baseMint })),
 });
 
-// quote.includedTransferFeeAmountIn is what the user pays.
-// quote.excludedTransferFeeAmountOut is what the user receives after a Token 2022 transfer fee.
+// quote.includedTransferFeeAmountIn is what the user pays
+// quote.excludedTransferFeeAmountOut is what the user receives after a Token 2022 transfer fee
+const decimals = 10 ** config.tokenDecimal;
+console.log(`Receive about ${Number(quote.excludedTransferFeeAmountOut) / decimals} tokens`);
 
-const swapTx = await client.pool.swap2({
-  owner: new PublicKey("USER_WALLET"),
-  payer: new PublicKey("FEE_PAYER"),
-  pool,
+const { instructions } = await client.pool.swap2({
+  owner: wallet,
+  pool: poolAddress,
   swapBaseForQuote: false,
   swapMode: SwapMode.ExactIn,
-  amountIn: new BN(1_000_000_000),
+  amountIn,
   minimumAmountOut: quote.minimumAmountOut,
   referralTokenAccount: null,
 });
+await send(instructions);
 ```
+
+```bash
+npx tsx --env-file=.env swap.ts POOL_ADDRESS
+```
+
+```text
+Receive about 93977598.370524 tokens
+Confirmed: 263gVXc2S89S5QzDoiT28PPCdZz1vBqeEcXLDGPdEnidQ88AtKVVUTXVfdm6NtQC5E2Fs3Ctb4wbBp3wje55Mfsv
+```
+
+Pass `receiver` to send the output to a different wallet.
 
 ## Partial Fill Near Completion
 
-Use partial fill when the final buy may cross the migration threshold before consuming the full input amount.
+Use partial fill when the final buy may cross the migration threshold before consuming the full input amount. The pool above graduates at about 30 SOL. This offers 40 SOL, the curve takes what it needs and the rest stays in your wallet. The fee on this pool starts at 90% and falls to 1.2% in its first 60 seconds, so run it after the first minute.
 
-```typescript
-const partialQuote = client.pool.swapQuote2({
-  virtualPool: poolState,
-  config: configState,
+```typescript partial-fill.ts
+import {
+  DynamicBondingCurveClient,
+  getCurrentPoint,
+  getSwapQuoteTransferFees,
+  SwapMode,
+} from "@meteora-ag/dynamic-bonding-curve-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DynamicBondingCurveClient(rpc);
+const poolAddress = address(process.argv[2]!);
+const virtualPool = await client.state.getPool(poolAddress);
+if (!virtualPool) throw new Error("Pool not found");
+const config = await client.state.getPoolConfig(virtualPool.poolState.config);
+if (!config) throw new Error("Config not found");
+
+const amountIn = 40_000_000_000n; // 40 SOL
+const quote = client.pool.swapQuote2({
+  virtualPool,
+  config,
   swapBaseForQuote: false,
   swapMode: SwapMode.PartialFill,
-  amountIn: new BN(5_000_000_000),
+  amountIn,
   slippageBps: 100,
-  hasReferral: false,
-  eligibleForFirstSwapWithMinFee: false,
-  currentPoint,
+  currentPoint: await getCurrentPoint(rpc, config.activationType),
+  ...(await getSwapQuoteTransferFees(rpc, config, { baseMint: virtualPool.poolState.baseMint })),
 });
+console.log(`Spends ${Number(quote.includedTransferFeeAmountIn) / 1e9} of ${Number(amountIn) / 1e9} SOL`);
 
-const partialFillTx = await client.pool.swap2({
-  owner: new PublicKey("USER_WALLET"),
-  pool,
+const { instructions } = await client.pool.swap2({
+  owner: wallet,
+  pool: poolAddress,
   swapBaseForQuote: false,
   swapMode: SwapMode.PartialFill,
-  amountIn: new BN(5_000_000_000),
-  minimumAmountOut: partialQuote.minimumAmountOut,
+  amountIn,
+  minimumAmountOut: quote.minimumAmountOut,
   referralTokenAccount: null,
 });
+await send(instructions);
 ```
 
-## Read Progress And Fees
+```bash
+npx tsx --env-file=.env partial-fill.ts POOL_ADDRESS
+```
 
-```typescript
-const quoteProgress = await client.state.getPoolQuoteTokenCurveProgress(pool);
-const baseProgress = await client.state.getPoolBaseTokenCurveProgress(pool);
+```text
+Spends 30.772278183 of 40 SOL
+Confirmed: ystfG59phhFVgHsioLfdJ6EVFS9F7ZDCK3sXL3VUhhzTb4x65ieEoPNCyBtLaDeAbbv2KsjeqWnAnTHKfaanYVR
+```
+
+## Read Progress and Fees
+
+Read these to show how close a pool is to migration and what can be claimed.
+
+```typescript progress.ts
+import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
+import { address } from "@solana/kit";
+import { rpc } from "./setup.ts";
+
+const client = new DynamicBondingCurveClient(rpc);
+const pool = address(process.argv[2]!);
+
+const quoteProgress = await client.state.getPoolQuoteTokenCurveProgress(pool); // 0 to 1
+const baseProgress = await client.state.getPoolBaseTokenCurveProgress(pool); // 0 to 1
 const feeMetrics = await client.state.getPoolFeeMetrics(pool);
 const feeBreakdown = await client.state.getPoolFeeBreakdown(pool);
 
 console.log({
   quoteProgress,
   baseProgress,
-  currentPartnerQuoteFee: feeMetrics.current.partnerQuoteFee.toString(),
-  totalTradingQuoteFee: feeMetrics.total.totalTradingQuoteFee.toString(),
-  partnerUnclaimedQuoteFee: feeBreakdown.partner.unclaimedQuoteFee.toString(),
+  currentPartnerQuoteFee: feeMetrics.current.partnerQuoteFee,
+  totalTradingQuoteFee: feeMetrics.total.totalTradingQuoteFee,
+  partnerUnclaimedQuoteFee: feeBreakdown.partner.unclaimedQuoteFee,
 });
+```
+
+```bash
+npx tsx --env-file=.env progress.ts POOL_ADDRESS
+```
+
+```text
+{
+  quoteProgress: 1,
+  baseProgress: 1,
+  currentPartnerQuoteFee: 691012412n,
+  totalTradingQuoteFee: 1382024824n,
+  partnerUnclaimedQuoteFee: 691012412n
+}
 ```
 
 ## Claim Fees
 
-```typescript
-const partnerClaimTx = await client.partner.claimPartnerTradingFeeToReceiver({
-  feeClaimer: partner.publicKey,
-  payer: partner.publicKey,
-  pool,
-  maxBaseAmount: new BN("18446744073709551615"),
-  maxQuoteAmount: new BN("18446744073709551615"),
-  receiver: partner.publicKey,
-});
+The partner signs as the config's fee claimer and the creator as the pool creator. Here your wallet is both. Passing `U64_MAX` claims everything accrued.
 
-const creatorClaimTx = await client.creator.claimCreatorTradingFeeToReceiver({
-  creator: creator.publicKey,
-  payer: creator.publicKey,
+```typescript claim-fees.ts
+import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DynamicBondingCurveClient(rpc);
+const pool = address(process.argv[2]!);
+const U64_MAX = 18_446_744_073_709_551_615n;
+
+const { partner, creator } = await client.state.getPoolFeeBreakdown(pool);
+console.log(`Partner fees: ${Number(partner.unclaimedQuoteFee) / 1e9} SOL`);
+console.log(`Creator fees: ${Number(creator.unclaimedQuoteFee) / 1e9} SOL`);
+
+const partnerClaim = await client.partner.claimPartnerTradingFeeToReceiver({
+  feeClaimer: wallet,
+  payer: wallet,
   pool,
-  maxBaseAmount: new BN("18446744073709551615"),
-  maxQuoteAmount: new BN("18446744073709551615"),
-  receiver: creator.publicKey,
+  maxBaseAmount: U64_MAX,
+  maxQuoteAmount: U64_MAX,
+  receiver: wallet.address,
 });
+await send(partnerClaim.instructions);
+
+const creatorClaim = await client.creator.claimCreatorTradingFeeToReceiver({
+  creator: wallet,
+  payer: wallet,
+  pool,
+  maxBaseAmount: U64_MAX,
+  maxQuoteAmount: U64_MAX,
+  receiver: wallet.address,
+});
+await send(creatorClaim.instructions);
 ```
 
-## Migration Flow
-
-| Destination | SDK sequence |
-| --- | --- |
-| DAMM v1 | Deprecated from DAMM v1 release 0.6.0. `claimDammV1LpToken` still works for pools that already migrated. |
-| DAMM v2 | Optional `createLocker`, then `migrateToDammV2`. |
-
-```typescript
-const { transaction: migrateToDammV2Tx } = await client.migration.migrateToDammV2({
-  payer: new PublicKey("MIGRATOR"),
-  pool,
-  dammConfig: new PublicKey("DAMM_V2_CONFIG"),
-});
+```bash
+npx tsx --env-file=.env claim-fees.ts POOL_ADDRESS
 ```
+
+```text
+Partner fees: 0.691012412 SOL
+Creator fees: 0.691012412 SOL
+Confirmed: 58tzzx63NKuzzC1V98RBKjmVbb9NJcMF8S89R4VoukNMdxnoj5hZfm4eAmyE7Csy7J9xkDfejQtHjQU8mZtK1Evm
+Confirmed: 55QzHr7WsbH5WBQVtmvfA4GdxPbVFyrzWF2PtbCvjAQmgN2Bf2dPSENN36NmzvvikjHCfFADxDxfsEzbm8YWRXzr
+```
+
+## Migrate to DAMM v2
+
+Once the curve completes, run `createLocker` if the config has locked vesting, then `migrateToDammV2`. Migration fails until the locker exists. The pool creator [claims the locked tokens](/developer-guides/met-lock/typescript-sdk/examples#claim) from Met Lock. The DAMM v2 config defaults to the one for the pool config's `migrationFeeOption`. The config on this page has no locked vesting, so this file only migrates.
+
+```typescript migrate.ts
+import {
+  DAMM_V2_MIGRATION_FEE_ADDRESS,
+  deriveDammV2PoolAddress,
+  DynamicBondingCurveClient,
+} from "@meteora-ag/dynamic-bonding-curve-sdk";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const client = new DynamicBondingCurveClient(rpc);
+const poolAddress = address(process.argv[2]!);
+const virtualPool = await client.state.getPool(poolAddress);
+if (!virtualPool) throw new Error("Pool not found");
+const config = await client.state.getPoolConfig(virtualPool.poolState.config);
+if (!config) throw new Error("Config not found");
+if ((await client.state.getPoolQuoteTokenCurveProgress(poolAddress)) < 1) {
+  throw new Error("The curve is not complete yet. Run partial-fill.ts again");
+}
+
+const { instructions } = await client.migration.migrateToDammV2({ payer: wallet, pool: poolAddress });
+await send(instructions);
+
+const dammPool = await deriveDammV2PoolAddress(
+  DAMM_V2_MIGRATION_FEE_ADDRESS[config.migrationFeeOption]!,
+  virtualPool.poolState.baseMint,
+  config.quoteMint,
+);
+console.log(`DAMM v2 pool: ${dammPool}`);
+```
+
+```bash
+npx tsx --env-file=.env migrate.ts POOL_ADDRESS
+```
+
+```text
+Confirmed: 2BMFewLGXJ5GQic5iCmy7mUMmNvRYsf1pDWq1zbeBoJ4YLLtwei6ja5XprqZVmxzZC727AJTkzVA61NUdCkU85qq
+DAMM v2 pool: Ej7QAJSUnGqRCYdDuTzHHZHXGhCXNnfS14YmuQS7dVyu
+```
+
+The keypairs of the two position NFT mints are already attached to the instructions.
 
 <Note>
-  Meteora runs one mainnet migration keeper, [`9rpVELNUXLoMjAcc19UCVLJ73xjXNoYKENvRMHcci2V2`](https://solscan.io/account/9rpVELNUXLoMjAcc19UCVLJ73xjXNoYKENvRMHcci2V2), for eligible pools, including matching quote-mint thresholds, Stock Token quote pairs, and Jupiter Verified quote tokens with Organic Score greater than 50 and notional value greater than 750 USD. The SDK migration builders are still useful for manual migration, devnet validation, and custom keeper infrastructure. See [DBC Migration and Liquidity](/core-products/dbc/migration-and-liquidity) for the full keeper criteria.
+  Meteora runs one mainnet graduation keeper, [`9rpVELNUXLoMjAcc19UCVLJ73xjXNoYKENvRMHcci2V2`](https://solscan.io/account/9rpVELNUXLoMjAcc19UCVLJ73xjXNoYKENvRMHcci2V2), for eligible pools, including matching quote-mint thresholds, Stock Token quote pairs and Jupiter Verified quote tokens with Organic Score greater than 50 and notional value greater than 750 USD. The SDK migration builders are still useful for manual migration, devnet validation and custom keeper infrastructure. See [DBC Graduation](/core-products/dbc/graduation) for the full keeper criteria.
 </Note>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Transfer Hooks" icon="code-branch" iconType="solid" href="/developer-guides/dbc/typescript-sdk/transfer-hooks">
+    Launch with a Token 2022 transfer hook.
+  </Card>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/dbc/typescript-sdk/reference">
+    Every method and helper with parameters.
+  </Card>
+</CardGroup>

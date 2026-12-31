@@ -1,0 +1,580 @@
+---
+title: "DLMM Formulas"
+sidebarTitle: "Formulas"
+description: "The formulas behind DLMM bin prices, swap amounts, trading fees, fee splits, liquidity shares and withdrawals, each with a worked example."
+---
+
+[DLMM](/core-products/dlmm/what-is-dlmm) computes prices, fees and shares with integer arithmetic on fixed-point values. The formulas below show the rounding direction where it matters. All inputs come from the pool, bin and position [accounts](/developer-guides/dlmm/program/accounts).
+
+## Units
+
+| Value | Meaning |
+|---|---|
+| `bin step` | Basis points between neighboring bins. `10,000` basis points = `100%`. |
+| `P` | Bin price in Q64.64 fixed-point form. |
+| `fee rate` | Scaled by `1e9`. For example, `10,000,000` means `1%`. |
+| `FEE_DENOMINATOR` | `1,000,000,000`. |
+| `MAX_FEE_RATE` | `100,000,000`, or `10%`. |
+| `protocol share` | Basis points of the trading fee retained by the protocol. Max `2,500`, or `25%`. |
+
+## Bin Price
+
+The **bin step** is the percentage difference between one bin and the next, in basis points.
+
+```math
+P_i = \left(1 + \frac{\text{bin step}}{10{,}000}\right)^i
+```
+
+Where:
+
+- `P_i` is the price of bin `i`
+- `i` is the bin ID
+- `bin step` is the pool's configured step size
+
+`P_i` is a price in smallest units of token Y per smallest unit of token X. For a price in whole tokens, adjust for decimals:
+
+```math
+\text{price} = P_i \times 10^{\text{decimals X} - \text{decimals Y}}
+```
+
+**Example:** with a bin step of `25`, each bin is `1.0025` times the one below. In a SOL (9 decimals) and USDC (6 decimals) pool, bin `-760` is `1.0025^-760 × 1,000`, about `149.92` USDC per SOL, and bin `-759` is about `150.30`.
+
+## Bin Liquidity
+
+<div className="flex justify-center">
+  <img 
+    src="/core-products/dlmm/assets/bin-liquidity.png" 
+    alt="DLMM bin liquidity diagram"
+    className="rounded-lg w-2/3 h-auto"
+  />
+</div>
+
+Inside a bin, DLMM uses a constant-sum style liquidity value:
+
+```math
+L = P \cdot x + y
+```
+
+Where:
+
+- `L` is the bin liquidity value
+- `P` is the bin price
+- `x` is the amount of token X
+- `y` is the amount of token Y
+
+**Example:** at a price of 150, a bin with 10 SOL and 500 USDC is worth `150 × 10 + 500 = 2,000` USDC.
+
+Because the price of a bin is fixed, a swap that stays inside one bin has no price impact. The price changes when a swap consumes the output token of the active bin and moves to the next one.
+
+## Swap Amounts
+
+For a swap from token X to token Y, the output amount is:
+
+```math
+\text{amount out}_Y = \left\lfloor \text{amount in}_X \cdot P \right\rfloor
+```
+
+For a swap from token Y to token X, the output amount is:
+
+```math
+\text{amount out}_X = \left\lfloor \frac{\text{amount in}_Y}{P} \right\rfloor
+```
+
+The inverse formulas are used to find the required input for a desired output:
+
+```math
+\text{amount in}_X = \left\lceil \frac{\text{amount out}_Y}{P} \right\rceil
+```
+
+```math
+\text{amount in}_Y = \left\lceil \text{amount out}_X \cdot P \right\rceil
+```
+
+Output amounts round down and required input amounts round up, so a bin never pays out more than its input covers.
+
+**Example:** in a bin priced at 150, 2 SOL in gives 300 USDC before fees, and taking 10 SOL out needs 1,500 USDC.
+
+In very low-price bins, the input needed to fill a whole bin can be larger than `2^64 - 1`, the largest token amount. An exact-in swap then fills that bin partially with the input it has left.
+
+## Total Trading Fee
+
+DLMM trading fees have a base fee and an optional variable fee, called the dynamic fee on the product pages:
+
+```math
+\text{total fee rate} = \min(\text{base fee rate} + \text{variable fee rate}, \text{MAX\_FEE\_RATE})
+```
+
+## Base Fee
+
+The base fee comes from the pool's fee settings:
+
+```math
+\text{base fee rate} =
+\text{base factor}
+\times
+\text{bin step}
+\times
+10
+\times
+10^{\text{base fee power factor}}
+```
+
+The result is scaled by `1e9`.
+
+**Example:** a `base factor` of `10,000`, a bin step of `25` and a power factor of `0` give `10,000 × 25 × 10 = 2,500,000`, or `0.25%`.
+
+## Variable Fee
+
+The variable fee grows with the square of recent bin movement:
+
+```math
+\text{variable fee rate}
+=
+\left\lceil
+\frac{
+\text{variable fee control}
+\times
+(\text{volatility accumulator} \times \text{bin step})^2
+}{
+100{,}000{,}000{,}000
+}
+\right\rceil
+```
+
+If `variable fee control` is `0`, the variable fee is `0`.
+
+The volatility accumulator updates from bin movement:
+
+```math
+\text{volatility accumulator}
+=
+\min(
+\text{volatility reference} + |\text{index reference} - \text{active id}| \times 10{,}000,
+\text{max volatility accumulator}
+)
+```
+
+The volatility reference decays based on elapsed time:
+
+| Time Since Last Update | Volatility Reference |
+|---|---|
+| Less than the filter period | Keep the existing reference. |
+| Between the filter period and the decay period | `volatility reference = volatility accumulator × reduction factor / 10,000` |
+| The decay period or longer | `volatility reference = 0` |
+
+`last update` is the last swap that crossed a bin. When the filter period has passed, the index reference also moves to the current active bin.
+
+**Example:** a public preset for bin step `25` has a base fee of `0.25%`, a variable fee control of `15,000` and a maximum volatility accumulator of `350,000`. Starting from a quiet market:
+
+| Bins Moved | Volatility Accumulator | Variable Fee | Total Fee |
+|---:|---:|---:|---:|
+| 0 | 0 | 0% | 0.25% |
+| 4 | 40,000 | 0.015% | 0.265% |
+| 8 | 80,000 | 0.06% | 0.31% |
+| 20 | 200,000 | 0.375% | 0.625% |
+| 35 or more | 350,000 | about 1.148% | about 1.398% |
+
+## Fee Amounts
+
+When the fee is part of the amount already provided by the trader:
+
+```math
+\text{fee amount}
+=
+\left\lceil
+\frac{\text{amount with fee} \times \text{total fee rate}}{1{,}000{,}000{,}000}
+\right\rceil
+```
+
+```math
+\text{amount excluding fee}
+=
+\text{amount with fee} - \text{fee amount}
+```
+
+When the fee must be added on top of an amount that does not include fees:
+
+```math
+\text{fee amount}
+=
+\left\lceil
+\frac{
+\text{amount excluding fee} \times \text{total fee rate}
+}{
+1{,}000{,}000{,}000 - \text{total fee rate}
+}
+\right\rceil
+```
+
+```math
+\text{amount including fee}
+=
+\text{amount excluding fee} + \text{fee amount}
+```
+
+Which form is used depends on whether the swap is exact in or exact out, the swap direction and the pool's [Collect Fee Mode](/core-products/dlmm/fees/collect-fee-mode). When the fee is taken from the output, the first form applies to the output amount.
+
+**Example:** at `0.25%`, 1,000 USDC that includes the fee holds a fee of 2.50 USDC. To swap exactly 1,000 USDC after the fee, you add `1,000 × 0.0025 / 0.9975`, about 2.506266 USDC.
+
+## Fee Split
+
+How a bin's **trading fee** is distributed depends on which liquidity filled the swap. LP positions and limit orders have their own splits, and a referral host takes its part from the protocol's share. The formulas call LP position liquidity **MM** (market making) liquidity.
+
+<Note>These rates apply to how the **trading fee** is shared among recipients. They are separate from the pool's base fee, variable fee and total fee cap.</Note>
+
+In a bin where the trading fee takes the whole input, no input is left to swap and the protocol takes the whole trading fee. The LP fee, the limit order participant fee and the host fee are `0` for that bin.
+
+### MM Protocol and LP Shares
+
+For any fill that comes from LP positions, the MM slice of the trading fee is split by the pool's `protocol share`:
+
+| Pool type | Protocol | LP |
+|---|---|---|
+| Pool created from a preset | `10%` (`protocol share` = `1,000` bps) | `90%` |
+| Launch Pool | `20%` (`protocol share` = `2,000` bps) | `80%` |
+| Permissioned pool | `5%` (`protocol share` = `500` bps) | `95%` |
+
+These are the shares set at creation. Meteora can change a pool's share, up to `25%`.
+
+```math
+\text{protocol fee}
+=
+\left\lfloor
+\frac{\text{trading fee} \times \text{protocol share}}{10{,}000}
+\right\rfloor
+```
+
+```math
+\text{LP fee}
+=
+\text{trading fee} - \text{protocol fee}
+```
+
+When the fill also includes limit-order liquidity, replace `trading fee` with `total MM fee` (see below).
+
+### Referral Host Fee
+
+When a swap names a **referral host**, the host receives `20%` of the applicable protocol fee (`2,000` bps). The rest stays as protocol treasury fee.
+
+```math
+\text{host fee}
+=
+\left\lfloor
+\frac{\text{protocol fee} \times 2{,}000}{10{,}000}
+\right\rfloor
+```
+
+```math
+\text{protocol fee remainder}
+=
+\text{protocol fee} - \text{host fee}
+```
+
+Without a referral host, `host fee = 0` and `protocol fee remainder = protocol fee`.
+
+With mixed fills, the host fee can also include a capped share from the limit-order protocol slice (see below).
+
+### Limit-Order Pools
+
+A bin can fill from LP positions, limit orders or both. The trading fee is first divided by **liquidity source**, and the splits above then apply to each part.
+
+**By liquidity source** (rounding favors MM):
+
+```math
+\text{total MM fee}
+=
+\left\lceil
+\text{trading fee}
+\times
+\frac{\text{MM amount in}}{\text{total amount in}}
+\right\rceil
+```
+
+```math
+\text{total limit order fee}
+=
+\text{trading fee} - \text{total MM fee}
+```
+
+**MM slice:** split with `protocol share` as in the table above:
+
+```math
+\text{MM protocol fee}
+=
+\left\lfloor
+\frac{\text{total MM fee} \times \text{protocol share}}{10{,}000}
+\right\rfloor
+```
+
+```math
+\text{MM LP fee}
+=
+\text{total MM fee} - \text{MM protocol fee}
+```
+
+**Limit-order slice:** always `50%` / `50%` (`5,000` bps), independent of pool type:
+
+```math
+\text{limit order participant fee}
+=
+\left\lfloor
+\frac{\text{total limit order fee} \times 5{,}000}{10{,}000}
+\right\rfloor
+```
+
+```math
+\text{limit order protocol fee}
+=
+\text{total limit order fee} - \text{limit order participant fee}
+```
+
+**Referral host fee:** `20%` of `MM protocol fee`, plus a capped share from the limit-order protocol slice:
+
+```math
+\text{host fee on limit order}
+=
+\min
+\left(
+\left\lfloor
+\frac{
+\left\lfloor
+\frac{\text{total limit order fee} \times \text{protocol share}}{10{,}000}
+\right\rfloor
+\times 2{,}000
+}{
+10{,}000
+}
+\right\rfloor,
+\text{limit order protocol fee}
+\right)
+```
+
+```math
+\text{host fee}
+=
+\left\lfloor
+\frac{\text{MM protocol fee} \times 2{,}000}{10{,}000}
+\right\rfloor
++
+\text{host fee on limit order}
+```
+
+```math
+\text{protocol fee remainder}
+=
+\text{MM protocol fee}
++
+\text{limit order protocol fee}
+-
+\text{host fee}
+```
+
+When a swap fills only MM liquidity, `total limit order fee = 0` and the limit order paths above are zero, so only the MM split applies.
+
+```math
+\text{trading fee}
+=
+\text{MM LP fee}
++
+\text{limit order participant fee}
++
+\text{protocol fee remainder}
++
+\text{host fee}
+```
+
+**Example:** a preset pool (`protocol share` `10%`) collects a fee of `3` USDC in one bin. LP liquidity took two thirds of the input, limit orders took one third and the swap named a referral host:
+
+| Recipient | Amount |
+|---|---:|
+| Liquidity providers | 1.80 USDC |
+| Limit order owners | 0.50 USDC |
+| Referral host | 0.06 USDC |
+| Protocol | 0.64 USDC |
+
+In a bin where the swap fills no limit order, the protocol takes the whole limit order slice and no host fee is charged on it. The MM slice is split as above.
+
+## Liquidity Shares
+
+A deposit into a bin first computes the liquidity value of the deposit:
+
+```math
+L_\text{in} = P \cdot x_\text{in} + y_\text{in}
+```
+
+If the bin has no existing liquidity supply, the new liquidity share equals the deposit liquidity:
+
+```math
+\text{liquidity share} = L_\text{in}
+```
+
+If the bin already has liquidity, the new share is:
+
+```math
+\text{liquidity share}
+=
+\left\lfloor
+\frac{
+L_\text{in} \times \text{existing liquidity supply}
+}{
+L_\text{bin}
+}
+\right\rfloor
+```
+
+Where:
+
+- `L_in` is the liquidity value of the user's deposit, less any [composition fee](#composition-fee)
+- `L_bin` is the existing liquidity value of the bin before the deposit, plus the part of any composition fee that stays in the bin
+- `existing liquidity supply` is the bin's current share supply
+
+Those shares determine the position's proportional claim on bin liquidity and fees.
+
+**Example:** a bin's value is 100 USDC. You deposit 25 USDC. Your new shares equal `25 / 100` of the old supply, which is `25 / 125 = 20%` of the new supply.
+
+### Minimum Liquidity per Bin
+
+A position's liquidity share in each bin must be either `0` or at least `MINIMUM_LIQUIDITY`:
+
+```math
+\text{MINIMUM\_LIQUIDITY} = 2^{64}
+```
+
+A deposit or partial withdrawal that would leave the position's share of a bin above `0` but below `2^64` fails. A position can always withdraw its whole share of a bin. The minimum applies to each position's share, not to the bin's total share supply.
+
+In these fixed-point units, a deposit of one smallest unit of token Y into an empty bin gives `2^64` shares, so the minimum is worth about one smallest unit of token Y.
+
+## Withdrawal Amounts
+
+When liquidity is removed from a bin, token amounts are returned pro rata:
+
+```math
+\text{amount out}_X
+=
+\left\lfloor
+\frac{
+\text{liquidity share removed} \times \text{bin amount}_X
+}{
+\text{bin liquidity supply}
+}
+\right\rfloor
+```
+
+```math
+\text{amount out}_Y
+=
+\left\lfloor
+\frac{
+\text{liquidity share removed} \times \text{bin amount}_Y
+}{
+\text{bin liquidity supply}
+}
+\right\rfloor
+```
+
+**Example:** if you own 20% of a bin that holds 600 USDC and 2 SOL, removing all your shares returns 120 USDC and 0.4 SOL.
+
+## Pending Fees
+
+Each bin keeps a fee per token accumulator for token X and for token Y. When a swap pays an LP fee into a bin, the bin's accumulator for that token grows by:
+
+```math
+\Delta \text{fee per token}
+=
+\left\lfloor
+\frac{\text{LP fee} \times 2^{64}}{\left\lfloor \text{bin liquidity supply} / 2^{64} \right\rfloor}
+\right\rfloor
+```
+
+A position records each bin's accumulator value at its last update as a checkpoint. Its pending fee in a bin is:
+
+```math
+\text{pending fee}
+=
+\left\lfloor
+\frac{
+\left\lfloor \text{position share} / 2^{64} \right\rfloor
+\times
+\left( (\text{accumulator} - \text{checkpoint}) \bmod 2^{128} \right)
+}{2^{64}}
+\right\rfloor
+```
+
+The accumulator wraps around at `2^128`, so take the difference from the checkpoint `mod 2^128`.
+
+**Example:** you hold 20% of a bin's supply and swaps pay 10 USDC of LP fees into it. Your pending fee grows by 2 USDC.
+
+## Composition Fee
+
+When adding liquidity to an active bin that already has liquidity, DLMM may charge a **composition fee** if the deposit changes the bin composition in a way that resembles a swap.
+
+The composition fee is based on the token delta and the current total fee rate:
+
+```math
+\text{composition fee}
+=
+\left\lfloor
+\frac{
+\Delta \text{amount}
+\times
+\text{total fee rate}
+\times
+(1{,}000{,}000{,}000 + \text{total fee rate})
+}{
+1{,}000{,}000{,}000^2
+}
+\right\rfloor
+```
+
+The protocol share is then taken from the composition fee using the same protocol-fee formula:
+
+```math
+\text{composition protocol fee}
+=
+\left\lfloor
+\frac{\text{composition fee} \times \text{protocol share}}{10{,}000}
+\right\rfloor
+```
+
+No composition fee is charged when depositing into an empty bin or a non-active bin.
+
+**Example:** the active bin is at price `1` and holds 600 X and 400 Y. You deposit only 100 Y, which gives you `100 / 1,100` of the bin, or about 54.55 X and 45.45 Y. In effect you swapped about 54.55 Y for X. At a total fee of `0.25%`, the composition fee is about `0.1367` Y, and at a `protocol share` of `10%` the protocol keeps about `0.0137` Y of it.
+
+## Price Impact Limit
+
+A swap can set a maximum price impact. It gives a guard price from the active bin price:
+
+For X to Y swaps:
+
+```math
+\text{minimum price}
+=
+P_\text{active}
+\times
+\frac{10{,}000 - \text{max price impact bps}}{10{,}000}
+```
+
+For Y to X swaps:
+
+```math
+\text{maximum effective price}
+=
+P_\text{active}
+\times
+\frac{10{,}000}{10{,}000 - \text{max price impact bps}}
+```
+
+The guard applies to the average price of the whole swap, after the trading fee and any transfer fee: the minimum output is the input converted at the guard price.
+
+**Example:** at an active price of 150 and a maximum price impact of `50` basis points, selling 10 SOL must return at least `10 × 149.25 = 1,492.50` USDC.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Fee Collection Modes" icon="percent" iconType="solid" href="/core-products/dlmm/fees/collect-fee-mode">
+    Which token each swap pays its fee in.
+  </Card>
+  <Card title="Program Accounts" icon="table-cells" iconType="solid" href="/developer-guides/dlmm/program/accounts">
+    Where each input of these formulas is stored.
+  </Card>
+</CardGroup>

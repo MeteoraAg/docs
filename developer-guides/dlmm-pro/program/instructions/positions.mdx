@@ -1,0 +1,533 @@
+---
+title: "DLMM Pro Position Instructions"
+sidebarTitle: "Positions"
+description: "Open, expand, shrink and close a DLMM Pro position, claim its fees, lock its liquidity and set what a delegate can do."
+---
+
+The instructions that manage a DLMM Pro position, its fees and its locks. Deposits and withdrawals are under [Liquidity](/developer-guides/dlmm-pro/program/instructions/liquidity). Units, optional accounts and errors that every instruction shares are under [Conventions](/developer-guides/dlmm-pro/program/instructions#conventions).
+
+## Position and Ranges
+
+### open_position
+
+Mints a position NFT to `owner` and creates the position array with one empty range slot per entry of `tick_ranges`. Anyone can call it: the payer and the new NFT mint sign, and the owner does not need to sign. No liquidity is added.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `OpenPositionParameters` | Ranges of the new position. The fields follow. |
+| `parameters.tick_ranges` | `Vec<TickRange>` | Range slots to create, 1 to 45 entries. Ranges may overlap, so one position can hold several shapes. |
+| `parameters.tick_ranges[].tick_lower_id` | `i32` | Lower tick id of the range slot. Must be a multiple of the pool tick spacing, between -443636 and 443636 inclusive, and below `tick_upper_id`. |
+| `parameters.tick_ranges[].tick_upper_id` | `i32` | Upper tick id of the range slot. Same rules as `tick_lower_id`. Liquidity covers ticks from `tick_lower_id` up to but excluding `tick_upper_id`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read. It must allow adding liquidity for `owner`. |
+| `pool_authority` | No | No | Mint authority and close authority of the NFT mint. It also holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `nft_mint` | Yes | Yes | New Token 2022 mint of the position NFT, a fresh keypair that signs. Created with 0 decimals, the pool authority as mint authority, the pool as freeze authority, and its token metadata stored in the mint. |
+| `nft_account` | Yes | No | Token account of `owner` for the NFT, created by this instruction and paid by `payer`. Associated token account of `owner` for `nft_mint` under Token 2022. |
+| `position` | Yes | No | New position array account paid by `payer`. It holds one slot per range, in the reward variant when the pool has LiquidityMining. PDA with seeds `"position"`, `nft_mint`. |
+| `owner` | No | No | Receives the NFT and owns the position. Does not sign. |
+| `payer` | Yes | Yes | Pays the rent of the NFT mint, the NFT token account, the position array, and the tick arrays and ticks it needs. |
+| `token_program` | No | No | Token 2022 program. Fixed address `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `associated_token_program` | No | No | Associated token account program. Fixed address `ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Tick arrays, all writable, one per distinct tick array index that holds a lower or upper tick id of the new ranges, in ascending index order with no duplicates and no other accounts in between. A missing array is created at its derived address, so pass the address even when the account does not exist yet. An existing array must belong to the pool and carry the expected index.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless `owner` is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
+- Each range needs lower below upper, both multiples of the pool tick spacing and within -443636 to 443636. There are 1 to 45 ranges. Overlapping and repeated ranges are allowed.
+- Creates the position array with slots in the order given, each with zero liquidity, `layout_version` 0 and `delegate_permission` 0. Mints exactly 1 of the NFT to `owner`.
+- `payer` pays the rent of one tick entry per reference, which is every lower and upper tick id of every range, even when ranges share a tick. Missing tick arrays are created and tick arrays grow to hold new ticks. Each tick keeps a reference count that goes up by one per use. The same rent returns to the `rent_receiver` of `remove_position` or `close_position`. `payer` also pays the rent-exempt minimum of each tick array this call creates. Tick arrays are never closed, so that part is not refunded.
+- No tokens move, the pool state does not change, and no `EvtInitializeTickArray` is emitted for tick arrays created here.
+
+#### Events
+
+[`EvtOpenPosition`](/developer-guides/dlmm-pro/program/events#evtopenposition) is emitted with the ranges.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidParameters` | No range or more than 45, a lower tick id not below the upper, a tick id that is not a multiple of the tick spacing or is outside -443636 to 443636. |
+| `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the owner. |
+| `InvalidTickArray` | A tick array is missing from the remaining accounts, is not at its derived address, or belongs to another pool or index. |
+| `ReallocExceedMaxLengthPerInstruction` | New ticks would grow one tick array by more than 10240 bytes in one instruction. |
+
+#### SDK
+
+`client.position.openPosition`. The `nftMint` keypair must co-sign the transaction.
+
+### expand_position
+
+Appends empty range slots to a position. The NFT owner can call it, or a delegate with the UpdatePositionRange permission. The payer funds the extra rent and does not need to be the owner.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `OpenPositionParameters` | Ranges to append. The fields follow. |
+| `parameters.tick_ranges` | `Vec<TickRange>` | Range slots to append, 1 to 45 entries, and at most 45 slots in the position after the call. Ranges may overlap. |
+| `parameters.tick_ranges[].tick_lower_id` | `i32` | Lower tick id of the range slot. Must be a multiple of the pool tick spacing, between -443636 and 443636 inclusive, and below `tick_upper_id`. |
+| `parameters.tick_ranges[].tick_upper_id` | `i32` | Upper tick id of the range slot. Same rules as `tick_lower_id`. Liquidity covers ticks from `tick_lower_id` up to but excluding `tick_upper_id`. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read. It must allow adding liquidity for the NFT owner. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to grow. It is reallocated to the new slot count. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the NFT mint stored in `position`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with UpdatePositionRange. |
+| `payer` | Yes | Yes | Pays the rent for the larger position array and for tick arrays and ticks the new ranges need. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Tick arrays, all writable, one per distinct tick array index that holds a lower or upper tick id of the appended ranges, in ascending index order with no duplicates and no other accounts in between. A missing array is created at its derived address, so pass the address even when the account does not exist yet. An existing array must belong to the pool and carry the expected index.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `AddLiquidity` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must be the NFT owner, or the delegate of the NFT token account with a zero delegated amount and the UpdatePositionRange permission bit.
+- The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless the NFT owner is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
+- The new ranges follow the same rules as in `open_position`, and the slot count after the call must not exceed 45.
+- New slots are added after the existing ones, so existing slot indexes do not change. `layout_version` goes up by 1.
+- The position array grows and `payer` tops it up to the rent-exempt minimum of the new size. `payer` pays the rent of one tick entry per reference, which is every lower and upper tick id of every range, even when ranges share a tick. Missing tick arrays are created and tick arrays grow to hold new ticks. Each tick keeps a reference count that goes up by one per use. The same rent returns to the `rent_receiver` of `remove_position` or `close_position`. `payer` also pays the rent-exempt minimum of each tick array this call creates. Tick arrays are never closed, so that part is not refunded.
+
+#### Events
+
+[`EvtExpandPosition`](/developer-guides/dlmm-pro/program/events#evtexpandposition) is emitted with the appended ranges.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `AddLiquidity` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `InvalidParameters` | No range or more than 45, more than 45 slots in the position after the call, a lower tick id not below the upper, a tick id that is not a multiple of the tick spacing or is outside -443636 to 443636. |
+| `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the owner. |
+| `InvalidTickArray` | A tick array is missing from the remaining accounts, is not at its derived address, or belongs to another pool or index. |
+| `ReallocExceedMaxLengthPerInstruction` | New ticks would grow one tick array by more than 10240 bytes in one instruction. |
+
+#### SDK
+
+`client.position.expandPosition`.
+
+### remove_position
+
+Removes empty range slots selected by a bitmap and refunds their rent. The NFT owner can call it, or a delegate with the UpdatePositionRange permission. At least one slot must remain.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `RemovePositionParameters` | Slots to remove. The fields follow. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+| `parameters.bitmap` | `u64` | Bit i selects slot i for removal. At least one bit must be set, no bit may be at or above the slot count, and the set bits must be fewer than the slot count. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to shrink. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the NFT mint stored in `position`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with UpdatePositionRange. |
+| `rent_receiver` | Yes | No | Receives the refunded rent of the removed slots and of their tick references. A delegate must name the owner of the NFT token account here. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Tick arrays, all writable, one per distinct tick array index that holds a lower or upper tick id of the removed ranges, in ascending index order with no duplicates and no other accounts in between.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must be the NFT owner, or the delegate with a zero delegated amount and the UpdatePositionRange permission. A delegate must set `rent_receiver` to the owner of the NFT token account.
+- Removing liquidity cannot be disabled in `pool_status`. With ActivationAccess every activation slot must allow removing at the current point unless the NFT owner is `whitelisted_remove_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its remove liquidity point.
+- `expected_layout_version`, when set, must match. The bitmap must be valid as described in the argument table.
+- Every selected slot must be empty: no unlocked, permanently locked or vesting liquidity, no pending fees and no pending rewards.
+- The remaining slots keep their relative order and move down to fill the gaps, so slot indexes change. `layout_version` goes up by 1.
+- The position array shrinks and the lamports above the new rent-exempt minimum go to `rent_receiver`. The reference of each removed tick is dropped, ticks without references leave their tick arrays, and the matching tick rent also goes to `rent_receiver`.
+
+#### Events
+
+[`EvtRemovePosition`](/developer-guides/dlmm-pro/program/events#evtremoveposition) is emitted with the bitmap and the removed ranges.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position permission bits do not include UpdatePositionRange, or the signer is a delegate and `rent_receiver` is not the owner of the NFT token account. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `InvalidParameters` | The bitmap is empty, selects a slot beyond the slot count, or selects every slot. |
+| `PositionIsNotEmpty` | A selected slot still has liquidity, pending fees or pending rewards. |
+| `InvalidActivationAccess` | The activation rules do not allow removing liquidity yet for the owner. |
+| `InvalidTickArray` | A tick array is missing, has the wrong index or belongs to another pool. |
+
+#### SDK
+
+`client.position.removePosition`. The builder rejects a delegate that does not name the owner as `rentReceiver`.
+
+### close_position
+
+Closes a position whose slots are all empty. Only the NFT owner can call it. It burns the NFT, closes the NFT token account, the NFT mint and the position array, and sends all freed rent to `rent_receiver`.
+
+#### Arguments
+
+This instruction takes no arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `nft_mint` | Yes | No | Mint of the position NFT. Must equal `position.nft_mint`. It is closed. |
+| `nft_account` | Yes | No | Token account of the owner that holds the NFT. It is burned from and closed. |
+| `pool` | No | No | The pool. Only read. |
+| `position` | Yes | No | Position array to close. It is closed and its lamports go to `rent_receiver`. |
+| `pool_authority` | No | No | Pool authority, the close authority of the NFT mint. It signs the closing of the mint and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `rent_receiver` | Yes | No | Receives the rent of the position array, the NFT token account, the NFT mint and the tick references. |
+| `owner` | No | Yes | Signs. Must be the authority of `nft_account`. |
+| `token_program` | No | No | Token 2022 program. Fixed address `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Tick arrays, all writable, one per distinct tick array index that holds a lower or upper tick id of any slot of the position, in ascending index order with no duplicates and no other accounts in between.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- Every slot must be empty: no liquidity of any kind, no pending fees and no pending rewards. Claim and remove first.
+- Pool status and activation rules do not apply: an owner can close whenever the circuit breaker allows it.
+- Burns the 1 NFT, closes the NFT token account and the NFT mint (the pool authority signs for the mint), and closes the position array. The rent of all three goes to `rent_receiver`.
+- Drops the reference of every tick of the position. Ticks without references leave their tick arrays, the arrays shrink, and the rent paid for those ticks goes to `rent_receiver`.
+
+#### Events
+
+[`EvtClosePosition`](/developer-guides/dlmm-pro/program/events#evtcloseposition) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `PositionIsNotEmpty` | A slot still has liquidity, pending fees or pending rewards. |
+| `InvalidTickArray` | A tick array is missing, has the wrong index or belongs to another pool. |
+
+#### SDK
+
+`client.position.closePosition`.
+
+### update_position_delegate_permission
+
+Sets the permission bitmask that the NFT delegate has on a position. Only the NFT owner can call it.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `permission` | `u32` | Bitmask, 0 to 31. Bit 0 AddLiquidity, 1 RemoveLiquidity, 2 ClaimFee, 3 ClaimReward, 4 UpdatePositionRange. 0 removes all permissions. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array that stores the bitmask. |
+| `nft_account` | No | No | Token account that holds the NFT. Its authority must be `owner`. |
+| `owner` | No | Yes | Signs. Must be the authority of `nft_account`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- `permission` is at most 31.
+- Stores the bitmask on the position array. It does not approve a delegate: the owner does that with a Token 2022 `approve` of amount 0 on the NFT token account. A delegate with a non-zero delegated amount fails every delegated call.
+- The bitmask stays on the position when the NFT moves, so a new owner and the delegate they approve inherit it until it is changed.
+
+#### Events
+
+[`EvtUpdatePositionDelegatePermission`](/developer-guides/dlmm-pro/program/events#evtupdatepositiondelegatepermission) is emitted with the permission and the current delegate of the NFT token account, if any.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidPermission` | `permission` is above 31. |
+
+#### SDK
+
+`client.position.updatePositionDelegatePermission`.
+
+## Fees
+
+### refresh_fees_and_rewards
+
+Accrues fees and rewards into the selected range slots of a position without moving tokens. The NFT owner can call it, or any delegate of the NFT token account, whatever its permissions.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `bitmap` | `u64` | Bit i selects position slot i. At least one bit must be set and no bit may be at or above the slot count. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Pool-wide rewards are accrued up to now. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array to update. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate. No permission bit is needed. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Tick arrays that hold the lower and upper tick id of every selected slot that has liquidity, in any order. The program only reads them, so they can be read-only.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `Maintenance` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must be the NFT owner or the delegate of the token account with a zero delegated amount.
+- The bitmap must select at least one existing slot.
+- For each selected slot with liquidity, the fees earned since its checkpoint are added to its pending fees, and on LiquidityMining pools the rewards earned are added to its pending rewards. Released vesting liquidity becomes unlocked. Slots with no liquidity are skipped. Accrual uses the fee growth and reward growth inside the range, which need both ticks of the range.
+- Pool reward state is updated to the current time on LiquidityMining pools. No tokens move.
+- Claim instructions pay only what has been accrued, so refresh every slot that holds liquidity before `claim_fee` or `claim_reward`.
+
+#### Events
+
+No event is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `Maintenance` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidParameters` | The bitmap is empty or selects a slot beyond the slot count. |
+| `InvalidAuthority` | The signer is not the NFT owner and not the delegate of the NFT token account. |
+| `DelegatedAmountNonZero` | The signer is the delegate but the delegated amount is not 0. |
+| `InvalidTickArray` | A remaining account belongs to another pool. |
+| `CannotFindTickFromId` | A tick of a selected slot that has liquidity is not in any tick array passed. |
+
+#### SDK
+
+`client.position.refreshFeesAndRewards`.
+
+### claim_fee
+
+Pays out the pending fees of every slot of a position and resets them. The NFT owner can call it, or a delegate with the ClaimFee permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `min_amount_x` | `u64` | Least token X the receiver must get, in atoms, after the Token 2022 transfer fee of mint X. 0 skips the check. |
+| `min_amount_y` | `u64` | Least token Y the receiver must get, in atoms, after the Token 2022 transfer fee of mint Y. 0 skips the check. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX` and `TransferHookY`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX` and `TransferHookY`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array whose pending fees are reset. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with ClaimFee. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `user_token_x` | Yes | No | Token account that receives token X. Only used when the pending fee in token X is above 0, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `user_token_y` | Yes | No | Token account that receives token Y. Only used when the pending fee in token Y is above 0, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_account_info` argument. `TransferHookX` and `TransferHookY` are accepted. No tick arrays are needed.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `ClaimFee` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must be the NFT owner, or a delegate of the token account with a zero delegated amount and the ClaimFee permission.
+- Sums the pending fees of every slot and sets them to 0. Only fees already accrued to the slots are included, so refresh first (or have added or removed liquidity) to include recent swaps.
+- The reserve pays the full pending amount. The receiver gets it minus the Token 2022 transfer fee. `min_amount_x` and `min_amount_y` are checked against the amounts after that fee, and 0 skips the check. Nothing is transferred for a token whose pending amount is 0.
+- A delegate can only pay into the associated token account of the NFT owner for that mint and token program. If the receiver is a Token 2022 account that requires incoming transfer memos, a memo is written first.
+
+#### Events
+
+[`EvtClaimFee`](/developer-guides/dlmm-pro/program/events#evtclaimfee) is emitted with the amounts paid, before the transfer fee, even when both are 0.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `ClaimFee` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `ExceededSlippage` | The amount of token X or Y after the transfer fee is below `min_amount_x` or `min_amount_y`. |
+| `IncorrectATA` | A delegate signed and a receiving account is not the associated token account of the NFT owner for that mint. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.position.claimFee`.
+
+## Locks
+
+### lock_permanent_position
+
+Locks a share of the unlocked liquidity of every slot of a position for good. Only the NFT owner can call it. The locked liquidity keeps earning fees and rewards but can never be removed.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `LockPermanentPositionParameters` | Lock request. The fields follow. |
+| `parameters.bps` | `u16` | Share of the unlocked liquidity of each slot to lock, in basis points, 1 to 10000 inclusive. 10000 locks all of it. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read, for the extensions and the activation type. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array whose slots are updated. |
+| `nft_account` | No | No | Token account that holds the position NFT. Its owner must be `signer`. |
+| `signer` | No | Yes | Signs. Must be the owner of `nft_account`. Delegates cannot lock. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must own the NFT token account. `expected_layout_version`, when set, must match, and `bps` must be 1 to 10000.
+- Released vesting liquidity is unlocked first, so it is included in the amount that is locked.
+- Every slot moves `unlocked liquidity * bps / 10000`, rounded down, from unlocked to permanently locked liquidity. All slots are affected, there is no bitmap. At least one slot must move a non-zero amount.
+- No tokens, ticks or pool values change. Locked liquidity stays in the pool, so fees and rewards keep accruing.
+- There is no way to unlock. `close_position` and `remove_position` stay blocked for a slot that holds locked liquidity.
+
+#### Events
+
+[`EvtLockPermanent`](/developer-guides/dlmm-pro/program/events#evtlockpermanent) is emitted with `bps` and the liquidity locked in each slot.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `InvalidParameters` | `bps` is 0 or above 10000. |
+| `LiquidityIsZero` | No slot has liquidity to lock after rounding. |
+
+#### SDK
+
+`client.position.lockPermanentPosition`.
+
+### lock_vesting_position
+
+Moves a share of the unlocked liquidity of every slot into one vesting schedule, with an optional cliff and then periodic releases. Only the NFT owner can call it. A position can have one schedule in its lifetime.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `LockVestingPositionParameters` | Schedule. The fields follow. |
+| `parameters.cliff_point` | `Option<u64>` | Slot or timestamp, by the pool activation type, at which the cliff releases. `None` starts at the current point. Must not be in the past. |
+| `parameters.cliff_unlock_bps` | `u16` | Share of the vested liquidity released at the cliff, in basis points. |
+| `parameters.bps_per_period` | `u16` | Share of the vested liquidity released each period after the cliff, in basis points. |
+| `parameters.period_frequency` | `u64` | Length of a period, in slots or seconds by the pool activation type. |
+| `parameters.number_of_period` | `u16` | Number of periods after the cliff. |
+| `parameters.bps` | `u16` | Share of the unlocked liquidity of each slot to put into vesting, in basis points, 1 to 10000 inclusive. |
+| `parameters.expected_layout_version` | `Option<u16>` | Position layout version the caller built its slot selection against. `None` skips the check. The version starts at 0 and `expand_position` and `remove_position` add 1, wrapping at 65535, because they change the slot order or count. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read, for the activation type and the extensions. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array that stores the schedule and whose slots are updated. |
+| `nft_account` | No | No | Token account that holds the position NFT. Its owner must be `signer`. |
+| `signer` | No | Yes | Signs. Must be the owner of `nft_account`. Delegates cannot lock. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must own the NFT token account. `expected_layout_version`, when set, must match.
+- Schedule rules: `cliff_unlock_bps` is above 0, or all of `period_frequency`, `bps_per_period` and `number_of_period` are above 0. If any of those three is above 0, all three must be. `cliff_unlock_bps + bps_per_period * number_of_period` must equal exactly 10000. The cliff point is not in the past. The wait until the cliff plus `period_frequency * number_of_period` is at most 10 years, which is 315360000 seconds or 1576800000 slots.
+- The position must not already have a schedule, even a fully released one.
+- Every slot moves `unlocked liquidity * bps / 10000`, rounded down, from unlocked to vesting liquidity. All slots are affected, there is no bitmap. At least one slot must move a non-zero amount.
+- Release: nothing before the cliff point. From the cliff the released share is `cliff_unlock_bps` plus `bps_per_period` for each full period elapsed since the cliff, of the vested total, and everything after `number_of_period` periods. Released liquidity becomes unlocked the next time the position is refreshed or its liquidity is changed. Vesting liquidity cannot be removed until released.
+- No tokens, ticks or pool values change. Vesting liquidity keeps earning fees and rewards.
+
+#### Events
+
+[`EvtLockVesting`](/developer-guides/dlmm-pro/program/events#evtlockvesting) is emitted with the schedule and the liquidity moved in each slot.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidLayoutVersion` | `expected_layout_version` differs from the position `layout_version`. |
+| `InvalidParameters` | The schedule breaks one of the rules above, or `bps` is 0 or above 10000. |
+| `PositionAlreadyHadVesting` | The position already has a vesting schedule. |
+| `LiquidityIsZero` | No slot has liquidity to vest after rounding. |
+| `MathOverflow` | A schedule value overflows when multiplied, for example `bps_per_period * number_of_period`. |
+
+#### SDK
+
+`client.position.lockVestingPosition`.

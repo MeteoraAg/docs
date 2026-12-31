@@ -1,91 +1,61 @@
 ---
 title: "DAMM v2 Market Cap Scheduler"
 sidebarTitle: "Market Cap Scheduler"
-description: "Learn how DAMM v2 market-cap scheduler fees decrease as pool price grows, using linear or exponential curves."
-llmsDescription: "Explains DAMM v2 market cap scheduler base fee modes, covering FeeMarketCapSchedulerLinear, FeeMarketCapSchedulerExponential, price-based fee decay, initial sqrt price, sqrt price step bps, scheduler expiration duration, cliff fee numerator, reduction factor, expiration behavior, validation constraints, and how to choose between linear and exponential market cap scheduling."
+description: "Start a DAMM v2 pool with a high fee that falls as your token's market cap grows, so early buyers pay the most and later traders pay less."
+keywords: ["anti-sniper fee", "launch fee", "price-based fee"]
 ---
 
-DAMM v2 market-cap scheduler fees reduce trading fees as the pool price grows. Unlike time scheduler fees, the fee does not drop just because time passes. It drops when the current square-root price moves through configured steps above the initial square-root price.
+import { MarketCapSchedule } from "/snippets/widgets/market-cap-schedule.jsx";
 
-This is useful for launches where fee reductions should follow market growth instead of a countdown.
+The market cap scheduler ties the launch fee to the growth of the token. Early trades near the opening price pay the most, and the fee falls as the price rises. At the expiration time the fee drops to its lowest level, whatever the price is.
 
-## How It Works
+## Fee Schedule
 
-DAMM v2 compares the current pool square-root price against the initial square-root price. Each time the current square-root price increases by a configured `sqrt_price_step_bps`, the scheduler advances and lowers the fee.
+The fee starts at the **opening fee**. Each time the pool price has risen by one more **price step** above its opening price, which is the price set at pool creation, the fee drops by one step.
 
-Key settings include:
+<MarketCapSchedule />
 
-| Setting | Product Meaning |
-| --- | --- |
-| Cliff fee numerator | Starting fee when the pool opens |
-| Number of periods | Maximum number of fee reductions |
-| Sqrt price step bps | Square-root price movement needed to trigger each reduction |
-| Scheduler expiration duration | Time after which the scheduler settles at its final fee |
-| Reduction factor | How much the fee changes each step |
+This schedule falls from 50% to 1% as the price grows 10x, in 100 steps, with an expiration of 24 hours, on each [curve](/core-products/damm-v2/fees/overview#base-fee-modes):
 
-DAMM v2 supports two market cap scheduler curves: linear and exponential.
+| Price compared with the opening price | Linear | Exponential |
+| --- | --- | --- |
+| 1x or lower | 50% | 50% |
+| 2x | 40.69% | 23.81% |
+| 5x | 22.07% | 5.40% |
+| 10x and higher | 1% | 1.01% |
+| Any price, after 24 hours | 1% | 1.01% |
 
-## Linear Market Cap Scheduler
+A 10 SOL buy at twice the opening price pays a fee worth 4.07 SOL on the linear curve and 2.38 SOL on the exponential one. At 5x, it pays 2.21 SOL or 0.54 SOL.
 
-The linear market-cap scheduler decreases the fee numerator by the same fixed amount each time the pool square-root price moves through a configured step.
+## Settings
 
-```math
-\text{Fee Numerator} = \text{Cliff Fee Numerator} - (\text{Price Steps Passed} \times \text{Reduction Factor})
-```
+| Setting (SDK name) | Effect | Limit |
+| --- | --- | --- |
+| Opening fee (`startingFeeBps`) | The fee at the opening price and below | Up to 99% |
+| Final fee (`endingFeeBps`) | The fee after the last step and after the expiration | At least 0.01%, below the opening fee |
+| Price multiple (`priceMultiple`) | The price, as a multiple of the opening price, at which the fee reaches its final level | Above 1 |
+| Number of steps (`numberOfPeriod`) | How many times the fee can drop on the way | At least 1 |
+| Expiration (`schedulerExpirationDuration`) | How long after opening the price still matters, in seconds or slots depending on the pool's activation type | At least 1 |
 
-In product terms, the fee moves down in predictable price milestones. Each upward price step unlocks the next fee reduction.
+All five are required and set at creation. The [formulas](/developer-guides/damm-v2/formulas#base-fee-schedules) show the exact curves.
 
-Use linear market cap scheduling when you want each price milestone to reduce fees by the same amount.
+<Warning>
+  The schedule follows the price of token A in token B. Create the pool with your token as A and SOL or USDC as B, or the fee falls as your token loses value.
+</Warning>
 
-## Exponential Market Cap Scheduler
+## Risks
 
-The exponential market-cap scheduler reduces the fee by applying the reduction factor as price milestones are reached.
+- **The price never rises.** The fee stays at the opening level until the expiration, which can discourage the buyers who would move the price. A shorter expiration limits how long this can last.
+- **The price falls back.** Before the expiration the fee goes back up, so holders pay more to sell during a dip.
+- **A large early buy.** A swap pays the fee for the price at which it starts on its whole amount, even if it moves the price far.
 
-```math
-\text{Fee Numerator} = \text{Cliff Fee Numerator} \times \left(1 - \frac{\text{Reduction Factor}}{10{,}000}\right)^{\text{Price Steps Passed}}
-```
-
-In product terms, fees can drop faster in early price-growth stages, then slow as they approach the final fee.
-
-Use exponential market cap scheduling when you want the launch curve to feel smoother than a fixed step-down schedule.
-
-## Why Use Market Cap Scheduler Fees
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Price-Based Fee Decay" icon="chart-line" iconType="solid">
-    Fees decrease when price increases, not simply because time passes.
+  <Card title="Dynamic Fees" icon="wave-pulse" iconType="solid" href="/core-products/damm-v2/fees/dynamic-fees">
+    The volatility fee that is added to the schedule.
   </Card>
-  <Card title="Launch Protection" icon="shield" iconType="solid">
-    Fees can remain elevated until the market reaches real price milestones.
-  </Card>
-  <Card title="Market Growth Alignment" icon="arrow-trend-up" iconType="solid">
-    The schedule rewards upward price discovery with lower trading fees.
-  </Card>
-  <Card title="Expiration Fallback" icon="calendar-check" iconType="solid">
-    The scheduler settles at its final-period fee after the configured expiration duration.
+  <Card title="Fee Parameters in the SDK" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/reference/fee-calculation-utilities#getbasefeeparams">
+    Build the schedule in TypeScript.
   </Card>
 </CardGroup>
-
-## Expiration and Validation
-
-If the scheduler expires, or if a pre-activation alpha-vault buy is being processed, the program uses the final period. If the current square-root price is at or below the initial square-root price before expiration, the scheduler uses period `0`.
-
-The program requires all of these values to be non-zero:
-
-- `reduction_factor`
-- `sqrt_price_step_bps`
-- `scheduler_expiration_duration`
-- `number_of_period`
-
-## Linear vs Exponential
-
-| Curve | Best For | Fee Behavior |
-| --- | --- | --- |
-| Linear | Clear market-cap milestones | Fee numerator decreases by a fixed amount each step |
-| Exponential | Smoother price-growth fee curve | Fee numerator decreases by a percentage-style factor each step |
-
-## When To Choose It
-
-Use a market cap scheduler when fees should stay elevated until the pool shows upward price movement. This can be useful for launch markets where the team wants protection to follow market behavior.
-
-Use [Time Scheduler Fees](/core-products/damm-v2/fees/time-scheduler) instead when fees should decrease according to elapsed time.

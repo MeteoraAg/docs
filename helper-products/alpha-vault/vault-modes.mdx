@@ -1,76 +1,80 @@
 ---
 title: "Alpha Vault Modes"
 sidebarTitle: "Vault Modes"
-description: "Compare Alpha Vault Pro Rata and FCFS modes, including caps, withdrawals, overflow refunds, and how deposits are accepted."
-llmsDescription: "Explains Alpha Vault Pro Rata and FCFS modes from source-backed behavior. Pro Rata accepts deposits up to user quota, can exceed max buying cap, allows user withdrawals through last join point, and can refund overflow. FCFS caps total accepted deposits at max depositing cap, applies per-user quota, does not support normal withdrawal, and uses total deposit as max swappable amount."
+description: "Choose how an Alpha Vault divides your launch tokens: a share for everyone with Pro Rata, or first come, first served with FCFS."
+keywords: ["prorata", "first come first served", "allocation"]
 ---
 
-Alpha Vault supports two vault modes: **Pro Rata** and **FCFS**.
+import { ProRata } from "/snippets/widgets/pro-rata.jsx";
 
-Both modes collect quote token before launch and let the vault buy from a connected Launch Pool during pre-activation. The difference is how each mode accepts deposits, applies caps, and handles unused quote.
+A vault has one of two modes, set when it is created. **Pro Rata** accepts every deposit and shares the purchase between all depositors. **FCFS** (first come, first served) accepts deposits up to a hard cap.
 
-## Mode Comparison
-
-| Product Area | Pro Rata | FCFS |
+| | Pro Rata | FCFS |
 | --- | --- | --- |
-| Main cap | `max_buying_cap` | `max_depositing_cap` |
-| Max swappable amount | `min(total_deposit, max_buying_cap)` | `total_deposit` |
-| Total deposits can exceed buying power | Yes | No, deposits are limited by remaining vault capacity |
-| Normal user withdrawal | Allowed through `last_join_point` | Not available |
-| Overflow withdrawal | Available after `last_join_point` and through `last_buying_point` when total deposits exceed max swappable amount | Not expected by design |
-| Per-wallet cap | Ignored for permissionless Pro Rata because the vault returns `u64::MAX` as the individual cap | Applied in permissionless FCFS and permissioned vaults |
-| Best fit | Broad participation and oversubscription | Hard capacity and scarce early access |
+| Effect of depositing early | None | Secures a place before the vault is full |
+| Suits | Broad participation when demand may be high | A fixed raise with limited places |
 
-## Pro Rata Mode
+## Pro Rata
 
-Pro Rata mode is designed for launches where demand may exceed the amount the vault should buy.
+A vault can spend at most 100,000 USDC, and supporters deposit 400,000 USDC. The example follows a deposit of 2,000 USDC.<Visibility for="humans"> Move the total deposits below 100,000 to see the refund disappear.</Visibility>
 
-Users can deposit during the deposit window. The vault can accept more quote than `max_buying_cap`, but it can only swap up to:
+<ProRata />
 
-```math
-\min(\text{total\_deposit}, \text{max\_buying\_cap})
-```
-
-If total deposits exceed the max buying cap, every depositor participates proportionally and the excess quote becomes refundable.
-
-### Withdrawal Rules
-
-Pro Rata has two withdrawal paths:
-
-| Timing | What can be withdrawn |
+| For the 2,000 USDC deposit | Amount |
 | --- | --- |
-| From `depositing_point` through `last_join_point` | A user can withdraw their deposited quote, up to the requested amount. |
-| After `last_join_point` and through `last_buying_point` | A user can withdraw their proportional deposit overflow, if the vault is oversubscribed. |
-| After `last_buying_point` | A user uses `withdraw_remaining_quote` to withdraw their final remaining quote, minus any overflow already withdrawn. |
+| Share of the vault | 0.5% |
+| Spent | 500 USDC |
+| Returned | 1,500 USDC |
+| Tokens, if the buy returns 4,000,000 | 20,000 |
+| Average price | 0.025 USDC per token |
 
-<Info>
-  Pro Rata allocation is proportional to deposit size. A larger deposit increases a user's share, but the vault still cannot swap more than `max_buying_cap`.
-</Info>
+The number of tokens depends on the price and liquidity of the pool when the vault buys.
 
-## FCFS Mode
+If the pool can fill only 80,000 USDC of the 100,000, the rest is returned as well. After the buy window, 320,000 USDC is unspent and this depositor's share of it is 1,600 USDC: the 1,500 that was available early and 100 more. The depositor has then paid 400 USDC.
 
-FCFS means **First Come, First Served**. It is designed for launches that want a hard cap on accepted quote.
+## FCFS
 
-When a user deposits, the program limits the accepted amount by:
+A vault accepts 500,000 USDC in total and at most 1,000 USDC per wallet.
 
-- The user's requested amount after transfer-fee adjustment.
-- The remaining vault capacity: `max_depositing_cap - total_deposit`.
-- The user's remaining quota from the vault individual cap or permissioned escrow cap.
+| Depositor | Requested | Accepted |
+| --- | --- | --- |
+| An early wallet | 2,500 USDC | 1,000 USDC, the wallet limit |
+| A wallet that arrives when the vault holds 499,600 USDC | 1,000 USDC | 400 USDC, the room left |
+| Anyone after that | any amount | Nothing. The transaction fails. |
 
-Once the vault reaches `max_depositing_cap`, additional deposits fail because the accepted deposit amount becomes zero.
+Only the accepted amount leaves the wallet. The vault then spends all 500,000 USDC. If the buy returns 20,000,000 tokens, a deposit of 1,000 USDC is 0.2% of the vault and receives 40,000 tokens. There is no refund unless part of the deposits was not spent.
 
-FCFS does not expose the normal user withdrawal instruction. Accepted deposits are intended to remain in the vault until the fill and refund lifecycle completes.
+At least 500 wallets are needed to fill this vault.
 
 <Warning>
-  Permissionless FCFS should use a meaningful `individual_depositing_cap` if broad distribution matters. Without a low enough cap, early wallets can consume most or all vault capacity.
+  Without a low enough wallet limit, a few early wallets can take most of an FCFS vault. A limit applies to a wallet, not to a person. A [whitelist](/helper-products/alpha-vault/whitelist-and-access) controls which wallets can join.
 </Warning>
 
-## Shared Behavior
+## Withdrawals and Refunds
 
-Both modes use the same claim and final refund accounting:
+| Stage | Pro Rata | FCFS |
+| --- | --- | --- |
+| During the deposit window | Withdraw any part of the deposit, which lowers the share. | Not possible |
+| From the deposit close to the end of the buy window | Withdraw the share of the deposits above the buying cap | Not possible |
+| After the buy window | Withdraw the share of everything not spent, once | Withdraw the share of everything not spent, once |
 
-- Users receive a share of bought tokens based on `escrow.total_deposit / vault.total_deposit`.
-- Claims unlock linearly from `start_vesting_point` through `end_vesting_point`.
-- After the pool's `last_buying_point`, users can withdraw quote that was not swapped.
+Excess withdrawn early is subtracted from the last withdrawal. Refunds have no deadline.
 
-Both modes can be paired with permissionless, Merkle proof, or authority-managed escrow creation. Permissioned escrows use the escrow's `max_cap` as the user's quota.
+## Token Claims
+
+In both modes, each depositor's part of the bought tokens matches their part of all deposits. The tokens unlock evenly between the vesting start and end the creator set, and claims have no deadline.
+
+## Closing an Escrow
+
+Closing an escrow frees its rent, which goes to the account the owner chooses. An empty escrow can close at any time. One with a deposit can close after the depositor has taken any refund and made a last claim once vesting has ended.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Launch Timeline" icon="calendar-days" iconType="solid" href="/helper-products/alpha-vault/launch-timeline">
+    When to open deposits, buy and release tokens.
+  </Card>
+  <Card title="Whitelist and Access" icon="user-shield" iconType="solid" href="/helper-products/alpha-vault/whitelist-and-access">
+    Who can deposit and how much.
+  </Card>
+</CardGroup>

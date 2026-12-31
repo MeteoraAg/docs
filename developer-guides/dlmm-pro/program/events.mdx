@@ -1,8 +1,7 @@
 ---
 title: "DLMM Pro Program Events"
 sidebarTitle: "Events"
-description: "Events emitted by the DLMM Pro program, with fields and types for pool, swap, position, limit order and reward flows, and how to decode them from a transaction."
-llmsDescription: "Reference for the 33 events in the DLMM Pro IDL (release 0.2.0). Explains Anchor event CPI delivery through inner instructions, the two events emitted as program logs (EvtClaimProtocolFee and EvtInitializeBitmapExtension), the event authority account, per-family field tables for pool and config (including EvtSetCircuitBreaker), EvtSwap and EvtPoolUpdate, tick array and oracle, position, limit order and reward events, nested parameter types, the 8-byte event discriminator of every event, a Meaning for every field of every event and nested type, the instruction or instructions that emit each event, an Indexing Notes section (price and liquidity reconstruction, state changes that emit no event, swap attribution, fee fields, limit order fills, log truncation), and a TypeScript example that decodes events with Anchor's BorshCoder events decoder and EventParser using DlmmProIDL and DlmmProTypes from @meteora-ag/dlmm-pro-sdk."
+description: "Every DLMM Pro event with its fields and types for pools, swaps, positions, limit orders and rewards, and how to decode it from a transaction."
 ---
 
 The program emits 33 events, defined in the IDL (`DlmmProIDL`). Use this page to build indexers, analytics and monitoring from transaction data.
@@ -57,52 +56,85 @@ Tick arrays created inside `open_position`, `expand_position` or `open_limit_ord
 
 ## Reading Events
 
-The example decodes both kinds from one transaction. It uses the exported `DlmmProIDL` and `DlmmProTypes` with `@coral-xyz/anchor` 0.32.
+The example decodes both kinds from one transaction with the event decoders the SDK exports.
 
 ```typescript
-import { Connection } from "@solana/web3.js";
-import { EventParser, Program, utils } from "@coral-xyz/anchor";
-import { DlmmProIDL, type DlmmProTypes } from "@meteora-ag/dlmm-pro-sdk";
+import {
+  createSolanaRpc,
+  getBase58Encoder,
+  getBase64Encoder,
+  signature as toSignature,
+  type ReadonlyUint8Array,
+  type Signature,
+} from "@solana/kit";
+import * as sdk from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
-const program = new Program<DlmmProTypes>(DlmmProIDL as DlmmProTypes, {
-  connection,
-});
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
 
 // First 8 bytes of every Anchor event CPI instruction
-const EVENT_IX_TAG = Buffer.from("e445a52e51cb9a1d", "hex");
+const EVENT_IX_TAG = "e445a52e51cb9a1d";
 
-async function readEvents(signature: string) {
-  const tx = await connection.getParsedTransaction(signature, {
-    commitment: "confirmed",
-    maxSupportedTransactionVersion: 0,
-  });
+// The event's discriminator starts at `offset`, its fields follow
+function decodeEvent(data: ReadonlyUint8Array, offset: number) {
+  const bytes = data.slice(offset);
+  const name = sdk.DlmmProEvent[sdk.identifyDlmmProEvent(bytes)]!;
+  const decoders = sdk as unknown as Record<
+    string,
+    () => { decode(bytes: ReadonlyUint8Array): unknown }
+  >;
+  const getDecoder = decoders[`get${name}EventDecoder`]!;
+  return { name, data: getDecoder().decode(bytes) };
+}
+
+async function readEvents(signature: Signature) {
+  const tx = await rpc
+    .getTransaction(signature, {
+      commitment: "confirmed",
+      encoding: "json",
+      maxSupportedTransactionVersion: 1,
+    })
+    .send();
   if (!tx?.meta) throw new Error(`Transaction ${signature} not found`);
 
-  const events: { name: string; data: any }[] = [];
+  const keys = [
+    ...tx.transaction.message.accountKeys,
+    ...(tx.meta.loadedAddresses?.writable ?? []),
+    ...(tx.meta.loadedAddresses?.readonly ?? []),
+  ];
+  const events: ReturnType<typeof decodeEvent>[] = [];
 
   // Event CPI: inner instructions that call the program itself
   for (const inner of tx.meta.innerInstructions ?? []) {
     for (const ix of inner.instructions) {
-      if (!("data" in ix) || !ix.programId.equals(program.programId)) continue;
-      const data = utils.bytes.bs58.decode(ix.data);
-      if (!data.subarray(0, 8).equals(EVENT_IX_TAG)) continue;
-      const event = program.coder.events.decode(
-        utils.bytes.base64.encode(data.subarray(8)),
-      );
-      if (event) events.push(event);
+      if (keys[ix.programIdIndex] !== sdk.DLMM_PRO_PROGRAM_ADDRESS) continue;
+      const data = getBase58Encoder().encode(ix.data);
+      const tag = Buffer.from(data.slice(0, 8)).toString("hex");
+      if (tag === EVENT_IX_TAG) events.push(decodeEvent(data, 8));
     }
   }
 
-  // Log events: "Program data:" lines
-  const parser = new EventParser(program.programId, program.coder);
-  events.push(...parser.parseLogs(tx.meta.logMessages ?? []));
+  // Log events: "Program data:" lines written while DLMM Pro is executing
+  const stack: string[] = [];
+  for (const line of tx.meta.logMessages ?? []) {
+    const invoke = /^Program (\w+) invoke \[\d+\]$/.exec(line);
+    if (invoke) stack.push(invoke[1]!);
+    else if (/^Program \w+ (success|failed)/.test(line)) stack.pop();
+    else if (
+      line.startsWith("Program data: ") &&
+      stack.at(-1) === sdk.DLMM_PRO_PROGRAM_ADDRESS
+    ) {
+      const data = getBase64Encoder().encode(line.slice("Program data: ".length));
+      events.push(decodeEvent(data, 0));
+    }
+  }
 
   return events;
 }
+
+console.log(await readEvents(toSignature(process.env.SIGNATURE!)));
 ```
 
-Each decoded event has `name` and `data`. Event and field names are camel case in the TypeScript coder (`evtSwap`, `currentSqrtPrice`) and as in the IDL in the tables below.
+Each decoded event has `name` and `data`. Field names are camel case in TypeScript (`preSqrtPrice`) and as in the IDL in the tables below.
 
 ## Pool and Config Events
 
@@ -175,7 +207,7 @@ Emitted by `set_pool_status` when an operator changes the pool status. Indexers 
 | --- | --- | --- |
 | `pool` | `Pubkey` | Address of the pool account the event is about. |
 | `signer` | `Pubkey` | Signer of the instruction, an operator with the permission the instruction needs. It needs the SetPoolStatus permission. |
-| `status` | `u16` | The new status bitmask, which replaces the old one. A set bit disables an action: bit 0 disables swaps and bit 1 disables adding liquidity. Removing liquidity cannot be disabled. |
+| `status` | `u16` | The new status bitmask, which replaces the old one. A set bit disables an action: bit 0 disables swaps and bit 1 disables adding liquidity. A pool status cannot disable removing liquidity. |
 
 ### EvtSetCircuitBreaker
 
@@ -252,7 +284,7 @@ Emitted by every successful `swap` and by a `swap_partial_fill` that transfers t
 
 ### EvtPoolUpdate
 
-Emitted by a `swap_partial_fill` that transfers no token, instead of `EvtSwap`. That happens when the call moves the price through a range without liquidity up to `tick_id_limit` without filling any input, and when a best-effort fill stops short without filling anything, for example because a tick array with liquidity before `tick_id_limit` was not passed. In the second case `pre_tick_id` equals `post_tick_id` and `pre_sqrt_price` equals `post_sqrt_price`. A `swap_partial_fill` whose price already reached `tick_id_limit` leaves the pool untouched and emits no event. Indexers use `EvtSwap` to detect trades and compare the pre and post fields of this event to detect a price move.
+Emitted by a `swap_partial_fill` that transfers no token, instead of `EvtSwap`. When the swap stopped without changing the price, the pre and post fields are equal. A `swap_partial_fill` whose price already reached `tick_id_limit` leaves the pool untouched and emits no event. Indexers use `EvtSwap` to detect trades and compare the pre and post fields of this event to detect a price change.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -347,7 +379,7 @@ Emitted by `close_position` after the position account is closed and its NFT is 
 
 ### EvtAddLiquidity
 
-Emitted by `add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` after the deposit. The event does not say which of the three ran, so read the discriminator of the parent instruction. In every case `bitmap` selects range slots and `liquidities` lists one amount per set bit in ascending slot order. For `add_liquidity` they are the arguments. For `add_liquidity_by_weight` each entry is the `multiplier` times the `u8` weight of its slot. For `add_liquidity_imbalance` the bitmap has exactly one bit, the `index` argument, and the single entry is the liquidity the program derived from the two maximum amounts, the smaller of the two results. Indexers use it to track the liquidity of each slot.
+Emitted by `add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` after the deposit. The event does not say which of the three ran, so read the discriminator of the parent instruction. In every case `bitmap` selects range slots and `liquidities` lists one amount per set bit in ascending slot order. For `add_liquidity` they are the arguments. For `add_liquidity_by_weight` each entry is the `multiplier` times the `u8` weight of its slot. For `add_liquidity_imbalance` the bitmap has exactly one bit, the `index` argument, and the single entry is the liquidity the program derived from the maximum amounts, each capped at the signer's token balance and net of any transfer fee. When both sides give a result, it is the smaller one. Indexers use it to track the liquidity of each slot.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -653,7 +685,7 @@ The tables above give the fields. These notes cover what an indexer needs beyond
 ### Reconstructing Pool Price and Liquidity
 
 - Start from `EvtInitializePool`. The pool begins at `initial_sqrt_price` (Q64.64, atoms of token Y per atom of token X). Its current tick id is the highest tick id whose price is at or below that price, which the SDK helper `tickIdFromSqrtPrice` computes.
-- After that, take the price and tick from the latest `EvtSwap` or `EvtPoolUpdate`: `post_sqrt_price` and `post_tick_id`. Use `post_tick_id` as the tick id instead of recomputing it from the price, because right after a swap crosses a tick the pool records the tick below it. The UI price is the square of `post_sqrt_price` divided by 2 to the power 128, times 10 to the power of the difference between the X and Y decimals.
+- After that, take the price and tick from the latest `EvtSwap` or `EvtPoolUpdate`: `post_sqrt_price` and `post_tick_id`. Use `post_tick_id` as the tick id instead of recomputing it from the price, because when the price stops exactly on a tick the pool can record the tick below it. The UI price is the square of `post_sqrt_price` divided by 2 to the power 128, times 10 to the power of the difference between the X and Y decimals.
 - `EvtAddLiquidity`, `EvtRemoveLiquidity` and `EvtClaimFee` carry `current_sqrt_price`, the price when the instruction ran, so they give extra price samples between swaps. No other event moves the price.
 - Pool liquidity is the sum of the liquidity of every position slot whose range holds the current tick id, meaning `tick_lower_id` is at or below it and `tick_upper_id` is above it. Limit orders do not count toward it.
 - Keep the liquidity of every slot per position. Slots come from `EvtOpenPosition` (slot `i` is element `i` of `tick_ranges`), grow with `EvtExpandPosition` (new ranges are appended) and shrink with `EvtRemovePosition` (the bits of `bitmap` name the removed slots, and the others shift down in order). Add each `liquidities` entry of `EvtAddLiquidity` to the slot named by the matching bit of `bitmap`, and subtract each entry of `EvtRemoveLiquidity` the same way.

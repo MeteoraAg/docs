@@ -1,90 +1,66 @@
 ---
 title: "DBC Transfer Hook Pools"
 sidebarTitle: "Transfer Hook Pools"
-description: "Learn how DBC supports Token 2022 transfer-hook launches during the bonding-curve phase and how those pools graduate to DAMM v2."
-llmsDescription: "Explains DBC Token 2022 transfer-hook pool behavior. Covers ConfigWithTransferHook, TransferHookPool, transfer_hook_program validation, transfer-hook pool initialization, swap2_with_transfer_hook, transfer-hook fee claims, remaining account slices, transfer-hook event variants, mint authority rules, hook revocation when the curve completes, and DAMM v2 migration."
+description: "Run your own transfer hook program on every transfer while a token trades on the bonding curve, then graduate it without the hook."
+keywords: ["Token-2022", "allowlist token", "transfer restrictions"]
 ---
 
-Transfer-hook pools are Token 2022 DBC launches where the base mint has an active transfer hook during bonding-curve trading.
+A transfer hook is your own program that Token 2022 calls on every transfer of a token. In a DBC launch it can check or record every transfer while the token trades on the curve, for example to enforce an allowlist. When the curve completes, DBC removes the hook for good.
 
-Use this path when a launch needs token-transfer logic during the DBC phase, such as allowlist checks or transfer accounting that lives in a separate transfer-hook program. The hook is a pre-migration feature. When the curve completes, DBC revokes the transfer-hook program and transfer-hook authority from the base mint so the token can graduate to DAMM v2 liquidity.
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  move["Buy, sell or<br/>wallet transfer"] --> token["Token 2022<br/>moves the token"]
+  token -- "calls on every transfer" --> hook{"Your hook program<br/>checks the transfer"}
+  hook -- "accepts" --> done["The transfer<br/>goes through"]
+  hook -- "rejects" --> fail["The whole<br/>transaction fails"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
+  class hook accent
+  class done violet
+```
 
-## Account Model
+## Hook Lifecycle
 
-Transfer-hook launches use separate account discriminators while keeping the same core config and pool fields.
+A token opens at a 30 SOL market cap, raises 61.22 SOL and uses an allowlist hook:
 
-| Account | What It Stores |
-| --- | --- |
-| `ConfigWithTransferHook` | A `PoolConfig` plus the executable `transfer_hook_program` configured by the partner. |
-| `TransferHookPool` | A `PoolState` for the launched pool. It has the same fields as a standard `VirtualPool`, but a different discriminator. |
+| Moment | SOL raised | Hook |
+| --- | --- | --- |
+| Pool created | 0 | Set on the token |
+| Every buy, sell and wallet transfer during the curve | 0 to 61.22 | Runs on each transfer |
+| The buy that completes the curve | 61.22 | Removed for good |
+| DAMM v2 trading | | No hook, no custom rules |
 
-The TypeScript SDK's state service fetches both account families. `client.state.getPoolConfig`, `getPoolConfigs`, `getPool`, and pool list helpers return normalized config and pool shapes for both standard and transfer-hook accounts.
+Nobody can swap the hook program for another during the curve.
 
 ## Launch Rules
 
-| Rule | Behavior |
+| Rule | Requirement |
 | --- | --- |
-| Base token type | Transfer-hook configs must use `Token2022`. |
-| Migration target | Use DAMM v2. DAMM v1 does not support Token 2022 launches. |
-| Transfer hook program | Must be executable and cannot be the DBC program, SPL Token program, Token 2022 program, or the default pubkey. |
-| Config instruction | Use `create_config_with_transfer_hook`, or the SDK's `client.partner.createConfigWithTransferHook`. |
-| Pool instruction | Use `initialize_virtual_pool_with_token2022_transfer_hook`, or the SDK's `client.creator.createPoolWithTransferHook`. |
-| Transfer hook authority | DBC initializes the base mint with the pool authority as transfer-hook authority. |
-| Mint authority options | `CreatorUpdateAndMintAuthority` and `PartnerUpdateAndMintAuthority` are only valid for transfer-hook configs. Standard configs reject those options. |
-| Quote mint transfer fee | A transfer-hook config cannot use a quote mint with a non-zero transfer fee or a live transfer fee config authority. `create_config_with_transfer_hook` rejects that mint. `create_config2` can accept it, and that instruction does not take a transfer hook program. Pool initialization on the transfer-hook path rejects the mint at any config version. |
+| Token | Token 2022 |
+| Hook program | Already deployed, and not DBC or a token program |
+| Where it is set | In the config, so every launch from it uses the same program |
+| Transfer fee | [None](/core-products/dbc/token-2022-support#rules-for-transfer-fee-launches), on the launched token or on the quote token |
+| Mint authority | Optional, for the creator or the partner. Only hook launches can keep it. |
 
-## Trading
+<Warning>
+  A hook that rejects a transfer also rejects the buy or sell behind it. Whoever can upgrade your hook program can change that rule during the curve, so buyers have to trust them. A creator or partner that keeps mint authority can mint more tokens at any time, also after graduation.
+</Warning>
 
-Transfer-hook pools must use the transfer-hook swap path.
+## Trading App Support
 
-| Pool Type | Swap Path |
-| --- | --- |
-| Standard `VirtualPool` | `swap` or `swap2`; SDK: `client.pool.swap` or `client.pool.swap2`. |
-| `TransferHookPool` | `swap2_with_transfer_hook`; SDK: `client.pool.swap2WithTransferHook`. |
+A hook pool needs a different swap than a standard DBC pool. Check that the apps your buyers use support it before you launch.
 
-`swap2_with_transfer_hook` supports the same swap modes as `swap2`: exact in, partial fill, and exact out. It also accepts `TransferHookAccountsInfo`, which describes how the remaining accounts are sliced for the transfer-hook CPI.
+- Wallets, bots and aggregators have to support DBC hook pools. A standard DBC swap fails on them.
+- The DBC SDK has its own swap and fee claim functions for hook pools.
 
-| Remaining Account Slice | Use |
-| --- | --- |
-| `TransferHookBase` | Extra accounts for base-token transfers between the user and the pool. |
-| `TransferHookBaseReferral` | Extra accounts for referral transfers when referral fees are paid in the base token. |
+## Next Steps
 
-If a transfer-hook pool is sent through a standard swap instruction, the program returns `PoolTypeMismatch`. If transfer-hook remaining accounts are missing, malformed, duplicated, or use the wrong slice type, the transfer fails before token movement.
-
-## Fee Claims
-
-Transfer-hook pools also use transfer-hook-aware trading fee claim paths.
-
-| Claim Type | Program Instruction | SDK Method |
-| --- | --- | --- |
-| Partner trading fees | `claim_trading_fee2` | `client.partner.claimPartnerTradingFee2` |
-| Creator trading fees | `claim_creator_trading_fee2` | `client.creator.claimCreatorTradingFee2` |
-
-For standard pools, use `claim_trading_fee` / `claim_creator_trading_fee`, or the SDK's `claimPartnerTradingFee`, `claimPartnerTradingFeeToReceiver`, `claimCreatorTradingFee`, and `claimCreatorTradingFeeToReceiver` methods.
-
-## Completion And Migration
-
-Transfer hooks are active only while the pool is trading on the bonding curve.
-
-When a transfer-hook pool reaches the configured migration quote threshold, DBC:
-
-1. Marks the curve complete.
-2. Moves the pool to `PostBondingCurve` when locked vesting is configured, or `LockedVesting` otherwise.
-3. Revokes the transfer-hook program id and transfer-hook authority from the base mint.
-4. Emits `EvtCurveCompleteWithTransferHook`.
-
-After that, the pool follows the normal DAMM v2 migration flow. The migrated DAMM v2 pool receives a Token 2022 mint without an active transfer hook.
-
-## Events
-
-Indexers should handle the transfer-hook-specific event variants.
-
-| Event | Use |
-| --- | --- |
-| `EvtCreateConfigV2WithTransferHook` | Index transfer-hook configs and their `transfer_hook_program`. |
-| `EvtInitializePoolWithTransferHook` | Index transfer-hook pool creation. |
-| `EvtSwap2WithTransferHook` | Track transfer-hook swaps, quote progress, fees, and partial fills. |
-| `EvtSwap3WithTransferHook` | Read `included_transfer_fee_amount_in` and `excluded_transfer_fee_amount_out` for the same swap. |
-| `EvtCurveCompleteWithTransferHook` | Mark transfer-hook pool completion and hook revocation. |
-
-See [DBC Program Events](/developer-guides/dbc/program/events) for the full event table.
+<CardGroup cols={2}>
+  <Card title="Transfer Hooks in the SDK" icon="code" iconType="solid" href="/developer-guides/dbc/typescript-sdk/transfer-hooks">
+    Create a hooked config and pool, swap and claim from TypeScript.
+  </Card>
+  <Card title="Graduation" icon="graduation-cap" iconType="solid" href="/core-products/dbc/graduation">
+    What happens after the hook is removed.
+  </Card>
+</CardGroup>

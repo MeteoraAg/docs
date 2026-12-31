@@ -1,28 +1,25 @@
 ---
 title: "Zap Program Accounts"
 sidebarTitle: "Accounts"
-description: "Understand Zap accounts, ledger PDA seeds, supported downstream program constants, route discriminators, and IDL parameter types."
-llmsDescription: "Explains the Zap program account model from the local Anchor source and bundled IDL. Covers the UserLedger PDA, ledger fields, supported DAMM v2, DLMM, DLMM Pro, and Jupiter route constants, zap-out discriminators and the amount offsets Zap derives, StrategyType, ZapOutParameters, DlmmProZapInParameters with position ranges and leftover ranges, DlmmProCrossedLimitOrderParameters and FeeLimit, the DLMM and DLMM Pro RemainingAccountsInfo types, downstream accounts, token-account requirements, and TypeScript SDK PDA helpers."
+description: "Derive the ledger address, read its fields and look up the parameter types and swap discriminators Zap accepts."
 ---
 
-<Note>
-  This page summarizes the `zap` account model from the local Anchor source and bundled IDL. For exact layouts, use the published IDL and generated TypeScript types exported by `@meteora-ag/zap-sdk`.
-</Note>
+Zap owns one account type, the `UserLedger`. Everything else it reads or writes belongs to DAMM v2, DLMM or DLMM Pro. This page lists the addresses, the ledger fields and the parameter types. For exact layouts, use the IDL and the types exported by `@meteora-ag/zap-sdk`.
 
 ## Address Map
 
 | Address | How it is chosen | Use |
 | --- | --- | --- |
 | `UserLedger` | PDA from `["user_ledger", owner]` | Temporary per-user state used by zap-in flows to record token A/B or token X/Y balances before the Zap instruction adds liquidity. |
-| DAMM v2 `Pool` | Existing `cp-amm` pool account | Read by `zap_in_damm2` to calculate liquidity, detect surplus, and perform an internal DAMM v2 `swap2` when needed. |
+| DAMM v2 `Pool` | Existing `cp-amm` pool account | Read by `zap_in_damm2` to calculate liquidity, detect surplus and perform an internal DAMM v2 `swap2` when needed. |
 | DAMM v2 position | Existing position account derived from the position NFT mint | Receives liquidity during `zap_in_damm2`. Zap does not create the DAMM v2 position. |
-| DLMM `LbPair` | Existing DLMM pair account | Read by DLMM zap-in instructions to derive token mints, reserves, active bin, bin step, and rebalance parameters. |
+| DLMM `LbPair` | Existing DLMM pair account | Read by DLMM zap-in instructions to derive token mints, reserves, active bin, bin step and rebalance parameters. |
 | DLMM position | Existing or new position account | Existing positions are rebalanced by `zap_in_dlmm_for_initialized_position`; uninitialized signer accounts are created by `zap_in_dlmm_for_uninitialized_position`. |
-| DLMM Pro `Pool` | Existing DLMM Pro pool account | Read by `zap_in_dlmm_pro` and `dlmm_pro_crossed_limit_order` for the pool tick, tick spacing, and token mints. |
+| DLMM Pro `Pool` | Existing DLMM Pro pool account | Read by `zap_in_dlmm_pro` and `dlmm_pro_crossed_limit_order` for the pool tick, tick spacing and token mints. |
 | DLMM Pro position | New position account derived from a new position NFT mint | Opened by `zap_in_dlmm_pro` with the given tick ranges. Zap does not add to an existing DLMM Pro position. |
 | DLMM Pro limit order | New limit order account derived from a new limit order NFT mint | Created by `dlmm_pro_crossed_limit_order` when what the swap leaves is placed as an order. |
-| User token accounts | Associated token accounts for pool tokens | Source balances for zap-in, zap-out, and crossed limit order flows. SDK builders create ATAs idempotently. |
-| Downstream event authorities | DAMM v2, DLMM, or DLMM Pro event authority PDAs | Required by downstream DAMM v2, DLMM, and DLMM Pro CPI calls. Zap emits its own [event](/developer-guides/zap/program/events) as a program log and has no event authority. |
+| User token accounts | Associated token accounts for pool tokens | Source balances for zap-in, zap-out and crossed limit order flows. SDK builders create ATAs idempotently. |
+| Downstream event authorities | DAMM v2, DLMM or DLMM Pro event authority PDAs | Required by downstream DAMM v2, DLMM and DLMM Pro CPI calls. Zap emits its own [event](/developer-guides/zap/program/events) as a program log and has no event authority. |
 
 ## PDA Seeds
 
@@ -34,18 +31,18 @@ llmsDescription: "Explains the Zap program account model from the local Anchor s
 | `deriveDlmmEventAuthority()` | `["__event_authority"]` under DLMM | Passed to DLMM event-CPI instructions. |
 | `deriveDlmmProEventAuthority()` | `["__event_authority"]` under DLMM Pro | Passed to DLMM Pro event-CPI instructions. |
 
-The DLMM Pro pool authority, position, limit order, NFT account, and tick array addresses come from the helpers of `@meteora-ag/dlmm-pro-sdk`. See the [DLMM Pro accounts](/developer-guides/dlmm-pro/program/accounts).
+The DLMM Pro pool authority, position, limit order, NFT account and tick array addresses come from the helpers of `@meteora-ag/dlmm-pro-sdk`. See the [DLMM Pro accounts](/developer-guides/dlmm-pro/program/accounts).
 
 ## Program Constants
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `ZAP_PROGRAM_ID` | `zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz` | Zap program address. |
-| `DAMM_V2_PROGRAM_ID` | `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` | Supported DAMM v2 program for zap in/out. |
-| `DLMM_PROGRAM_ID` | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | Supported DLMM program for zap in/out. |
-| `DLMM_PRO_PROGRAM_ID` | `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` | Supported DLMM Pro program for zap in/out and crossed limit orders. |
-| `JUP_V6_PROGRAM_ID` | `JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4` | Supported Jupiter V6 program for zap out. |
-| `MEMO_PROGRAM_ID` | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` | Passed to DLMM CPI flows and to the DLMM Pro swap of a crossed limit order. |
+| `ZAP_PROGRAM_ADDRESS` | `zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz` | Zap program address. |
+| `DAMM_V2_PROGRAM_ADDRESS` | `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG` | Supported DAMM v2 program for zap in/out. |
+| `DLMM_PROGRAM_ADDRESS` | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | Supported DLMM program for zap in/out. |
+| `DLMM_PRO_PROGRAM_ADDRESS` | `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` | Supported DLMM Pro program for zap in/out and crossed limit orders. |
+| `JUP_V6_PROGRAM_ADDRESS` | `JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4` | Supported Jupiter V6 program for zap out. |
+| `MEMO_PROGRAM_ADDRESS` | `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` | Passed to DLMM CPI flows and to the DLMM Pro swap of a crossed limit order. |
 | `MAX_BASIS_POINT` | `10_000` | Basis-point denominator used by program math. |
 | `USER_LEDGER_PREFIX` | `user_ledger` | Ledger PDA seed prefix. |
 
@@ -69,13 +66,28 @@ DAMM v2 `swap` and DLMM Pro `swap` share a discriminator, so the whitelist match
 
 ## UserLedger
 
-`UserLedger` is a zero-copy account. The SDK initializes it before zap-in and closes it during cleanup.
+`UserLedger` is a zero-copy account of 56 bytes, at the PDA `["user_ledger", owner]`. There is one per owner. The SDK creates it before a zap in and closes it in the cleanup step.
 
-| Field | Type | Use |
+| Field | Type | Meaning |
 | --- | --- | --- |
-| `owner` | `Pubkey` | User that owns the ledger. Instructions require this signer through `has_one = owner`. |
-| `amount_a` | `u64` | Token A amount for DAMM v2 or token X amount for DLMM and DLMM Pro. |
-| `amount_b` | `u64` | Token B amount for DAMM v2 or token Y amount for DLMM and DLMM Pro. |
+| `owner` | `Pubkey` | Wallet that owns the ledger. Ledger and zap in instructions need its signature |
+| `amount_a` | `u64` | Token A (DAMM v2) or token X (DLMM and DLMM Pro) that the next zap in may deposit, in the token's smallest unit |
+| `amount_b` | `u64` | Token B or token Y that the next zap in may deposit, in the token's smallest unit |
+
+A zap in lowers both amounts by what left your token accounts, so what it could not deposit stays recorded until you set it again or close the ledger.
+
+Read it with the SDK:
+
+```typescript
+import { address, createSolanaRpc } from "@solana/kit";
+import { deriveLedgerAccount, fetchMaybeUserLedger } from "@meteora-ag/zap-sdk";
+
+const rpc = createSolanaRpc(process.env.RPC_URL!);
+const owner = address(process.argv[2]!);
+
+const ledger = await fetchMaybeUserLedger(rpc, await deriveLedgerAccount(owner));
+console.log(ledger.exists ? ledger.data : "This wallet has no ledger");
+```
 
 ## ZapOutParameters
 
@@ -89,11 +101,20 @@ DAMM v2 `swap` and DLMM Pro `swap` share a discriminator, so the whitelist match
 
 ## DLMM StrategyType
 
-| Variant | Use |
+| Variant | Program behavior |
 | --- | --- |
-| `Spot` | Even distribution around the selected bin range. |
-| `Curve` | Curved distribution around the active bin. |
-| `BidAsk` | Bid-ask style distribution across the selected bin range. |
+| `Spot` | Token Y is divided evenly across the Y-side bins. Token X is weighted by inverse bin price across the X-side bins. |
+| `Curve` | Liquidity is concentrated toward the active area. The slope terms are negative on each side and integer division rounds amounts down. |
+| `BidAsk` | Liquidity is weighted toward the range edges. The slope terms are positive on each side, except single-bin ranges, which use the single-bin formula. |
+
+Each side spreads its own amount, so unequal amounts give sides of different height, and a range entirely on one side of the active bin takes only that token. The computed signed parameters are passed to DLMM as absolute `u64` values plus a bit flag that marks which of `x0`, `y0`, `delta_x` or `delta_y` is negative.
+
+`favor_x_in_active_id` picks the side of the active bin when the range crosses it. Offsets are from the active bin.
+
+| `favor_x_in_active_id` | Y side ends at | X side starts at |
+| --- | --- | --- |
+| `true` | `-1` | `0` |
+| `false` | `0` | `1` |
 
 The TypeScript SDK maps `@meteora-ag/dlmm` `StrategyType` values into the Zap IDL enum before building DLMM zap-in instructions.
 
@@ -176,25 +197,26 @@ The IDL has one `RemainingAccountsInfo` type per downstream program, named by it
 | `dlmm::dlmm::types::RemainingAccountsInfo` | `zap_in_dlmm_for_initialized_position`, `zap_in_dlmm_for_uninitialized_position` | `TransferHookX`, `TransferHookY`, `TransferHookReward`, `TransferHookMultiReward`, `TransferHookReferral` |
 | `dlmm_pro::dlmm_pro::types::RemainingAccountsInfo` | `zap_in_dlmm_pro`, `dlmm_pro_crossed_limit_order` | `TransferHookX`, `TransferHookY`, `TransferHookReferral`, `TransferHookReward` |
 
-DLMM zap-in and zap-out flows are remaining-account-heavy. Use SDK helpers such as `getDlmmRemainingAccounts` and `getBinArraysRequiredByPositionRange` rather than hand-ordering account metas unless you are writing a low-level client. For DLMM Pro, use `getDlmmProZapInTickArrays`, `getDlmmProTickArraysForSwap`, `getDlmmProDepositTransferHookAccounts`, and `getDlmmProSwapTransferHookAccounts`.
+DLMM zap-in and zap-out flows are remaining-account-heavy. Use SDK helpers such as `getDlmmRemainingAccounts` and `getBinArraysRequiredByPositionRange` rather than hand-ordering account metas unless you are writing a low-level client. For DLMM Pro, use `getDlmmProZapInTickArrays`, `getDlmmProTickArraysForSwap`, `getDlmmProDepositTransferHookAccounts` and `getDlmmProSwapTransferHookAccounts`.
 
 ## Account Notes
 
 | Flow | Important accounts |
 | --- | --- |
-| DAMM v2 zap in | Pool, position, position NFT token account, token vaults, token mints, token programs, DAMM v2 pool authority, DAMM v2 event authority, and any remaining accounts required by the pool. |
-| DLMM initialized zap in | LbPair, existing position, optional bin array bitmap extension, user token X/Y accounts, reserves, token mints, token programs, memo program, event authority, bin arrays, and transfer-hook accounts when required. |
+| DAMM v2 zap in | Pool, position, position NFT token account, token vaults, token mints, token programs, DAMM v2 pool authority, DAMM v2 event authority and any remaining accounts required by the pool. |
+| DLMM initialized zap in | LbPair, existing position, optional bin array bitmap extension, user token X/Y accounts, reserves, token mints, token programs, memo program, event authority, bin arrays and transfer-hook accounts when required. |
 | DLMM uninitialized zap in | Same as initialized zap in, but `position` must be an uninitialized signer and Zap calls DLMM `initialize_position2` before rebalancing. |
-| DLMM Pro zap in | Pool, pool authority, a new position NFT mint that signs, its NFT account and position, optional tick array bitmap extension, user token X/Y accounts, reserves, token mints, token programs, the NFT token program, system and associated token programs, DLMM Pro event authority, transfer-hook accounts when required, and tick arrays. |
-| DLMM Pro crossed limit order | Pool, pool authority, a new limit order NFT mint that signs, its NFT account and limit order, optional tick array bitmap extension, user token X/Y accounts, reserves, token mints, oracle, token programs, the NFT token program, system, associated token, and memo programs, DLMM Pro event authority, transfer-hook accounts when required, the swap tick arrays, and the order tick array last. |
-| Zap out | User input token account, whitelisted downstream program, and the exact remaining-account list expected by the downstream swap instruction. |
+| DLMM Pro zap in | Pool, pool authority, a new position NFT mint that signs, its NFT account and position, optional tick array bitmap extension, user token X/Y accounts, reserves, token mints, token programs, the NFT token program, system and associated token programs, DLMM Pro event authority, transfer-hook accounts when required and tick arrays. |
+| DLMM Pro crossed limit order | Pool, pool authority, a new limit order NFT mint that signs, its NFT account and limit order, optional tick array bitmap extension, user token X/Y accounts, reserves, token mints, oracle, token programs, the NFT token program, system, associated token and memo programs, DLMM Pro event authority, transfer-hook accounts when required, the swap tick arrays and the order tick array last. |
+| Zap out | User input token account, whitelisted downstream program and the exact remaining-account list expected by the downstream swap instruction. |
 
 ## Account Handling Notes
 
 | Note | Guidance |
 | --- | --- |
 | Ledger accounts are temporary | Close the ledger after zap-in cleanup to recover rent and avoid stale balances. |
-| Zap out uses balance deltas | Read `pre_user_token_balance` before the upstream claim, withdraw, or transfer action. |
+| Zap out uses balance deltas | Read `pre_user_token_balance` before the upstream claim, withdraw or transfer action. |
+| Transfer fees | Zap in math uses the amounts after the current epoch's Token 2022 transfer fee. SPL Token mints and mints without the extension have a fee of `0`. |
 | Payload amount is overwritten | Build the downstream payload with a placeholder amount. Zap finds the amount field for the route itself. |
 | Token 2022 may add accounts | DLMM and DLMM Pro transfer-hook mints require extra remaining accounts and a matching `RemainingAccountsInfo` slice. |
 | Native SOL is wrapped | SDK builders keep wrapped SOL accounts open until the Zap cleanup stage when needed. |

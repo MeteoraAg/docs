@@ -1,0 +1,324 @@
+---
+title: "Build a Swap App"
+sidebarTitle: "Swap App"
+description: "A React app that connects a wallet, shows a live quote from a DLMM pool and swaps with a slippage limit."
+---
+
+A small web app with a connect button, a live quote and a swap. It has no backend. The wallet signs, and the app sends the transaction through your RPC, so you can try all of it on a local copy of mainnet before you use real money.
+
+<Frame>
+  <img src="/developer-guides/assets/swap-app.png" alt="The swap app after a confirmed swap of 0.1 SOL to USDC" />
+</Frame>
+
+## Before You Start
+
+You need [Node.js](https://nodejs.org) `20.19` or later, a Solana wallet in your browser and [Surfpool](https://github.com/solana-foundation/surfpool) `1.12.0` or later for the local copy of mainnet.
+
+```bash
+mkdir meteora-swap-app && cd meteora-swap-app
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/dlmm@latest @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-wallet@0.24 @solana/react@8 react@19 react-dom@19
+npm install -D vite@8 typescript @types/node @types/react@19 @types/react-dom@19
+```
+
+Vite reads your RPC endpoint from `.env`. This one is the local copy of mainnet:
+
+```bash .env
+VITE_RPC_URL=http://127.0.0.1:8899
+VITE_RPC_WS_URL=ws://127.0.0.1:8900
+```
+
+```json tsconfig.json
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  }
+}
+```
+
+Create these files in the same folder. The ones that start with `src/` go in a folder named `src`.
+
+## Connect the Wallet and the RPC
+
+One client holds both. `walletSigner` finds every wallet that supports the Wallet Standard and makes the connected one the signer.
+
+```typescript src/client.ts
+import { createClient } from "@solana/kit";
+import { solanaRpc } from "@solana/kit-plugin-rpc";
+import { walletSigner } from "@solana/kit-plugin-wallet";
+
+// The connected wallet pays for and signs every transaction
+export const client = createClient()
+  .use(walletSigner({ chain: "solana:mainnet" }))
+  .use(
+    solanaRpc({
+      rpcUrl: import.meta.env.VITE_RPC_URL,
+      rpcSubscriptionsUrl: import.meta.env.VITE_RPC_WS_URL,
+      transactionConfig: { version: 0 }, // more wallets sign version 0 than version 1
+    }),
+  );
+```
+
+## Quote and Swap
+
+`getQuote` reloads the pool before each quote. `swap` uses the quote that is on the screen, so the minimum the user saw is the minimum the program enforces.
+
+```typescript src/swap.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { client } from "./client.ts";
+
+const POOL = address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6"); // SOL-USDC
+export const TOKEN_X = { symbol: "SOL", decimals: 9 };
+export const TOKEN_Y = { symbol: "USDC", decimals: 6 };
+const SLIPPAGE_BPS = 50; // 0.5%
+
+const loadPool = DLMM.create(client.rpc, POOL);
+
+export async function getQuote(amount: bigint, swapForY: boolean) {
+  const pool = await loadPool;
+  await pool.refetchStates();
+  const binArrays = await pool.getBinArrayForSwap(swapForY);
+  return { ...pool.swapQuote(amount, swapForY, SLIPPAGE_BPS, binArrays), swapForY };
+}
+
+export type Quote = Awaited<ReturnType<typeof getQuote>>;
+
+// Swaps at the quote on the screen, so the user never gets less than it shows
+export async function swap(quote: Quote, abortSignal: AbortSignal) {
+  const pool = await loadPool;
+  const [inToken, outToken] = quote.swapForY ? [pool.tokenX, pool.tokenY] : [pool.tokenY, pool.tokenX];
+  const { instructions } = await pool.swap({
+    inToken: inToken.publicKey,
+    outToken: outToken.publicKey,
+    inAmount: quote.consumedInAmount,
+    minOutAmount: quote.minOutAmount,
+    lbPair: pool.pubkey,
+    user: client.payer,
+    binArraysPubkey: quote.binArraysPubkey,
+  });
+  const { context } = await client.sendTransaction(instructions, { abortSignal });
+  return context.signature;
+}
+```
+
+<Note>
+  Amounts are in the token's smallest unit: 1 SOL is `1_000_000_000n` and 1 USDC is `1_000_000n`. The app converts them only when it reads the input and when it shows a result.
+</Note>
+
+## Build the Screen
+
+The quote waits until the user stops typing, then refreshes every 10 seconds. A quote that arrives late for an old amount is dropped.
+
+```tsx src/App.tsx
+import { useConnect, useConnectedWallet, useDisconnect, useWallets } from "@solana/kit-plugin-wallet/react";
+import { useAction } from "@solana/react";
+import { useEffect, useState } from "react";
+import { client } from "./client.ts";
+import { getQuote, swap, TOKEN_X, TOKEN_Y, type Quote } from "./swap.ts";
+
+// "1.5" with 9 decimals becomes 1500000000n
+function toUnits(value: string, decimals: number) {
+  const [whole, fraction = ""] = value.split(".");
+  return BigInt(whole + fraction.padEnd(decimals, "0").slice(0, decimals));
+}
+
+function explain(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/insufficient (funds|lamports)/i.test(message)) return "You do not have enough tokens for this swap.";
+  if (message.includes("ExceededAmountSlippageTolerance")) return "The price moved. Check the new quote and try again.";
+  return message.split("\n")[0];
+}
+
+function useQuote(amount: bigint, swapForY: boolean) {
+  const [state, setState] = useState<{ quote?: Quote; error?: string }>({});
+
+  useEffect(() => {
+    setState({});
+    if (amount === 0n) return;
+    let stale = false;
+    const update = () =>
+      getQuote(amount, swapForY).then(
+        (quote) => !stale && setState({ quote }),
+        (error) => !stale && setState({ error: explain(error) }),
+      );
+    const wait = setTimeout(update, 300); // until the user stops typing
+    const refresh = setInterval(update, 10_000);
+    return () => {
+      stale = true;
+      clearTimeout(wait);
+      clearInterval(refresh);
+    };
+  }, [amount, swapForY]);
+
+  return state;
+}
+
+function WalletButton() {
+  const wallets = useWallets(client);
+  const connected = useConnectedWallet(client);
+  const { dispatch: connect } = useConnect(client);
+  const { dispatch: disconnect } = useDisconnect(client);
+
+  if (connected) {
+    const { address } = connected.account;
+    return <button onClick={() => disconnect()}>{`Disconnect ${address.slice(0, 4)}...${address.slice(-4)}`}</button>;
+  }
+  if (wallets.length === 0) return <p>Install a Solana wallet to swap.</p>;
+  return wallets.map((wallet) => (
+    <button key={wallet.name} onClick={() => connect(wallet)}>
+      Connect {wallet.name}
+    </button>
+  ));
+}
+
+export function App() {
+  const connected = useConnectedWallet(client);
+  const [input, setInput] = useState("0.1");
+  const [swapForY, setSwapForY] = useState(true);
+  const [from, to] = swapForY ? [TOKEN_X, TOKEN_Y] : [TOKEN_Y, TOKEN_X];
+
+  const { quote, error: quoteError } = useQuote(toUnits(input, from.decimals), swapForY);
+  const { dispatch: send, data: signature, error: swapError, isRunning } = useAction(
+    (signal, quote: Quote) => swap(quote, signal),
+  );
+  const toText = (amount: bigint) => `${Number(amount) / 10 ** to.decimals} ${to.symbol}`;
+
+  return (
+    <main>
+      <h1>Swap on Meteora</h1>
+      <label>
+        You pay ({from.symbol})
+        <input
+          inputMode="decimal"
+          value={input}
+          onChange={({ target }) => /^\d*\.?\d*$/.test(target.value) && setInput(target.value)}
+        />
+      </label>
+      <button onClick={() => setSwapForY(!swapForY)}>Switch to {to.symbol}</button>
+      <p>You receive: {quote ? toText(quote.outAmount) : "-"}</p>
+      <p>At least: {quote ? toText(quote.minOutAmount) : "-"}</p>
+      <button disabled={!connected || !quote || isRunning} onClick={() => quote && send(quote)}>
+        {isRunning ? "Swapping..." : "Swap"}
+      </button>
+      <WalletButton />
+      {quoteError && <p role="alert">{quoteError}</p>}
+      {swapError !== undefined && <p role="alert">{explain(swapError)}</p>}
+      {signature && !swapError && (
+        <p>
+          Confirmed: <a href={`https://solscan.io/tx/${signature}`}>{signature.slice(0, 8)}...</a>
+        </p>
+      )}
+    </main>
+  );
+}
+```
+
+These three files start the app and give it some style:
+
+```tsx src/main.tsx
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { App } from "./App.tsx";
+import "./style.css";
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
+```
+
+```html index.html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Swap on Meteora</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+```css src/style.css
+body { font-family: system-ui, sans-serif; background: #111; color: #eee; }
+main { max-width: 360px; margin: 10vh auto; padding: 24px; display: grid; gap: 12px; background: #1c1c1c; border-radius: 16px; }
+h1 { margin: 0; font-size: 20px; }
+p { margin: 0; overflow-wrap: anywhere; }
+label { display: grid; gap: 6px; }
+input, button { font: inherit; padding: 12px; border-radius: 10px; border: 1px solid #333; background: #111; color: #eee; }
+button { cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+[role="alert"] { color: #ff7a6b; }
+a { color: #ff8a4c; }
+```
+
+## Run It
+
+Start the local copy of mainnet with the address of your browser wallet. It gives that address 10,000 test SOL:
+
+```bash
+surfpool start --network mainnet --no-deploy --airdrop YOUR_WALLET_ADDRESS
+```
+
+In a second terminal, start the app and open the address it prints:
+
+```bash
+npx vite
+```
+
+Connect your wallet and swap. The app shows the signature when the swap is confirmed.
+
+<Tip>
+  Your wallet looks at mainnet, where this address may be empty, so it can warn that the transaction will fail. The app sends the signed transaction to your local network only.
+</Tip>
+
+## Make It Yours
+
+- **Another pool:** change `POOL`, `TOKEN_X` and `TOKEN_Y` in `src/swap.ts`. Take the address, the symbols and the decimals from the [Data API](/api-reference/dlmm/overview).
+- **Any token pair:** find the pools for the pair and compare quotes, as in [Swap Integration](/developer-guides/build/swap-integration).
+- **Another product:** replace `getQuote` and `swap` with the code from the [DAMM v2](/developer-guides/damm-v2/typescript-sdk/examples#quote-and-swap), [DLMM Pro](/developer-guides/dlmm-pro/typescript-sdk/examples#quote-and-swap) or [DBC](/developer-guides/dbc/typescript-sdk/examples#quote-and-swap) examples. The client and the screen stay the same.
+
+<Visibility for="humans">
+<Prompt description="Let your AI agent build on this app." icon="robot" actions={["copy", "cursor"]}>
+Read `https://docs.meteora.ag/developer-guides/build/swap-app.md` and create the app exactly as shown. Check it with `npx tsc --noEmit` and `npx vite build`. Then change it: [DESCRIBE WHAT YOU WANT]
+
+- Keep `src/client.ts` as the only place that knows about the wallet and the RPC.
+- Take SDK methods from `https://docs.meteora.ag/developer-guides/dlmm/typescript-sdk/examples.md` and from the types in `node_modules/@meteora-ag/dlmm`. Do not guess.
+- Never put a private key in the app. The connected wallet signs.
+- Never swap without the minimum output from the quote.
+</Prompt>
+</Visibility>
+
+## Before You Go Live
+
+- **Use your own RPC provider.** The public mainnet endpoint refuses requests from browsers. Set `VITE_RPC_URL` to your provider and remove `VITE_RPC_WS_URL` if it uses the same host for both.
+- **Protect the RPC key.** Everything in a `VITE_` variable is visible to your users. Limit the key to your domain in the provider's dashboard.
+- **Add a priority fee**, so swaps land when the network is busy. Add `microLamportsPerComputeUnit` to `transactionConfig` in `src/client.ts`.
+- **Show the price impact.** `quote.priceImpact` holds it. Warn the user when a trade is large for the pool.
+
+Run `npx vite build` to get a static site in `dist` that you can host anywhere.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Swap Integration" icon="arrow-right-arrow-left" iconType="solid" href="/developer-guides/build/swap-integration">
+    Compare DLMM and DAMM v2 pools for any pair and take the better quote.
+  </Card>
+  <Card title="DLMM SDK Examples" icon="bolt" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/examples">
+    Add liquidity, limit orders and fee claims to your app.
+  </Card>
+</CardGroup>

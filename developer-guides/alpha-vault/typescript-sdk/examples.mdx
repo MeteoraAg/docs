@@ -1,227 +1,604 @@
 ---
-title: "Alpha Vault TS SDK Examples"
+title: "Alpha Vault TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Explore Alpha Vault TypeScript examples for reading vault state, deposits, withdrawals, claims, fills, Merkle proofs, and authority escrows."
-llmsDescription: "Explains practical examples for the Alpha Vault TypeScript SDK. Covers creating a vault, loading an AlphaVault, reading interaction state, creating permissionless deposits, using Merkle proof deposits, authority-created escrow instructions, Pro Rata withdrawals, remaining quote withdrawals, token claims, fillVault cranking, and Merkle metadata helpers."
+description: "Copy a file, run it: create a vault, deposit, set up a whitelist, fill the vault, take refunds, claim and close."
 ---
 
-These examples use the SDK methods exported by `@meteora-ag/alpha-vault`. The SDK returns unsigned `Transaction` objects or instructions; sign and send them with your wallet adapter, backend signer, or test keypair.
+import Env from "/snippets/sdk/env.mdx";
+import KitToWeb3js from "/snippets/sdk/kit-to-web3js.mdx";
 
-## Create A Vault
+Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. The SDK returns unsigned transactions, which `send` signs and confirms. For every method, see the [SDK Reference](/developer-guides/alpha-vault/typescript-sdk/reference).
 
-Create the pool first, as a customizable pool with `hasAlphaVault` set to `true`. The pool then accepts only the vault derived from the wallet that paid for its creation, so `owner` must be that wallet. The points are absolute slots or timestamps, following the activation type of the pool.
+The files follow one vault from creation to the last claim, so run them in this order. `create-vault.ts` prints a vault address. Pass it to the files that come after it. In these files your wallet is the vault creator and the depositor.
 
-```typescript
-import AlphaVault, { PoolType, WhitelistMode } from "@meteora-ag/alpha-vault";
-import { BN } from "@coral-xyz/anchor";
-import { Connection, PublicKey } from "@solana/web3.js";
+## Setup
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const owner = new PublicKey("POOL_CREATOR_ADDRESS");
-const activationPoint = new BN(1_800_000_000); // activation timestamp of the pool
+If you followed [Getting Started](/developer-guides/alpha-vault/typescript-sdk/getting-started), you already have the project, `.env`, `setup.ts`, `kit.ts`, `create-token.ts`, `create-pool.ts` and `state.ts`. Replace `create-vault.ts` with the one below.
 
-const tx = await AlphaVault.createCustomizableProrataVault(
-  connection,
-  {
-    quoteMint: new PublicKey("QUOTE_MINT"),
-    baseMint: new PublicKey("BASE_MINT"),
-    poolAddress: new PublicKey("POOL_ADDRESS"),
-    poolType: PoolType.DAMMV2,
-    depositingPoint: new BN(0), // deposits open right away
-    startVestingPoint: activationPoint.addn(3_600), // claims start 1 hour after activation
-    endVestingPoint: activationPoint.addn(3_600 + 86_400), // fully unlocked 1 day later
-    maxBuyingCap: new BN(100_000_000_000),
-    escrowFee: new BN(0),
-    whitelistMode: WhitelistMode.Permissionless,
-  },
-  owner,
-  { cluster: "mainnet-beta" },
-);
+In a new folder, install the packages:
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/alpha-vault@latest @meteora-ag/cp-amm-sdk@latest @solana/kit@8 @solana/web3.js@1 @solana/spl-token@0.4 @coral-xyz/anchor@0.31 bn.js@5
+npm install -D tsx typescript @types/node @types/bn.js
 ```
 
-For an FCFS vault, call `createCustomizableFcfsVault` with `maxDepositingCap` and `individualDepositingCap` instead of `maxBuyingCap`. For Merkle-proof or authority-created escrows, set `whitelistMode` to `WhitelistMode.PermissionWithMerkleProof` or `WhitelistMode.PermissionWithAuthority`.
+Save your settings and the shared file that every task imports:
 
-<Note>
-  SDK `1.1.17` removes `createPermissionlessVault`, `createPermissionedVaultWithMerkleProof` and `createPermissionedVaultWithAuthorityFund`, because Alpha Vault release 0.4.2 deprecates vault creation from a config.
-</Note>
+<Env />
 
-## Load A Vault
+```typescript setup.ts
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { Connection, Keypair, sendAndConfirmTransaction, type Signer, type Transaction } from "@solana/web3.js";
 
-```typescript
-import AlphaVault from "@meteora-ag/alpha-vault";
-import { Connection, PublicKey } from "@solana/web3.js";
-
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const vaultAddress = new PublicKey("ALPHA_VAULT_ADDRESS");
-
-const alphaVault = await AlphaVault.create(connection, vaultAddress, {
-  cluster: "mainnet-beta",
+export const connection = new Connection(process.env.RPC_URL!, {
+  commitment: "confirmed",
+  wsEndpoint: process.env.RPC_WS_URL,
 });
-
-console.log(alphaVault.vaultState);
-console.log(alphaVault.vaultPoint);
-```
-
-## Read User State
-
-```typescript
-import AlphaVault from "@meteora-ag/alpha-vault";
-import { PublicKey } from "@solana/web3.js";
-
-const owner = new PublicKey("OWNER_ADDRESS");
-const escrow = await alphaVault.getEscrow(owner);
-const merkleProof = await alphaVault.getMerkleProofForDeposit(owner);
-const state = await alphaVault.interactionState(escrow, merkleProof);
-
-console.log({
-  canDeposit: state.canDeposit,
-  canClaim: state.canClaim,
-  availableQuota: state.availableQuota.toString(),
-  totalClaimable: state.claimInfo.totalClaimable.toString(),
-});
-```
-
-## Deposit
-
-`deposit(maxAmount, owner, merkleProof?)` creates the escrow first when needed for permissionless and Merkle-proof vaults. For `PermissionWithAuthority`, the vault authority must create the escrow before the user can deposit.
-
-```typescript
-import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
-
-const owner = new PublicKey("OWNER_ADDRESS");
-const maxAmount = new BN(1_000_000);
-const merkleProof = await alphaVault.getMerkleProofForDeposit(owner);
-
-const tx = await alphaVault.deposit(maxAmount, owner, merkleProof ?? undefined);
-tx.feePayer = owner;
-```
-
-## Authority-Created Escrows
-
-Use this flow for `WhitelistMode.PermissionWithAuthority`. The vault authority pays rent and creates an escrow with a wallet-specific cap.
-
-```typescript
-import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
-
-const owner = new PublicKey("USER_ADDRESS");
-const vaultAuthority = new PublicKey("VAULT_AUTHORITY");
-const maxCap = new BN(1_000_000);
-
-const tx = await alphaVault.createStakeEscrowByAuthority(
-  maxCap,
-  owner,
-  vaultAuthority,
+export const wallet = Keypair.fromSecretKey(
+  Uint8Array.from(JSON.parse(readFileSync(process.env.KEYPAIR_PATH!, "utf8"))),
 );
-```
 
-For batches, build instructions and place them in your own transaction:
+// Loaded with require, because Node's ES module loader gives this package only as one default object
+const require = createRequire(import.meta.url);
+export const alphaVaultSdk: typeof import("@meteora-ag/alpha-vault") = require("@meteora-ag/alpha-vault");
+export const AlphaVault = alphaVaultSdk.default; // the client class
+export const opt = { cluster: "mainnet-beta" as const };
 
-```typescript
-const instructions = await alphaVault.createMultipleStakeEscrowByAuthorityInstructions(
-  [
-    { address: new PublicKey("USER_1"), maxAmount: new BN(1_000_000) },
-    { address: new PublicKey("USER_2"), maxAmount: new BN(2_000_000) },
-  ],
-  vaultAuthority,
-);
-```
-
-## Withdraw During Deposit Window
-
-`withdraw` is only available for Pro Rata vaults. During the deposit window it withdraws a user's deposit share. After the join window and before the buying window ends, it can withdraw Pro Rata deposit overflow.
-
-```typescript
-import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
-
-const owner = new PublicKey("OWNER_ADDRESS");
-const maxAmount = new BN(500_000);
-
-const tx = await alphaVault.withdraw(maxAmount, owner);
-```
-
-## Withdraw Remaining Quote
-
-After the buying window ends, users can withdraw unused quote once from their escrow.
-
-```typescript
-import { PublicKey } from "@solana/web3.js";
-
-const owner = new PublicKey("OWNER_ADDRESS");
-const tx = await alphaVault.withdrawRemainingQuote(owner);
-```
-
-## Claim Bought Token
-
-Users can claim bought base tokens after the vault's `startVestingPoint`. Claims vest linearly until `endVestingPoint`.
-
-```typescript
-import { PublicKey } from "@solana/web3.js";
-
-const owner = new PublicKey("OWNER_ADDRESS");
-const tx = await alphaVault.claimToken(owner);
-```
-
-## Fill The Vault
-
-`fillVault(payer)` chooses the correct pool-specific fill helper from `vault.poolType`. It returns `null` when no fill transaction should be sent, such as a fully filled vault or a DLMM quote with insufficient liquidity for a partial fill.
-
-```typescript
-import { PublicKey } from "@solana/web3.js";
-
-const payer = new PublicKey("CRANKER_ADDRESS");
-const tx = await alphaVault.fillVault(payer);
-
-if (tx) {
-  tx.feePayer = payer;
+// Signs with your wallet and any extra signers, sends and waits for confirmation
+export async function send(transaction: Transaction, signers: Signer[] = []) {
+  const signature = await sendAndConfirmTransaction(connection, transaction, [wallet, ...signers]);
+  console.log(`Confirmed: ${signature}`);
+  return signature;
 }
 ```
 
-<Note>
-  Fill instructions can charge the Alpha Vault crank fee unless the cranker has a `CrankFeeWhitelist` PDA.
-</Note>
+The DAMM v2 SDK creates and reads the pool. It uses `@solana/kit` and the Alpha Vault SDK uses `@solana/web3.js`, so save this file too, which converts between them:
 
-## Merkle Proof Metadata
+<KitToWeb3js />
 
-For `PermissionWithMerkleProof`, the vault authority or admin can create an on-chain Merkle root config and optional proof URL metadata. The SDK falls back to Meteora's default proof API when metadata is missing.
+Then [create a wallet and start the network](/developer-guides/alpha-vault/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/alpha-vault/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
 
-```typescript
-import { BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
+A vault needs a pool that has not opened for trading yet. Create a token to launch:
 
-const vaultCreator = new PublicKey("VAULT_AUTHORITY");
-const version = new BN(0);
-const root = Buffer.from("MERKLE_ROOT_HEX", "hex");
+```typescript create-token.ts
+import { createMint, getOrCreateAssociatedTokenAccount, mintTo } from "@solana/spl-token";
+import { connection, wallet } from "./setup.ts";
 
-const rootTx = await alphaVault.createMerkleRootConfig(
-  root,
-  version,
-  vaultCreator,
-);
-
-const metadataTx = await alphaVault.createMerkleProofMetadata(
-  vaultCreator,
-  "https://example.com/alpha-vault-proofs",
-);
+const mint = await createMint(connection, wallet, wallet.publicKey, null, 6); // 6 decimals
+const account = await getOrCreateAssociatedTokenAccount(connection, wallet, mint, wallet.publicKey);
+await mintTo(connection, wallet, mint, account.address, wallet, 1_000_000_000_000n); // 1,000,000 tokens
+console.log(`Mint: ${mint}`);
 ```
 
-## Build A Merkle Tree Locally
+```bash
+npx tsx --env-file=.env create-token.ts
+```
 
-The SDK exports `BalanceTree` for creating Merkle roots and proofs from wallet caps.
+```text
+Mint: EetdHMixoCp4pw1AEDsqHRPjUgpeUVNaTfBEygZq4bXr
+```
 
-```typescript
-import { BN } from "@coral-xyz/anchor";
-import { BalanceTree } from "@meteora-ag/alpha-vault";
+Then create its DAMM v2 pool against SOL, with the Alpha Vault option on. Trading opens in two hours. Pass the mint:
+
+```typescript create-pool.ts
+import {
+  ActivationType,
+  BaseFeeMode,
+  CollectFeeMode,
+  CpAmm,
+  getBaseFeeParams,
+  getSqrtPriceFromPrice,
+  MAX_SQRT_PRICE,
+} from "@meteora-ag/cp-amm-sdk";
+import { address, createKeyPairSignerFromBytes } from "@solana/kit";
+import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { Keypair, SYSVAR_CLOCK_PUBKEY, Transaction } from "@solana/web3.js";
+import { rpc, signer, toWeb3Instructions } from "./kit.ts";
+import { connection, send } from "./setup.ts";
+
+const tokenAMint = address(process.argv[2]!); // the token you launch
+const cpAmm = new CpAmm(rpc);
+
+const clock = await connection.getAccountInfo(SYSVAR_CLOCK_PUBKEY);
+const now = clock!.data.readBigInt64LE(32); // on-chain time, in seconds
+const activationPoint = now + 2n * 3600n; // trading opens in two hours
+
+const tokenAAmount = 100_000_000_000n; // 100,000 tokens with 6 decimals
+const initSqrtPrice = getSqrtPriceFromPrice("0.001", 6, 9); // SOL per token
+const liquidityDelta = cpAmm.preparePoolCreationSingleSide({
+  tokenAAmount,
+  minSqrtPrice: initSqrtPrice,
+  maxSqrtPrice: MAX_SQRT_PRICE,
+  initSqrtPrice,
+  collectFeeMode: CollectFeeMode.BothToken,
+});
+
+const positionNft = Keypair.generate();
+const { instructions, pool } = await cpAmm.createCustomPool({
+  payer: signer,
+  creator: signer.address,
+  positionNft: await createKeyPairSignerFromBytes(positionNft.secretKey),
+  tokenAMint,
+  tokenBMint: address(NATIVE_MINT.toBase58()),
+  tokenAAmount,
+  tokenBAmount: 0n,
+  sqrtMinPrice: initSqrtPrice,
+  sqrtMaxPrice: MAX_SQRT_PRICE,
+  initSqrtPrice,
+  liquidityDelta,
+  poolFees: {
+    baseFee: getBaseFeeParams({
+      baseFeeMode: BaseFeeMode.FeeTimeSchedulerLinear,
+      feeTimeSchedulerParam: { startingFeeBps: 100, endingFeeBps: 100, numberOfPeriod: 0, totalDuration: 0 },
+    }),
+    compoundingFeeBps: 0,
+    padding: 0,
+    dynamicFee: null,
+  },
+  hasAlphaVault: true, // required for a vault
+  activationType: ActivationType.Timestamp,
+  activationPoint,
+  collectFeeMode: CollectFeeMode.BothToken,
+  tokenAProgram: address(TOKEN_PROGRAM_ID.toBase58()),
+  tokenBProgram: address(TOKEN_PROGRAM_ID.toBase58()),
+});
+await send(new Transaction().add(...toWeb3Instructions(instructions)), [positionNft]);
+console.log(`Pool: ${pool}`);
+```
+
+```bash
+npx tsx --env-file=.env create-pool.ts MINT_ADDRESS
+```
+
+```text
+Confirmed: 9KRhgYfvZ4PGnnZwsgGXB3xK2Qp8qHqVrs1J5xfmJSqJgqEwXka78GTjQSXMMLCox8EdSoGNiU672RCHTEvaDZ1
+Pool: Feete73Q31jheyNd1qeF6jYZEiNiPpnD9P4VU9xCvtM9
+```
+
+## Create a Vault
+
+Create the pool first, as a customizable pool with the Alpha Vault option on. The pool then accepts only the vault of the wallet that paid for it, so your wallet must be that wallet. The points are timestamps or slots, following the pool. Pass the pool, then `prorata` or `fcfs`, then `public`, `merkle` or `authority`. A first come, first served vault takes two caps instead of one. `quoteMint` is the pool's token Y or token B and `baseMint` is its token X or token A.
+
+```typescript create-vault.ts
+import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { address } from "@solana/kit";
 import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { rpc } from "./kit.ts";
+import { AlphaVault, alphaVaultSdk, connection, opt, send, wallet } from "./setup.ts";
+
+const { deriveAlphaVault, PoolType, PROGRAM_ID, WhitelistMode } = alphaVaultSdk;
+
+const poolAddress = new PublicKey(process.argv[2]!);
+const pool = await new CpAmm(rpc).fetchPoolState(address(process.argv[2]!));
+const mode = process.argv[3] ?? "prorata"; // "prorata" or "fcfs"
+const access = process.argv[4] ?? "public"; // "public", "merkle" or "authority"
+const startVestingPoint = new BN(pool.activationPoint.toString()).addn(300); // 5 minutes after trading opens
+
+const vaultParams = {
+  quoteMint: new PublicKey(pool.tokenBMint),
+  baseMint: new PublicKey(pool.tokenAMint),
+  poolAddress,
+  poolType: PoolType.DAMMV2,
+  depositingPoint: new BN(0), // deposits open right away
+  startVestingPoint,
+  endVestingPoint: startVestingPoint.addn(86_400), // one day of vesting
+  escrowFee: new BN(0), // lamports, up to 10_000_000 on open vaults
+  whitelistMode:
+    access === "merkle"
+      ? WhitelistMode.PermissionWithMerkleProof
+      : access === "authority"
+        ? WhitelistMode.PermissionWithAuthority
+        : WhitelistMode.Permissionless,
+};
+
+const transaction =
+  mode === "fcfs"
+    ? await AlphaVault.createCustomizableFcfsVault(
+        connection,
+        {
+          ...vaultParams,
+          maxDepositingCap: new BN("100000000000"), // 100 SOL
+          individualDepositingCap: new BN("20000000000"), // 20 SOL per wallet
+        },
+        wallet.publicKey,
+        opt,
+      )
+    : await AlphaVault.createCustomizableProrataVault(
+        connection,
+        { ...vaultParams, maxBuyingCap: new BN("5000000000") }, // 5 SOL
+        wallet.publicKey,
+        opt,
+      );
+await send(transaction);
+
+const [vaultAddress] = deriveAlphaVault(wallet.publicKey, poolAddress, new PublicKey(PROGRAM_ID[opt.cluster]));
+console.log(`Vault: ${vaultAddress}`);
+```
+
+```bash
+npx tsx --env-file=.env create-vault.ts POOL_ADDRESS
+```
+
+```text
+Confirmed: 3ninmNyu4if9bUiqZBKwhRwxXHfGMyickexz2gUUcCEhbZP68V9nvReBWLEpre8nbuN76q3NndrnMo4CooimXQFL
+Vault: 21D2H82ZefWfwJunRN8kJ4xHhQG3V68ooCVQVE338FPm
+```
+
+Each wallet gets one vault address per pool, so a pool takes either the Pro Rata or the FCFS vault. The new vault's address is `deriveAlphaVault(wallet.publicKey, poolAddress, programId)`.
+
+## Read Vault and User State
+
+Use this to decide which buttons to show.
+
+```typescript state.ts
+import { PublicKey } from "@solana/web3.js";
+import { AlphaVault, alphaVaultSdk, connection, opt, wallet } from "./setup.ts";
+
+const { WhitelistMode } = alphaVaultSdk;
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+const escrow = await alphaVault.getEscrow(wallet.publicKey); // null before the first deposit
+
+const merkleProof =
+  alphaVault.vault.whitelistMode === WhitelistMode.PermissionWithMerkleProof
+    ? await alphaVault.getMerkleProofForDeposit(wallet.publicKey)
+    : null;
+
+const state = await alphaVault.interactionState(escrow, merkleProof);
+
+console.log("Can deposit", state.canDeposit, state.availableQuota.toString());
+console.log("Can claim", state.canClaim, state.claimInfo.totalClaimable.toString());
+console.log("Deposited", state.depositInfo.totalDeposit.toString());
+```
+
+```bash
+npx tsx --env-file=.env state.ts VAULT_ADDRESS
+```
+
+```text
+Can deposit true 9007199254740991
+Can claim false 0
+Deposited 0
+```
+
+On a Merkle vault, pass the wallet's proof instead of `null`, or the state reports it as not whitelisted.
+
+## Deposit
+
+Send this during the deposit window, which closes 65 minutes before trading opens here. It opens the escrow first when the wallet has none. A deposit above the room left is reduced to fit.
+
+```typescript deposit.ts
+import { PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { AlphaVault, connection, opt, send, wallet } from "./setup.ts";
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+
+const transaction = await alphaVault.deposit(
+  new BN("10000000000"), // 10 SOL
+  wallet.publicKey,
+);
+await send(transaction);
+```
+
+```bash
+npx tsx --env-file=.env deposit.ts VAULT_ADDRESS
+```
+
+## Set Up Merkle Proofs
+
+Use this on a `PermissionWithMerkleProof` vault. The signer must be the vault authority.
+
+### Build the Tree
+
+Each entry is a wallet and its own limit. `new BalanceTree(entries)` builds the tree, `getRoot()` gives the root you publish and `getProof(account, maxCap)` gives one wallet's proof.
+
+### Publish the Root and the Proof URL
+
+Host an endpoint that answers `GET {url}/{vault}/{owner}` with `merkle_root_config`, `max_cap` and `proof`. Then publish its URL.
+
+The [Merkle proof server](https://github.com/MeteoraAg/cloudflare-kv-merkle-proof) is ready to deploy. It is a Cloudflare Worker that serves the proofs from Workers KV in this format.
+
+Without a published URL, the SDK asks Meteora's default proof server.
+
+### Deposit With a Proof
+
+The depositor fetches their proof and passes it to `deposit`.
+
+This file does all three steps, with a small proof server on your own machine. A pool takes one vault per wallet, so run `create-token.ts` and `create-pool.ts` again, then create a Merkle vault:
+
+```bash
+npx tsx --env-file=.env create-vault.ts POOL_ADDRESS prorata merkle
+```
+
+```typescript merkle-deposit.ts
+import { createServer } from "node:http";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import BN from "bn.js";
+import { AlphaVault, alphaVaultSdk, connection, opt, send, wallet } from "./setup.ts";
+
+const { BalanceTree, deriveMerkleRootConfig } = alphaVaultSdk;
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
 
 const entries = [
-  { account: new PublicKey("USER_1"), maxCap: new BN(1_000_000) },
-  { account: new PublicKey("USER_2"), maxCap: new BN(2_000_000) },
+  { account: wallet.publicKey, maxCap: new BN(2_000_000_000) }, // 2 SOL
+  { account: Keypair.generate().publicKey, maxCap: new BN(1_000_000_000) }, // 1 SOL
 ];
-
 const tree = new BalanceTree(entries);
-const root = tree.getRoot();
-const proof = tree.getProof(entries[0].account, entries[0].maxCap);
+
+const version = new BN(0);
+await send(await alphaVault.createMerkleRootConfig(tree.getRoot(), version, wallet.publicKey));
+const [merkleRootConfig] = deriveMerkleRootConfig(alphaVault.pubkey, version, alphaVault.program.programId);
+
+// Your proof server, here on your own machine
+const server = createServer((request, response) => {
+  const owner = request.url!.split("/").at(-1);
+  const entry = entries.find(({ account }) => account.toBase58() === owner);
+  if (!entry) {
+    response.writeHead(404).end();
+    return;
+  }
+  response.end(
+    JSON.stringify({
+      merkle_root_config: merkleRootConfig.toBase58(),
+      max_cap: entry.maxCap.toNumber(),
+      proof: tree.getProof(entry.account, entry.maxCap).map((node) => Array.from(node)),
+    }),
+  );
+}).listen(8080);
+
+await send(
+  await alphaVault.createMerkleProofMetadata(wallet.publicKey, "http://localhost:8080/alpha-vault-proofs"),
+);
+
+// The depositor fetches their proof and passes it to deposit
+const merkleProof = await alphaVault.getMerkleProofForDeposit(wallet.publicKey);
+server.close();
+if (!merkleProof) throw new Error("The proof server has no proof for this wallet");
+
+await send(
+  await alphaVault.deposit(
+    new BN(500_000_000), // 0.5 SOL
+    wallet.publicKey,
+    merkleProof,
+  ),
+);
 ```
+
+```bash
+npx tsx --env-file=.env merkle-deposit.ts MERKLE_VAULT_ADDRESS
+```
+
+## Create Escrows as the Vault Authority
+
+Use this on a `PermissionWithAuthority` vault. The authority pays the rent and sets each wallet's limit. Create another token and pool, then the vault:
+
+```bash
+npx tsx --env-file=.env create-vault.ts POOL_ADDRESS prorata authority
+```
+
+```typescript authority-escrows.ts
+import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import BN from "bn.js";
+import { AlphaVault, connection, opt, send, wallet } from "./setup.ts";
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+
+// One escrow, for your own wallet
+await send(
+  await alphaVault.createStakeEscrowByAuthority(
+    new BN(2_000_000_000), // wallet limit, 2 SOL
+    wallet.publicKey, // the depositor
+    wallet.publicKey, // the vault authority
+  ),
+);
+
+// Several escrows in one transaction, here for two new wallets
+const instructions = await alphaVault.createMultipleStakeEscrowByAuthorityInstructions(
+  [
+    { address: Keypair.generate().publicKey, maxAmount: new BN(500_000_000) },
+    { address: Keypair.generate().publicKey, maxAmount: new BN(1_000_000_000) },
+  ],
+  wallet.publicKey,
+);
+await send(new Transaction().add(...instructions));
+```
+
+```bash
+npx tsx --env-file=.env authority-escrows.ts AUTHORITY_VAULT_ADDRESS
+```
+
+For several wallets, build the instructions and group them yourself. Keep each transaction within Solana's size limit. After this, your wallet can deposit with `deposit.ts`, up to its limit.
+
+## Withdraw a Deposit or the Excess
+
+`withdraw` works on Pro Rata vaults only. During the deposit window it returns part of your deposit. From the deposit close to the end of the buy window it returns your share of the excess. The amount is a maximum. Run this now with your first vault to take 1 SOL back.
+
+```typescript withdraw.ts
+import { PublicKey, Transaction } from "@solana/web3.js";
+import BN from "bn.js";
+import { AlphaVault, alphaVaultSdk, connection, opt, send, wallet } from "./setup.ts";
+
+const { unwrapSOLInstruction } = alphaVaultSdk;
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+
+await send(await alphaVault.withdraw(new BN(1_000_000_000), wallet.publicKey)); // up to 1 SOL
+
+// The refund arrives as wrapped SOL. Closing the token account turns it into SOL
+await send(new Transaction().add(unwrapSOLInstruction(wallet.publicKey)));
+```
+
+```bash
+npx tsx --env-file=.env withdraw.ts VAULT_ADDRESS
+```
+
+For a SOL vault, refunds arrive as wrapped SOL in your associated token account. Close that account to get native SOL, for example with `unwrapSOLInstruction`.
+
+## Fill the Vault
+
+This makes the vault buy. Meteora does not send it for you, so send it during the buy window from any wallet. `fillVault` returns nothing when the vault has no more to spend, or when a DLMM pool has no liquidity to fill against. One transaction may not spend everything, so repeat until it returns nothing.
+
+The buy window is the hour before trading opens. On Surfpool you don't have to wait. Within 30 minutes of creating your first pool, move the clock 90 minutes ahead, into that window:
+
+```bash
+curl http://127.0.0.1:8899 -H "Content-Type: application/json" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"surfnet_timeTravel\",\"params\":[{\"absoluteTimestamp\":$(( ($(date +%s) + 5400) * 1000 ))}]}"
+```
+
+The timestamp is in milliseconds. The clock stays ahead until you restart Surfpool.
+
+```typescript fill-vault.ts
+import { PublicKey } from "@solana/web3.js";
+import { AlphaVault, connection, opt, send, wallet } from "./setup.ts";
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+
+for (;;) {
+  await alphaVault.refreshState();
+  const transaction = await alphaVault.fillVault(wallet.publicKey);
+  if (!transaction) break;
+  transaction.feePayer = wallet.publicKey;
+  await send(transaction);
+}
+
+console.log("Spent", alphaVault.vault.swappedAmount.toString(), "lamports");
+console.log("Bought", alphaVault.vault.boughtToken.toString(), "raw token units");
+```
+
+```bash
+npx tsx --env-file=.env fill-vault.ts VAULT_ADDRESS
+```
+
+```text
+Confirmed: 3ot7E7MEZ8hySeoa5EPY3afoEkzBQspyUH613yDHGQarEgkFdxnTUm7kThSM6BjiMRa8GNwPiCUhTbMuWJewWNFd
+Spent 5000000000 lamports
+Bought 4714285713 raw token units
+```
+
+The wallet pays a 0.0001 SOL crank fee per fill unless it is whitelisted.
+
+The deposits were 9 SOL against a cap of 5 SOL, so there is an excess. Run `withdraw.ts` again to take up to 1 SOL of your share back now.
+
+## Withdraw Unspent Quote
+
+After the buy window, each escrow can do this once, in both modes. Move the clock three hours ahead of now, past the opening:
+
+```bash
+curl http://127.0.0.1:8899 -H "Content-Type: application/json" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"surfnet_timeTravel\",\"params\":[{\"absoluteTimestamp\":$(( ($(date +%s) + 10800) * 1000 ))}]}"
+```
+
+```typescript withdraw-remaining.ts
+import { PublicKey, Transaction } from "@solana/web3.js";
+import { AlphaVault, alphaVaultSdk, connection, opt, send, wallet } from "./setup.ts";
+
+const { unwrapSOLInstruction } = alphaVaultSdk;
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+
+await send(await alphaVault.withdrawRemainingQuote(wallet.publicKey));
+
+// The refund arrives as wrapped SOL. Closing the token account turns it into SOL
+await send(new Transaction().add(unwrapSOLInstruction(wallet.publicKey)));
+```
+
+```bash
+npx tsx --env-file=.env withdraw-remaining.ts VAULT_ADDRESS
+```
+
+## Claim Tokens
+
+Claim from `startVestingPoint` on, as often as you like. Each claim sends what has unlocked since the last one. Vesting started 5 minutes after trading opened.
+
+```typescript claim.ts
+import { PublicKey } from "@solana/web3.js";
+import { AlphaVault, connection, opt, send, wallet } from "./setup.ts";
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+
+await send(await alphaVault.claimToken(wallet.publicKey));
+
+const escrow = await alphaVault.getEscrow(wallet.publicKey);
+console.log("Claimed", escrow!.claimedToken.toString(), "raw token units");
+```
+
+```bash
+npx tsx --env-file=.env claim.ts VAULT_ADDRESS
+```
+
+```text
+Confirmed: 5Su6Qbc2CK8vJpwNR95jLwco2Q2kdt1cpejYgjeQ4SrT29Mp2YacsNzArYCikRJ7SkH7fX6jtfnA7neRo7N7ZJxs
+Claimed 182294517 raw token units
+```
+
+The SDK adds the memo and transfer hook accounts when the token needs them. It resolves hook accounts from the mint only. If your token's hook derives accounts from the source, destination, authority or amount, replace them in the instruction with ones resolved from the real transfer, or the claim or withdrawal fails.
+
+## Close an Escrow
+
+Closing returns the escrow's rent. A wallet with money in the vault can close only after it has claimed once at or after `endVestingPoint` and taken back any quote owed to it. An emptied escrow can close at any time.
+
+Move past the end of vesting, two days ahead of now, and claim the rest:
+
+```bash
+curl http://127.0.0.1:8899 -H "Content-Type: application/json" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"surfnet_timeTravel\",\"params\":[{\"absoluteTimestamp\":$(( ($(date +%s) + 172800) * 1000 ))}]}"
+```
+
+```bash
+npx tsx --env-file=.env claim.ts VAULT_ADDRESS
+```
+
+Then close the escrow:
+
+```typescript close-escrow.ts
+import { PublicKey } from "@solana/web3.js";
+import { AlphaVault, connection, opt, send, wallet } from "./setup.ts";
+
+const alphaVault = await AlphaVault.create(connection, new PublicKey(process.argv[2]!), opt);
+
+await send(await alphaVault.closeEscrow(wallet.publicKey));
+```
+
+```bash
+npx tsx --env-file=.env close-escrow.ts VAULT_ADDRESS
+```
+
+## List a Wallet's Escrows
+
+This returns every escrow of a wallet across all vaults.
+
+```typescript my-escrows.ts
+import { AlphaVault, connection, opt, wallet } from "./setup.ts";
+
+const escrows = await AlphaVault.getEscrowByOwner(connection, wallet.publicKey, opt);
+
+for (const { publicKey, account } of escrows) {
+  console.log(publicKey.toBase58(), account.vault.toBase58());
+}
+```
+
+```bash
+npx tsx --env-file=.env my-escrows.ts
+```
+
+```text
+8UQEXdNUkLFgqZyGKDd1xuWaP7PT9utv2q5rV6YZEQXv 8RHWgezRw75mF5d8ivLYW4qGKLgBzX4LTbPFouVar654
+3SFoXWMHVm5Sb5V6MK19AY3AfR5FA45wStXfhaijj65D 6ReFHsfgCDSqJsMtkYQZogn4h1nbXhuqRWnRGXP3o11t
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/alpha-vault/typescript-sdk/reference">
+    Every export and method with its signature.
+  </Card>
+  <Card title="Program Errors" icon="triangle-exclamation" iconType="solid" href="/developer-guides/alpha-vault/program/errors">
+    What a failed transaction means and how to fix it.
+  </Card>
+</CardGroup>

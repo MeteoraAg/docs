@@ -1,0 +1,283 @@
+---
+title: "DLMM Pro Limit Order Instructions"
+sidebarTitle: "Limit Orders"
+description: "Open, cancel and close a DLMM Pro limit order, and set what a delegate of the order can do."
+---
+
+The instructions that manage a DLMM Pro limit order. Units, optional accounts and errors that every instruction shares are under [Conventions](/developer-guides/dlmm-pro/program/instructions#conventions).
+
+## Open, Cancel and Close
+
+### open_limit_order
+
+Mints a limit order NFT to `owner` and deposits one token into up to 25 ticks as resting orders. The owner and the payer sign. An ask order deposits token X above the current tick, a bid order deposits token Y at or below it.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `OpenLimitOrderParameters` | Order request. The fields follow. |
+| `parameters.is_ask_side` | `bool` | `true` for an ask order: deposits token X, and swaps that buy token X fill it. `false` for a bid order: deposits token Y, and swaps that sell token X fill it. |
+| `parameters.max_amount` | `u64` | Most to take from `user_token`, in atoms, including the Token 2022 transfer fee of the deposited mint. The sum of the tick amounts plus that fee must not exceed it. |
+| `parameters.relative_tick` | `Option<RelativeTick>` | `None` means the `ticks[].id` values are absolute tick ids. `Some` means they are offsets: the tick used is the current tick id aligned down to the tick spacing, plus `id * tick_spacing`. `Some` also guards against price movement by bounding the aligned current tick. |
+| `parameters.relative_tick.spacing_aligned_min_tick_id` | `i32` | Lowest accepted value of the aligned current tick id. Must be a multiple of the tick spacing. |
+| `parameters.relative_tick.spacing_aligned_max_tick_id` | `i32` | Highest accepted value of the aligned current tick id. Must be a multiple of the tick spacing and at least the minimum. The current aligned tick id must be inside the bounds, inclusive. |
+| `parameters.ticks` | `Vec<TickLimitOrderAmount>` | 1 to 25 entries, with strictly ascending `id`, each with an amount above 0. |
+| `parameters.ticks[].id` | `i32` | Absolute tick id, or the offset in tick spacings when `relative_tick` is set. After conversion it must be a multiple of the tick spacing within -443636 to 443636. An ask order needs every tick id above the current tick id, a bid order needs every tick id at or below it. |
+| `parameters.ticks[].amount` | `u64` | Amount of the deposited token for this tick, in atoms, before the Token 2022 transfer fee. This exact amount is credited to the order. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts only `TransferHookX` for an ask order and only `TransferHookY` for a bid order. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts only `TransferHookX` for an ask order and only `TransferHookY` for a bid order. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Only the tick bitmap changes, through the tick arrays. It must allow adding liquidity for `owner`. |
+| `pool_authority` | No | No | Mint authority and close authority of the NFT mint. It also holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `nft_mint` | Yes | Yes | New Token 2022 mint of the limit order NFT, a fresh keypair that signs. Created with 0 decimals, the pool authority as mint authority, the pool as freeze authority, and its token metadata stored in the mint. |
+| `nft_account` | Yes | No | Token account of `owner` for the NFT, created by this instruction and paid by `payer`. Associated token account of `owner` for `nft_mint` under Token 2022. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 becomes non-empty. When omitted, pass the program ID as placeholder. |
+| `reserve` | Yes | No | Reserve that receives the deposit: `reserve_x` of the pool for an ask order, `reserve_y` for a bid order. |
+| `token_mint` | No | No | Mint of the deposited token: the token X mint for an ask order, the token Y mint for a bid order. |
+| `limit_order` | Yes | No | New limit order account paid by `payer`, with one entry per tick. PDA with seeds `"limit_order"`, `nft_mint`. |
+| `user_token` | Yes | No | Token account that pays the deposit, for `token_mint`. `owner` must be its authority. |
+| `referral` (optional) | No | No | Wallet address recorded as the referral of the order, not a token account. It can receive 20% of the order fee when the order is canceled. When omitted, pass the program ID as placeholder and the order has no referral. |
+| `payer` | Yes | Yes | Pays the rent of the NFT mint, the NFT token account, the limit order, missing tick arrays, and one tick entry per order tick. |
+| `owner` | No | Yes | Signs, owns the order and pays the deposit. Receives the NFT. |
+| `token_program` | No | No | Token program of `token_mint`, Token or Token 2022. |
+| `token2022_program` | No | No | Token 2022 program, used for the NFT. Fixed address `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `associated_token_program` | No | No | Associated token account program. Fixed address `ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slice for the deposited token (`TransferHookX` for an ask order, `TransferHookY` for a bid order), then tick arrays, all writable. With `relative_tick` unset, pass one tick array per distinct tick array index of the order ticks in ascending index order. With `relative_tick` set, pass them in any order, extra arrays are allowed, and the program picks the ones it needs by address, so include the arrays for every offset you may land on. A missing array is created at its derived address.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `OpenLimitOrder` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The pool must have adding liquidity enabled in `pool_status`, and with ActivationAccess every activation slot must allow adding liquidity at the current point, unless `owner` is `whitelisted_add_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its add liquidity point.
+- The `reserve` and `token_mint` accounts must be the ones of the deposited side. With `relative_tick`, the aligned current tick id must be inside its bounds.
+- Ticks: 1 to 25, strictly ascending ids, amounts above 0, valid tick ids after conversion, and on the correct side of the current tick. A tick that already holds unfilled orders accepts new orders only on the same side as the existing ones.
+- On each tick, the amount already filled on the side of the order, plus the pending orders of the tick and the new amount, must not exceed the largest `u64`.
+- Each tick adds the amount to its open order amount and records the order age of the tick. The order stores amount, age, side and tick id per entry. A tick with pending orders counts as having liquidity for the pool bitmap, so tick arrays can flip to non-empty in the bitmap or extension.
+- `payer` pays the rent of one tick entry per order tick. Missing tick arrays are created and tick arrays grow to hold new ticks. Each tick keeps a reference count that goes up by one per use. The same rent returns to the `rent_receiver` of `close_limit_order`.
+- The deposit moves from `user_token` to the reserve: the sum of the tick amounts plus the Token 2022 transfer fee, so that the reserve receives the sum exactly. That total must not exceed `max_amount`.
+- Mints exactly 1 of the NFT to `owner`.
+
+#### Events
+
+[`EvtOpenLimitOrder`](/developer-guides/dlmm-pro/program/events#evtopenlimitorder) is emitted with the ticks as converted to absolute tick ids and the order age of each.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `OpenLimitOrder` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidParameters` | No ticks or more than 25, an amount of 0, ids not strictly ascending, a relative bound that is not a multiple of the tick spacing or reversed, a tick id that is not usable, an ask tick not above the current tick or a bid tick above it, a tick that holds orders of the other side, or a tick whose filled amount on the side of the order, pending orders and new amount together exceed the largest `u64`. |
+| `ExceededSlippage` | The aligned current tick is outside the relative bounds, or the amount including the transfer fee is above `max_amount`. |
+| `InvalidActivationAccess` | Adding liquidity is disabled in `pool_status`, or the activation rules do not allow it yet for the owner. |
+| `InvalidTickArray` | A tick array is missing, is not at its derived address, or belongs to another pool or index. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left or, with `relative_tick`, a tick array needed for a tick is not among them. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 becomes non-empty and `tick_array_bitmap_extension` was not passed. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+
+#### SDK
+
+`client.limitOrder.openLimitOrder`. The `nftMint` keypair must co-sign the transaction.
+
+### cancel_limit_order
+
+Cancels the order at the listed ticks and pays out the unfilled amount, the proceeds of the filled part and the owner share of the fee. The NFT owner can call it, or a delegate with the CancelLimitOrder permission. The order account and its tick references stay until `close_limit_order`.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `CancelLimitOrderParameters` | Cancel request. The fields follow. |
+| `parameters.tick_ids` | `Vec<i32>` | Absolute tick ids to cancel. At least one, strictly ascending, and each must be a tick of this order that is not canceled yet. |
+| `parameters.min_amount_x` | `u64` | Least token X the receiver must get, in atoms, after the Token 2022 transfer fee of mint X. It counts the owner share of the fee. 0 skips the check. |
+| `parameters.min_amount_y` | `u64` | Least token Y the receiver must get, in atoms, after the Token 2022 transfer fee of mint Y. It counts the owner share of the fee. 0 skips the check. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts `TransferHookX`, `TransferHookY` and `TransferHookReferral`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Only the tick bitmap changes, through the tick arrays. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `tick_array_bitmap_extension` (optional) | Yes | No | Bitmap extension of the pool. Needed when a tick array outside indexes -512 to 511 becomes empty. When omitted, pass the program ID as placeholder. |
+| `reserve_x` | Yes | No | Token X reserve of the pool. Must equal `pool.reserve_x`. |
+| `reserve_y` | Yes | No | Token Y reserve of the pool. Must equal `pool.reserve_y`. |
+| `token_x_mint` | No | No | Token X mint. Must equal `pool.token_x_mint`. |
+| `token_y_mint` | No | No | Token Y mint. Must equal `pool.token_y_mint`. |
+| `limit_order` | Yes | No | Limit order to cancel from. Its `pool` field must equal `pool`. |
+| `nft_account` | No | No | Token account that holds the limit order NFT, with amount 1 of the mint stored in `limit_order`. |
+| `user_token_x` | Yes | No | Token account that receives token X. Only used when the payout includes token X, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `user_token_y` | Yes | No | Token account that receives token Y. Only used when the payout includes token Y, but it must still be passed. A delegate must pass the associated token account of the NFT owner. |
+| `referral_token` (optional) | Yes | No | Token account of the fee token owned by the referral wallet of the order. It receives the referral share. When omitted, pass the program ID as placeholder and the owner keeps the whole fee. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with CancelLimitOrder. |
+| `token_x_program` | No | No | Token program that owns the token X mint, Token or Token 2022. Must be the program the transfers of token X run through. |
+| `token_y_program` | No | No | Token program that owns the token Y mint, Token or Token 2022. Must be the program the transfers of token Y run through. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slices from the `remaining_account_info` argument (`TransferHookX`, `TransferHookY`, `TransferHookReferral`), then tick arrays, all writable, in any order, that hold every tick listed. Every account after the hook slices must be a tick array of the pool.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `CloseLimitOrder` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must be the NFT owner, or a delegate with a zero delegated amount and the CancelLimitOrder permission.
+- Canceling cannot be disabled in `pool_status`. With ActivationAccess every activation slot must allow removing liquidity at the current point, unless the NFT owner is `whitelisted_remove_liquidity`. BondingCurve allows only after its target is reached, TimeBased from its remove liquidity point.
+- For each tick id, the order entry must exist and not be canceled. What it gets depends on how far the tick was filled. Unfilled: the whole amount comes back in the deposited token. Partly filled: the amount is split in proportion between the unfilled part (rounded up, so earlier cancellers get slightly more of the unfilled side) and the filled part. Fully filled: the whole amount has been exchanged.
+- The filled part is paid in the other token at the tick price (token Y per token X, the square of the tick square root price), rounded down, so the pool never pays out more than it took in. An ask order receives token Y and a bid order receives token X.
+- The order also gets its share of the limit order fee collected at the tick, in proportion to its filled amount, rounded down. The fee token is token X for an ask order and token Y for a bid order with `OutputToken`, and always token Y with `OnlyY`.
+- If the order has a referral wallet that is not the owner, `referral_token` is passed and owned by that wallet, the referral gets 20% of the fee, rounded down, paid from the reserve of the fee token, and the owner gets the rest. Otherwise the owner gets all of it. A referral account that is missing or not owned by the referral wallet is not an error, the owner just keeps the whole fee. An account owned by the referral wallet must be for the fee token, or the transfer fails.
+- The owner payout is the unfilled amount plus the filled proceeds plus the owner fee, per token. It leaves the reserves in full and the receiver gets it minus the Token 2022 transfer fee. `min_amount_x` and `min_amount_y` are checked against the amounts after that fee.
+- A delegate can only pay into the associated token account of the NFT owner for that mint and token program. If a receiver is a Token 2022 account that requires incoming transfer memos, a memo is written first.
+- Each canceled entry is zeroed and the tick drops the amounts. Ticks and their rent stay referenced by the order until it is closed. Tick arrays that change between holding no liquidity and holding some flip their bit in the pool bitmap, or in the extension for indexes outside -512 to 511.
+
+#### Events
+
+[`EvtCancelLimitOrder`](/developer-guides/dlmm-pro/program/events#evtcancellimitorder) is emitted with the amounts paid to the owner, the fee parts and the referral fee.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `CloseLimitOrder` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `InvalidParameters` | `tick_ids` is empty or not strictly ascending. |
+| `InvalidActivationAccess` | The activation rules do not allow removing liquidity yet for the owner. |
+| `CannotFindTickFromId` | A listed tick is not in any tick array passed. |
+| `CannotFindLimitOrderByTickId` | The order has no entry for a listed tick id. |
+| `CancelNonEmptyLimitOrder` | A listed tick of the order is already canceled. |
+| `ExceededSlippage` | The amount of token X or Y after the transfer fee is below `min_amount_x` or `min_amount_y`. |
+| `IncorrectATA` | A delegate signed and a receiving account is not the associated token account of the NFT owner for that mint. |
+| `InvalidTickArray` | A remaining account after the hook slices belongs to another pool. |
+| `TickArrayBitmapExtensionAccountIsNotProvided` | A tick array outside indexes -512 to 511 flips and `tick_array_bitmap_extension` was not passed. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.limitOrder.cancelLimitOrder`.
+
+### close_limit_order
+
+Closes a limit order whose ticks are all canceled. Only the NFT owner can call it. It burns the NFT, closes the NFT token account, the NFT mint and the limit order account, and sends the freed rent to `rent_receiver`.
+
+#### Arguments
+
+This instruction takes no arguments.
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `limit_order` | Yes | No | Limit order to close. It is closed and its lamports go to `rent_receiver`. |
+| `nft_mint` | Yes | No | Mint of the limit order NFT. Must equal `limit_order.nft_mint`. It is closed. |
+| `nft_account` | Yes | No | Token account of the owner that holds the NFT. It is burned from and closed. |
+| `owner` | No | Yes | Signs. Must be the authority of `nft_account`. |
+| `rent_receiver` | Yes | No | Receives the rent of the limit order, the NFT token account, the NFT mint and the tick references. |
+| `token_program` | No | No | Token 2022 program. Fixed address `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Tick arrays, all writable, one per distinct tick array index of the ticks of the order, in ascending index order with no duplicates and no other accounts in between.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `CloseLimitOrder` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- Every tick entry of the order must be canceled. Cancel first and claim the payout.
+- Pool status and activation rules do not apply: an owner can close whenever the circuit breaker allows it.
+- Burns the 1 NFT, closes the NFT token account and the NFT mint (the pool authority signs for the mint), and closes the limit order. The rent of all three goes to `rent_receiver`.
+- Drops the reference of every tick of the order and returns the rent of one tick entry per order tick to `rent_receiver`. Ticks left without references are removed and their tick arrays shrink.
+
+#### Events
+
+[`EvtCloseLimitOrder`](/developer-guides/dlmm-pro/program/events#evtcloselimitorder) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `CloseLimitOrder` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `LimitOrderIsNotEmpty` | A tick of the order is not canceled yet. |
+| `InvalidTickArray` | A tick array is missing, has the wrong index or belongs to another pool. |
+| `CannotFindTickFromId` | A tick of the order is not in the tick array passed. |
+
+#### SDK
+
+`client.limitOrder.closeLimitOrder`.
+
+## Delegate Permission
+
+### update_limit_order_delegate_permission
+
+Sets the permission bitmask that the NFT delegate has on a limit order. Only the NFT owner can call it.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `permission` | `u32` | Bitmask, 0 or 1. Bit 0 CancelLimitOrder. 0 removes the permission. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `limit_order` | Yes | No | Limit order that stores the bitmask. |
+| `nft_account` | No | No | Token account that holds the NFT. Its authority must be `owner`. |
+| `owner` | No | Yes | Signs. Must be the authority of `nft_account`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `PositionManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- `permission` is at most 1.
+- Stores the bitmask on the limit order. It does not approve a delegate: the owner does that with a Token 2022 `approve` of amount 0 on the NFT token account. A delegate with a non-zero delegated amount fails every delegated call.
+- The bitmask stays on the order when the NFT moves, so a new owner and the delegate they approve inherit it until it is changed.
+
+#### Events
+
+[`EvtUpdateLimitOrderDelegatePermission`](/developer-guides/dlmm-pro/program/events#evtupdatelimitorderdelegatepermission) is emitted with the permission and the current delegate of the NFT token account, if any.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `PositionManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidPermission` | `permission` is above 1. |
+
+#### SDK
+
+`client.limitOrder.updateLimitOrderDelegatePermission`.

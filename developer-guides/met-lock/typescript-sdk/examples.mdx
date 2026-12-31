@@ -1,0 +1,692 @@
+---
+title: "Met Lock TypeScript SDK Examples"
+sidebarTitle: "Examples"
+description: "Copy a file, run it: create a four-year team lock, claim, cancel, close and find locks and open thousands of locks from one Merkle root."
+---
+
+import Env from "/snippets/sdk/env.mdx";
+import KitSetup from "/snippets/sdk/kit-setup.mdx";
+
+Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. The SDK builds instructions, and `send` in `setup.ts` puts them in a transaction, signs and submits it. Parameters are in the [SDK Reference](/developer-guides/met-lock/typescript-sdk/reference).
+
+## Setup
+
+If you followed [Getting Started](/developer-guides/met-lock/typescript-sdk/getting-started), you already have this. Install one more package, then go to the first task:
+
+```bash
+npm install @solana-program/token-2022@0.20
+```
+
+In a new folder, install all the packages:
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/met-lock-sdk@latest @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24 @solana-program/token@0.19 @solana-program/token-2022@0.20
+npm install -D tsx typescript @types/node
+```
+
+`@solana-program/token-2022` derives token accounts, for SPL Token mints too.
+
+Save your settings and the shared file that every task imports:
+
+<Env />
+
+<KitSetup />
+
+Then [create a wallet and start the network](/developer-guides/met-lock/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/met-lock/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
+
+### Create a Test Token
+
+Every lock holds a token. If you do not have one, make a test token and keep its address. It works with SPL Token and Token 2022 mints alike, and this one is SPL Token with 6 decimals.
+
+```typescript create-token.ts
+import { generateKeyPairSigner } from "@solana/kit";
+import { tokenProgram } from "@solana-program/token";
+import { client, wallet } from "./setup.ts";
+
+const { token } = client.use(tokenProgram());
+const mint = await generateKeyPairSigner();
+const decimals = 6;
+
+await token.instructions
+  .createMint({ newMint: mint, decimals, mintAuthority: wallet.address })
+  .sendTransaction();
+await token.instructions
+  .mintToATA({
+    mint: mint.address,
+    owner: wallet.address,
+    mintAuthority: wallet,
+    amount: 1_000_000_000n * 10n ** BigInt(decimals), // 1 billion tokens
+    decimals,
+  })
+  .sendTransaction();
+console.log(`Token: ${mint.address}`);
+```
+
+```bash
+npx tsx --env-file=.env create-token.ts
+```
+
+```text
+Token: 7kHP8F29u6y59hEKUyhqXbp8oYvh5E9JX5jYyab7YAti
+```
+
+## Create a Lock
+
+This locks 48,000,000 tokens. A quarter unlocks after 12 months and the rest over the next 36 months. Your wallet and the new `base` keypair sign. Your wallet is also the recipient here, so replace `recipient` with the wallet that should receive the tokens.
+
+```typescript create-lock.ts
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { CancelMode, deriveEscrow, LockClient, UpdateRecipientMode } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const tokenMint = address(process.argv[2]!); // a token with 6 decimals
+
+const MONTH = 2_629_800n; // a twelfth of a year, in seconds
+
+const base = await generateKeyPairSigner();
+const escrow = await deriveEscrow(base.address);
+const start = BigInt(Math.floor(Date.now() / 1000)); // seconds, not milliseconds
+
+const { instructions } = await locks.createVestingEscrowV2({
+  base,
+  sender: wallet,
+  recipient: wallet.address,
+  tokenMint,
+  vestingStartTime: start,
+  cliffTime: start + 12n * MONTH,
+  cliffUnlockAmount: 12_000_000_000_000n, // 12,000,000 tokens
+  frequency: MONTH,
+  amountPerPeriod: 1_000_000_000_000n, // 1,000,000 tokens
+  numberOfPeriod: 36,
+  updateRecipientMode: UpdateRecipientMode.RECIPIENT_ONLY,
+  cancelMode: CancelMode.CREATOR_ONLY,
+});
+await send(instructions);
+
+console.log(`Lock: ${escrow}`);
+```
+
+```bash
+npx tsx --env-file=.env create-lock.ts TOKEN_ADDRESS
+```
+
+```text
+Confirmed: 4RPryZGosxa61Gxj81BYfwZ3srQ6SBVbipV3ZfKtR7SAz6YorpS6tiS9mDKpTa6X8qhPdpSZc88E7vcutNffXmQB
+Lock: Hua46LakAQZqCRrBwJEG5hBTRLj25EDZxzn7WMy7P58N
+```
+
+Save the lock address. The `base` keypair is not needed again.
+
+<Warning>
+  Nothing in this call can be edited later except the recipient, and only if `updateRecipientMode` allows it. Check the times, the amounts and both modes before you sign.
+</Warning>
+
+### Split Any Total Into Periods
+
+Few totals divide evenly. This keeps the sum exact by adding the remainder to the cliff. It sends nothing.
+
+```typescript split-total.ts
+function splitTotal(total: bigint, cliffPercent: number, periods: number) {
+  const amountPerPeriod = (total * BigInt(100 - cliffPercent)) / 100n / BigInt(periods);
+
+  return {
+    cliffUnlockAmount: total - amountPerPeriod * BigInt(periods),
+    amountPerPeriod,
+    numberOfPeriod: periods,
+  };
+}
+
+const amounts = splitTotal(10_000_000_000_000n, 0, 36); // 10,000,000 tokens
+console.log(amounts.amountPerPeriod);
+console.log(amounts.cliffUnlockAmount);
+```
+
+```bash
+npx tsx split-total.ts
+```
+
+```text
+277777777777n
+28n
+```
+
+Spread the result into `createVestingEscrowV2` with `...amounts`, as [Lock From a Multisig](#lock-from-a-multisig) does.
+
+## Lock Until One Date
+
+Put the whole amount at the cliff and leave the periods at zero.
+
+```typescript lock-until.ts
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { CancelMode, deriveEscrow, LockClient, UpdateRecipientMode } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const tokenMint = address(process.argv[2]!); // a token with 6 decimals
+
+const base = await generateKeyPairSigner();
+const unlockDate = Math.floor(Date.parse("2028-01-01T00:00:00Z") / 1000);
+
+const { instructions } = await locks.createVestingEscrowV2({
+  base,
+  sender: wallet,
+  recipient: wallet.address,
+  tokenMint,
+  vestingStartTime: Math.floor(Date.now() / 1000),
+  cliffTime: unlockDate,
+  cliffUnlockAmount: 5_000_000_000_000n, // 5,000,000 tokens
+  frequency: 0,
+  amountPerPeriod: 0,
+  numberOfPeriod: 0,
+  updateRecipientMode: UpdateRecipientMode.NONE,
+  cancelMode: CancelMode.NONE,
+});
+await send(instructions);
+console.log(`Lock: ${await deriveEscrow(base.address)}`);
+```
+
+```bash
+npx tsx --env-file=.env lock-until.ts TOKEN_ADDRESS
+```
+
+```text
+Confirmed: 4B1C8Y7r3NNABLrb4NV94UmePzx2EZcmvBw5HES8V63Lt3ApKSn1YRXyACgLUQyvrpr9bkG2f81ucJgkN9ysWbvF
+Lock: Chycpmfb2MkaF1N7D9L8FgbUjyG3QyBqJe832usVQDXH
+```
+
+## Name a Lock
+
+Metadata gives a lock a label that apps can show. The lock's creator signs, once per lock. Pass the address that `create-lock.ts` printed.
+
+```typescript name-lock.ts
+import { address } from "@solana/kit";
+import { LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+
+const { instructions } = await locks.createVestingEscrowMetadata({
+  escrow: address(process.argv[2]!), // your lock
+  creator: wallet,
+  name: "Core team",
+  description: "Four-year vesting for the core team",
+  creatorEmail: "",
+  recipientEmail: "",
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env name-lock.ts LOCK_ADDRESS
+```
+
+<Warning>
+  Metadata is public and stays on-chain until the lock is closed. Leave the email fields empty unless both people agree to publish them.
+</Warning>
+
+## Check What Can Be Claimed
+
+The team lock unlocks nothing for a year. To see unlocks and claims now, create a lock that starts now and releases every few seconds: 100 tokens at once, then 100 more every 5 seconds for 30 minutes.
+
+```typescript short-lock.ts
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { CancelMode, deriveEscrow, LockClient, UpdateRecipientMode } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const tokenMint = address(process.argv[2]!); // a token with 6 decimals
+
+const base = await generateKeyPairSigner();
+const now = Math.floor(Date.now() / 1000);
+
+const { instructions } = await locks.createVestingEscrowV2({
+  base,
+  sender: wallet,
+  recipient: wallet.address,
+  tokenMint,
+  vestingStartTime: now,
+  cliffTime: now,
+  cliffUnlockAmount: 100_000_000n, // 100 tokens
+  frequency: 5, // seconds
+  amountPerPeriod: 100_000_000n, // 100 tokens
+  numberOfPeriod: 360,
+  updateRecipientMode: UpdateRecipientMode.NONE,
+  cancelMode: CancelMode.CREATOR_ONLY,
+});
+await send(instructions);
+console.log(`Lock: ${await deriveEscrow(base.address)}`);
+```
+
+```bash
+npx tsx --env-file=.env short-lock.ts TOKEN_ADDRESS
+```
+
+```text
+Confirmed: 57th1ZfT1gvY7QjBM5esZvBV2Ji7mHn85Wsvunp4GEHwNGwT4NsubevMg99qto1zJsKdk1GnES27A5rAvz9FLaWy
+Lock: FEJtaBKx9U1YzPxi9v5Ypnwk3RDpye8AW2dyRDzADMcM
+```
+
+The lock stores the schedule and what was claimed so far. `getUnlockedAmount` and `getClaimableAmount` run the program's unlock math on it.
+
+```typescript check-lock.ts
+import { address } from "@solana/kit";
+import { getClaimableAmount, getUnlockedAmount, LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const lock = await locks.getEscrow(address(process.argv[2]!)); // your lock
+const timestamp = Math.floor(Date.now() / 1000);
+
+console.log("Unlocked: ", getUnlockedAmount(lock, timestamp));
+console.log("Claimable:", getClaimableAmount(lock, timestamp));
+```
+
+```bash
+npx tsx --env-file=.env check-lock.ts LOCK_ADDRESS
+```
+
+```text
+Unlocked:  300000000n
+Claimable: 300000000n
+```
+
+`getClaimableAmount` returns 0 for a canceled lock, which has paid out everything. `getUnlockedAmount` follows the schedule and does not look at cancellation.
+
+## Claim
+
+The recipient signs. `maxAmount` is a limit, and without it the claim takes everything that has unlocked. The SDK creates the recipient's token account if it is missing. Use the address that `short-lock.ts` printed.
+
+```typescript claim.ts
+import { address } from "@solana/kit";
+import { LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const escrow = address(process.argv[2]!); // your lock
+
+const { instructions } = await locks.claimV2({ escrow, recipient: wallet });
+await send(instructions);
+
+const lock = await locks.getEscrow(escrow);
+console.log(`Claimed: ${lock.totalClaimedAmount}`);
+```
+
+```bash
+npx tsx --env-file=.env claim.ts LOCK_ADDRESS
+```
+
+```text
+Confirmed: 5Qe6AZ3k9k2BdwRhWsY5tRL3nWkrte6MDEZ9h274TsrgMa1oSuihQkCKwB4DaNjQmPCgrEpYqdXT6SwXzKFiMuB3
+Claimed: 300000000
+```
+
+A claim before the first unlock succeeds and pays 0.
+
+### Claim to Another Wallet
+
+The recipient can send a claim to any token account. Name the destination in `recipientToken`. It must exist, so this creates it in the same transaction. Pass your lock and any wallet address you own.
+
+```typescript claim-to-wallet.ts
+import { address } from "@solana/kit";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+} from "@solana-program/token-2022";
+import { getTokenProgram, LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const escrow = address(process.argv[2]!); // your lock
+const owner = address(process.argv[3]!); // the destination wallet
+
+const { tokenMint: mint, tokenProgramFlag } = await locks.getEscrow(escrow);
+const tokenProgram = getTokenProgram(tokenProgramFlag);
+const [destination] = await findAssociatedTokenPda({ mint, owner, tokenProgram });
+
+const { instructions } = await locks.claimV2({
+  escrow,
+  recipient: wallet,
+  maxAmount: 50_000_000n, // at most 50 tokens
+  recipientToken: destination,
+});
+await send([
+  getCreateAssociatedTokenIdempotentInstruction({ payer: wallet, ata: destination, owner, mint, tokenProgram }),
+  ...instructions,
+]);
+```
+
+```bash
+npx tsx --env-file=.env claim-to-wallet.ts LOCK_ADDRESS WALLET_ADDRESS
+```
+
+## Find Locks
+
+Filter the program's accounts by recipient, creator or mint. Your RPC must allow `getProgramAccounts`.
+
+```typescript find-locks.ts
+import { address } from "@solana/kit";
+import { LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const tokenMint = address(process.argv[2]!); // your token
+
+const toClaim = await locks.getEscrows({ recipient: wallet.address });
+const ofToken = await locks.getEscrows({ tokenMint });
+const created = await locks.getEscrows({ creator: wallet.address });
+
+for (const { publicKey, account } of toClaim) {
+  console.log(publicKey, account.totalClaimedAmount);
+}
+console.log(`${ofToken.length} locks of the token, ${created.length} created by you`);
+```
+
+```bash
+npx tsx --env-file=.env find-locks.ts TOKEN_ADDRESS
+```
+
+```text
+3ExEKPf9x5LV6JHc7heeNxSHW4YBS2FWbDphrFFK7978 20000000n
+Hua46LakAQZqCRrBwJEG5hBTRLj25EDZxzn7WMy7P58N 0n
+Chycpmfb2MkaF1N7D9L8FgbUjyG3QyBqJe832usVQDXH 0n
+FEJtaBKx9U1YzPxi9v5Ypnwk3RDpye8AW2dyRDzADMcM 350000000n
+3 locks of the token, 4 created by you
+```
+
+## Change the Recipient
+
+The lock's `updateRecipientMode` decides who can sign. The team lock from `create-lock.ts` allows its recipient. Pass that lock and the new recipient's wallet address.
+
+```typescript change-recipient.ts
+import { address } from "@solana/kit";
+import { LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const escrow = address(process.argv[2]!); // your lock
+
+const { instructions } = await locks.updateVestingEscrowRecipient({
+  escrow,
+  signer: wallet,
+  newRecipient: address(process.argv[3]!),
+});
+await send(instructions);
+
+const lock = await locks.getEscrow(escrow);
+console.log(`Recipient: ${lock.recipient}`);
+```
+
+```bash
+npx tsx --env-file=.env change-recipient.ts LOCK_ADDRESS WALLET_ADDRESS
+```
+
+```text
+Confirmed: 575YexkuKkgaEvVDASJLFkNyHP7tYtDKvDueBnGcF6jvhuhuXcnLmx2JDCMfmVVWXXstwboyjkfyTUjcj7WjZwdG
+Recipient: 8wxxw3yqkWmfh75dwqAhQm9ceWyxa66C9wPMRfbj8Buw
+```
+
+<Note>
+  Unlocked tokens that were not claimed move with the lock. Claim first if they should stay with the current recipient.
+</Note>
+
+## Cancel a Lock
+
+The lock's `cancelMode` decides who can sign. Unlocked tokens go to the recipient, the rest goes back to the creator and the rent of the token account goes to `rentReceiver`, which defaults to the creator. Both token accounts must exist, so the transaction creates them first. You created the team lock, so you can cancel it.
+
+```typescript cancel-lock.ts
+import { address } from "@solana/kit";
+import { LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+
+const { instructions } = await locks.cancelVestingEscrow({
+  escrow: address(process.argv[2]!), // your lock
+  signer: wallet,
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env cancel-lock.ts LOCK_ADDRESS
+```
+
+## Close a Lock
+
+After a lock is canceled or fully claimed, its creator can close it. The rent of the lock and its metadata goes to the creator.
+
+```typescript close-lock.ts
+import { address } from "@solana/kit";
+import { LockClient } from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+
+const { instructions } = await locks.closeVestingEscrow({
+  escrow: address(process.argv[2]!), // your canceled or fully claimed lock
+  creator: wallet,
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env close-lock.ts LOCK_ADDRESS
+```
+
+The same call works with or without metadata.
+
+## Create Locks in Batches
+
+One Merkle root can stand for thousands of locks. You publish the root, fund it once, and each lock opens when someone presents its proof. [Batch Locks](/helper-products/met-lock/batch-locks) explains the design.
+
+The file below does the whole flow in three steps:
+
+1. **Build the tree.** The leaf holds every setting of a lock, so a proof only opens the lock you planned. `createRootEscrowTree` hashes the [leaves](/developer-guides/met-lock/program/accounts#merkle-leaf) and returns the root, the proof of each lock and the two limits of the root escrow.
+2. **Create and fund the root escrow.** `maxClaimAmount` is the total of every lock and `maxEscrow` is their number. The total must be exact: tokens that no lock claims cannot be withdrawn from a root escrow. Funding reads the root escrow, so send it after the creation is confirmed.
+3. **Open a lock from the root.** Anyone can send this with a valid proof. The payer covers the rent, and the lock always goes to the planned recipient.
+
+```typescript batch-lock.ts
+import { address, generateKeyPairSigner } from "@solana/kit";
+import {
+  CancelMode,
+  createRootEscrowTree,
+  deriveBase,
+  deriveEscrow,
+  deriveRootEscrow,
+  LockClient,
+  UpdateRecipientMode,
+} from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const tokenMint = address(process.argv[2]!); // a token with 6 decimals
+
+const MONTH = 2_629_800n; // a twelfth of a year, in seconds
+
+// Your members. Here your wallet and two new addresses
+const members = [
+  wallet.address,
+  (await generateKeyPairSigner()).address,
+  (await generateKeyPairSigner()).address,
+];
+const launch = BigInt(Math.floor(Date.now() / 1000));
+
+const planned = members.map((recipient) => ({
+  recipient,
+  vestingStartTime: launch,
+  cliffTime: launch,
+  frequency: MONTH,
+  cliffUnlockAmount: 100_000_000n, // 100 tokens
+  amountPerPeriod: 100_000_000n, // 100 tokens
+  numberOfPeriod: 4,
+  updateRecipientMode: UpdateRecipientMode.NONE,
+  cancelMode: CancelMode.NONE,
+}));
+const tree = await createRootEscrowTree(planned);
+
+const base = await generateKeyPairSigner();
+const rootEscrow = await deriveRootEscrow(base.address, tokenMint);
+
+const creation = await locks.createRootEscrow({
+  base,
+  payer: wallet, // also the creator of every lock in the batch
+  tokenMint,
+  maxClaimAmount: tree.maxClaimAmount,
+  maxEscrow: tree.maxEscrow,
+  root: tree.root,
+});
+await send(creation.instructions);
+
+const funding = await locks.fundRootEscrow({ rootEscrow, payer: wallet });
+await send(funding.instructions);
+
+const index = 0; // which member's lock to open
+const { instructions } = await locks.createVestingEscrowFromRoot({
+  rootEscrow,
+  payer: wallet,
+  proof: tree.proofs[index],
+  ...planned[index],
+});
+await send(instructions);
+console.log(`Lock: ${await deriveEscrow(await deriveBase(rootEscrow, planned[index].recipient))}`);
+
+const batch = await locks.getRootEscrow(rootEscrow);
+console.log(`${batch.totalEscrowCreated} of ${batch.maxEscrow} locks opened`);
+```
+
+```bash
+npx tsx --env-file=.env batch-lock.ts TOKEN_ADDRESS
+```
+
+```text
+Confirmed: 5uJKpDwY6X4Fc1iBTFkgr4XtPF4GSyDX7yWGkhM76fCEwSmtbrdW6Bfneg5TZPq2vHn13PgpdvTYnqD5axCNTseX
+Confirmed: 5LW4aM7LpUuYWc2NvejV7kfnsqVh53TdnJ3fzkrQ5sa8Nz3moJbxyxUxL77dAUTkZDF8BVUWvPzrt2QekDUn1Dd7
+Confirmed: 4zYuKEPSeod27xzzScFaCS2brS5Lh4XrFQay147X6AfX1rXn4kM3xY9W7tqBRy9DUz6AiUQnxf3g4bn9tpy1aN8
+Lock: F7m7ceti9scucwoZdhkYordBj3awt3gnff9HTzXbCApL
+1 of 3 locks opened
+```
+
+To let recipients open their own locks, host each wallet's settings and proof on your site and build the last instruction in the browser with the recipient as `payer`. After that, a batch lock is claimed, canceled and closed like any other.
+
+## Transfer Hook Mints
+
+Every `LockClient` builder that moves tokens finds the hook's extra accounts for you, so the calls above work for a mint with a hook as they are. The accounts are resolved for a transfer of 0, so a hook that derives an account from the amount is not supported.
+
+Only an instruction you build with the generated client needs `getTransferHookAccounts`. A cancel makes two transfers, so pass both in one call and append the result to the instruction. Run this on a lock that you can cancel, such as a new one from `short-lock.ts`.
+
+```typescript hook-cancel.ts
+import { address } from "@solana/kit";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+} from "@solana-program/token-2022";
+import {
+  getCancelVestingEscrowInstructionAsync,
+  getTokenProgram,
+  getTransferHookAccounts,
+  LockClient,
+} from "@meteora-ag/met-lock-sdk";
+import { rpc, send, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const escrow = address(process.argv[2]!); // your lock
+
+const lock = await locks.getEscrow(escrow);
+const mint = lock.tokenMint;
+const tokenProgram = getTokenProgram(lock.tokenProgramFlag);
+const tokenAccountOf = async (owner: typeof escrow) => {
+  const [tokenAccount] = await findAssociatedTokenPda({ mint, owner, tokenProgram });
+  return tokenAccount;
+};
+const escrowToken = await tokenAccountOf(escrow);
+const creatorToken = await tokenAccountOf(lock.creator);
+const recipientToken = await tokenAccountOf(lock.recipient);
+
+const { remainingAccountsInfo, remainingAccounts } = await getTransferHookAccounts(rpc, mint, tokenProgram, [
+  { source: escrowToken, destination: recipientToken, authority: escrow },
+  { source: escrowToken, destination: creatorToken, authority: escrow },
+]);
+const instruction = await getCancelVestingEscrowInstructionAsync({
+  escrow,
+  tokenMint: mint,
+  escrowToken,
+  creatorToken,
+  recipientToken,
+  rentReceiver: lock.creator,
+  signer: wallet,
+  tokenProgram,
+  remainingAccountsInfo,
+});
+
+const createTokenAccount = (ata: typeof escrow, owner: typeof escrow) =>
+  getCreateAssociatedTokenIdempotentInstruction({ payer: wallet, ata, owner, mint, tokenProgram });
+
+await send([
+  createTokenAccount(creatorToken, lock.creator),
+  createTokenAccount(recipientToken, lock.recipient),
+  { ...instruction, accounts: [...instruction.accounts, ...remainingAccounts] },
+]);
+```
+
+```bash
+npx tsx --env-file=.env hook-cancel.ts LOCK_ADDRESS
+```
+
+Both token accounts must exist when the cancel instruction runs. For a mint without a hook, `getTransferHookAccounts` returns `null` and no accounts, and the instruction works the same.
+
+## Lock From a Multisig
+
+When the sender is a program-owned address, such as a Squads vault, pass it as `createNoopSigner(vault)`. The builder marks it as a signer without signing for it. This file builds the instructions and sends nothing.
+
+```typescript multisig-lock.ts
+import { address, createNoopSigner, generateKeyPairSigner } from "@solana/kit";
+import { CancelMode, deriveEscrow, LockClient, UpdateRecipientMode } from "@meteora-ag/met-lock-sdk";
+import { rpc, wallet } from "./setup.ts";
+
+const locks = new LockClient(rpc);
+const tokenMint = address(process.argv[2]!); // a token with 6 decimals
+const vault = createNoopSigner(address(process.argv[3]!)); // the multisig vault
+
+const MONTH = 2_629_800n; // a twelfth of a year, in seconds
+
+// 10,000,000 tokens: a 25% cliff, then 36 equal periods
+const total = 10_000_000_000_000n;
+const amountPerPeriod = (total * 75n) / 100n / 36n;
+
+const base = await generateKeyPairSigner();
+const start = BigInt(Math.floor(Date.now() / 1000));
+
+const { instructions } = await locks.createVestingEscrowV2({
+  base,
+  sender: vault,
+  recipient: wallet.address,
+  tokenMint,
+  vestingStartTime: start,
+  cliffTime: start + 12n * MONTH,
+  frequency: MONTH,
+  cliffUnlockAmount: total - amountPerPeriod * 36n,
+  amountPerPeriod,
+  numberOfPeriod: 36,
+  updateRecipientMode: UpdateRecipientMode.NONE,
+  cancelMode: CancelMode.CREATOR_ONLY,
+});
+
+console.log(`Lock: ${await deriveEscrow(base.address)}`);
+console.log(`${instructions.length} instructions to propose`);
+```
+
+```bash
+npx tsx --env-file=.env multisig-lock.ts TOKEN_ADDRESS VAULT_ADDRESS
+```
+
+```text
+Lock: EB5rx7gp4pj15jsCTcwvE1sCQLCjSgKvnhjKsmd2q78U
+2 instructions to propose
+```
+
+Submit the instructions through your multisig. The `base` keypair signs too, so check that your multisig supports extra signers, and keep `base` in the same process until it has signed.
+
+`claimV2` works for a program-owned recipient the same way: pass `createNoopSigner(vault)` as `recipient` and submit the instructions through the multisig. A program that receives a lock [claims by CPI](/developer-guides/met-lock/rust-integration/cpi#claim-to-a-pda).

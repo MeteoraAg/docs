@@ -1,93 +1,73 @@
 ---
 title: "DAMM v2 Dynamic Fees"
 sidebarTitle: "Dynamic Fees"
-description: "Learn how DAMM v2 dynamic fees add a volatility-responsive fee layer on top of the selected base fee mode."
-llmsDescription: "Explains DAMM v2 dynamic fees, covering optional volatility-based fees, volatility accumulator, volatility reference, filter period, decay period, reduction factor, max volatility accumulator, variable fee control, fixed 1 bps bin step, total trading fee calculation, validation limits, and update behavior."
+description: "Earn more from volatile trading on DAMM v2 with a second fee that rises after sharp price moves and fades when trading slows."
+keywords: ["volatility fee", "variable fee"]
 ---
 
-DAMM v2 dynamic fees are an optional fee layer that responds to market volatility. When price movement is higher, the dynamic fee can increase. When the market calms down, the dynamic fee decays.
+import { DynamicFee } from "/snippets/widgets/dynamic-fee.jsx";
 
-This gives pools a way to charge more during turbulent periods without permanently raising the base fee.
+Liquidity providers carry the most risk right after a sharp price move, and the dynamic fee pays them for it. A pool can keep a moderate base fee for calm markets and still earn more in volatile ones.
 
-## How It Fits With Base Fees
+## Fee in Three Markets
 
-Every DAMM v2 pool has one base fee mode. Dynamic fees sit on top of that base fee:
+This pool has a 1% base fee and the SDK's default dynamic fee.<Visibility for="humans"> Play each market to see what every swap pays.</Visibility>
 
-```math
-\text{Total Trading Fee} = \text{Base Fee} + \text{Dynamic Fee}
-```
+<DynamicFee product="damm-v2" />
 
-If dynamic fees are disabled, the dynamic fee is zero.
+Quick moves add up, so a sharp move raises the fee with every swap. A steady climb with pauses costs almost nothing extra, even when the price ends up just as far away.
 
-## How It Works
+| Recent price move | Dynamic fee | Total fee | Fee on a 1,000 USDC buy |
+| --- | --- | --- | --- |
+| None | 0% | 1% | 10.00 USDC |
+| 5% | 0.0231% | 1.0231% | 10.23 USDC |
+| 10% | 0.0911% | 1.0911% | 10.91 USDC |
+| 15% or more | 0.1999% | 1.1999% | 12.00 USDC |
 
-DAMM v2 tracks recent price movement through a volatility accumulator. The accumulator rises when price changes and can decay or reset over time.
+The fee grows with the square of the price move, so small moves add very little. A fall counts as the rise that would undo it, so a 10% fall counts as an 11.1% move.
 
-Key settings include:
+## Who Pays for a Move
 
-| Setting | Product Meaning |
-| --- | --- |
-| Bin step | Price sensitivity used by the volatility calculation; currently fixed to 1 bps |
-| Filter period | Very short-term window that helps smooth noisy updates |
-| Decay period | Time window after which volatility can decay or reset |
-| Reduction factor | How much of the previous accumulator becomes the next volatility reference |
-| Max volatility accumulator | Cap that prevents the volatility measure from growing without bound |
-| Variable fee control | How strongly volatility affects the final dynamic fee numerator |
+A swap pays the dynamic fee stored by earlier swaps. Its own price move is recorded when it finishes and is charged to the swaps after it.
 
-The dynamic fee numerator is:
+The stored fee changes only when somebody swaps. After a long quiet period, the first swap still pays the last recorded fee and resets it for later swaps.
 
-```math
-\left\lceil
-\frac{(\text{Volatility Accumulator} \times \text{Bin Step})^2 \times \text{Variable Fee Control}}{100{,}000{,}000{,}000}
-\right\rceil
-```
+## Volatility Tracking
 
-## Validation Limits
+The pool keeps a measure of how far the price has moved from a recent **reference price**. Two time windows decide what happens at each swap:
 
-The current implementation enforces:
+| Time since the last price-moving swap | Reference price | Earlier volatility kept |
+| --- | --- | --- |
+| Less than the filter period | Unchanged, so quick swaps add up | All of it |
+| From the filter period to the decay period | Set to the current price | The set share |
+| The decay period or more | Set to the current price | None |
 
-| Parameter | Constraint |
-| --- | --- |
-| `bin_step` | Must equal `1` |
-| `bin_step_u128` | Must equal the default fixed-point value for 1 bps |
-| `filter_period` and `decay_period` | `filter_period < decay_period` |
-| `reduction_factor` | At most `10000` |
-| `variable_fee_control` | At most `0xffffff` |
-| `max_volatility_accumulator` | At most `0xffffff` |
+After the swap, the new measure is the volatility kept plus the distance from the reference price to the new price, up to a maximum.
 
-Operators can enable or update dynamic fees with non-default dynamic fee parameters. Passing default dynamic fee parameters disables dynamic fees, but only if dynamic fees are already enabled.
+## Settings
 
-## Why Use Dynamic Fees
+| Setting (SDK name) | Effect | Limit | SDK default |
+| --- | --- | --- | --- |
+| Filter period (`filterPeriod`) | Moves closer together than this add up | Shorter than the decay period | 10 seconds |
+| Decay period (`decayPeriod`) | After this long, earlier volatility is forgotten | Longer than the filter period | 120 seconds |
+| Share kept (`reductionFactor`) | How much volatility survives between the two windows | 0% to 100% | 50% |
+| Maximum volatility (`maxVolatilityAccumulator`) | Where the fee stops growing | The SDK accepts up to a 15% price move | A 15% price move |
+| Fee strength (`variableFeeControl`) | How much fee a given volatility adds | Set by the helper | 20% of the base fee at the maximum |
+
+The math is on [Formulas](/developer-guides/damm-v2/formulas#dynamic-fee).
+
+Meteora can [turn the dynamic fee on, change it or turn it off](/core-products/damm-v2/fees/overview#changing-fees-after-creation) on a live pool.
+
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Volatility Response" icon="wave-pulse" iconType="solid">
-    Fees can increase when market movement becomes more intense.
+  <Card title="Time Scheduler" icon="clock" iconType="solid" href="/core-products/damm-v2/fees/time-scheduler">
+    A base fee that falls as time passes.
   </Card>
-  <Card title="LP Compensation" icon="hand-holding-dollar" iconType="solid">
-    LPs can earn higher fees during periods where price risk may be higher.
+  <Card title="Market Cap Scheduler" icon="chart-line" iconType="solid" href="/core-products/damm-v2/fees/market-cap-scheduler">
+    A base fee that falls as the price rises.
   </Card>
-  <Card title="Temporary Protection" icon="shield" iconType="solid">
-    The fee can decay as volatility settles instead of staying elevated forever.
-  </Card>
-  <Card title="Works With Base Modes" icon="layer-group" iconType="solid">
-    Dynamic fees can be paired with DAMM v2 base fee modes for more adaptive fee design.
+  <Card title="Dynamic Fees in the SDK" icon="code" iconType="solid" href="/developer-guides/damm-v2/typescript-sdk/reference/fee-calculation-utilities#getdynamicfeeparams">
+    Build the settings from your base fee.
   </Card>
 </CardGroup>
-
-## Product Examples
-
-<AccordionGroup>
-  <Accordion title="Launch With Extra Volatility Protection">
-    A launch pool can use a time scheduler or market cap scheduler as the base fee, then add dynamic fees to react to sudden price movement.
-  </Accordion>
-  <Accordion title="Mature Pool With Adaptive LP Fees">
-    A long-term pool can keep a moderate base fee and let dynamic fees increase only when trading becomes volatile.
-  </Accordion>
-  <Accordion title="Integrator-Controlled Risk Settings">
-    Launchpads can create fee presets with different dynamic fee sensitivity for different token categories.
-  </Accordion>
-</AccordionGroup>
-
-## Important Takeaway
-
-Dynamic fees are not a replacement for the base fee. They are an adaptive layer. The base fee defines the pool's default fee behavior, while the dynamic fee responds to recent market movement.

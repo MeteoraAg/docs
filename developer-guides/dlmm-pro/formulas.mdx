@@ -1,0 +1,480 @@
+---
+title: "DLMM Pro Formulas"
+sidebarTitle: "Formulas"
+description: "The integer math behind DLMM Pro prices, liquidity, fees, rewards, orders and vesting, with the rounding and a worked example for each."
+---
+
+[DLMM Pro](/core-products/dlmm-pro/what-is-dlmm-pro) computes prices, deposits, fees and payouts with integers. Prices are stored as Q64.64 fixed-point square roots, fee numerators are over `1,000,000,000`, and shares in basis points are over `10,000`. Where rounding matters, the program rounds against the user: deposits round up, withdrawals and outputs round down.
+
+For example, a `0.30%` fee is a numerator of `3,000,000`, and a fee on `1,000,000,000` atoms taken from the input is `3,000,000` atoms.
+
+## Formula Index
+
+| Value | Section |
+| --- | --- |
+| A tick's price or a price's tick | [Prices](#prices) |
+| What a range takes in and pays out | [Liquidity and Token Amounts](#liquidity-and-token-amounts) |
+| The fee on a swap | [Trading Fee](#trading-fee), [Base Fee Schedules](#base-fee-schedules) and [Dynamic Fee](#dynamic-fee) |
+| Who gets how much of a fee | [Fee Split](#fee-split) |
+| What a position has earned | [LP Fees and Rewards per Position](#lp-fees-and-rewards-per-position) |
+| What a campaign costs | [Rewards Funding](#rewards-funding) |
+| What a limit order pays | [Limit Order Proceeds](#limit-order-proceeds) |
+| What a lock has released | [Vesting](#vesting) |
+| What a token's transfer fee takes | [Transfer Fees](#transfer-fees) |
+
+## Prices
+
+Tick `i` has price, in atoms of token Y per atom of token X:
+
+```math
+P(i) = 1.0001^{i}
+```
+
+The pool stores the square root as a Q64.64 number:
+
+```math
+\text{sqrt\_price} = \sqrt{P} \times 2^{64}
+```
+
+To convert to whole tokens:
+
+```math
+P_{\text{UI}} = P \times 10^{\,\text{decimals}_X - \text{decimals}_Y}
+```
+
+The current tick is the largest `i` with `P(i) ≤ P`, with one exception: when the price sits exactly on a tick that a swap has just crossed downward, or a swap buying X stops on a tick that still has asks, the pool records the tick below. Usable ticks are multiples of the tick spacing `s`, so neighboring usable ticks differ in price by a factor of `1.0001^s`.
+
+### Price Derivation and Example
+
+Each tick multiplies the price by `1.0001`, so it multiplies the square-root price by `1.0001^(1/2)`, about `1.00005`. Swap and liquidity math is linear in the square-root price, which is why the pool stores it. The program builds the square-root price of a tick with integer arithmetic and truncates it to Q64.64. Going back, `tickIdFromSqrtPrice` returns the tick `T` with `√P(T) ≤ √P < √P(T + 1)`.
+
+| Tick | Square-root price, Q64.64 | Price |
+| --- | --- | --- |
+| -100 | `18354745142194483561` | 0.99005033 |
+| -1 | `18445821805675392311` | 0.99990001 |
+| 0 | `18446744073709551616` | 1 |
+| 1 | `18447666387855959850` | 1.0001 |
+| 100 | `18539204128674405812` | 1.01004966 |
+| 105 | `18543839277322445255` | 1.01055479 |
+| 110 | `18548475584844557193` | 1.01106017 |
+
+Tick 0 is exactly `2^64`. The lowest tick, `-443636`, has the square-root price `4295048016` and the highest, `443636`, has `79226673515401279992447579055`.
+
+### Converting a Price to a Tick
+
+Multiply the whole-token price by `10^(decimals_Y - decimals_X)`, take the square root, scale by `2^64` and take the tick at or below it. Then round down to a multiple of the tick spacing to place a range edge or an order. With SOL (9 decimals) and USDC (6 decimals) at 150 USDC per SOL:
+
+| | SOL is X, USDC is Y | USDC is X, SOL is Y |
+| --- | --- | --- |
+| Price in atoms | `150 × 10^(6 - 9) = 0.15` | `(1 / 150) × 10^(9 - 6) = 6.6667` |
+| Tick at or below the price | `-18973` | `18972` |
+| Price of that tick in whole tokens | 149.987 USDC per SOL | 0.00666657 SOL per USDC |
+| Usable tick at spacing 4, rounded down | `-18976`, 149.942 USDC per SOL | `18972`, 0.00666657 SOL per USDC |
+| Next usable tick up at spacing 4 | `-18972`, 150.002 USDC per SOL | `18976`, 0.00666923 SOL per USDC |
+
+Swapping which token is X negates the exact tick. Because the result is rounded down, the two ticks differ by one: `-18973` and `18972`.
+
+## Liquidity and Token Amounts
+
+For a range `[P_l, P_u)` holding liquidity `L`, with the pool at price `P`:
+
+| Pool price | Token X | Token Y |
+| --- | --- | --- |
+| Below the range | `L × (√P_u − √P_l) / (√P_l × √P_u)` | 0 |
+| Inside the range | `L × (√P_u − √P) / (√P × √P_u)` | `L × (√P − √P_l)` |
+| At or above the upper edge | 0 | `L × (√P_u − √P_l)` |
+
+Deposits round these amounts up and withdrawals round them down.
+
+Going the other way, the most liquidity two budgets can fund inside the range is:
+
+```math
+L = \min\left( \frac{x \times \sqrt{P}\sqrt{P_u}}{\sqrt{P_u} - \sqrt{P}},\; \frac{y}{\sqrt{P} - \sqrt{P_l}} \right)
+```
+
+Below the range only the X term applies, with `√P_l` in place of `√P`. Above it only the Y term applies, with `√P_u` in place of `√P`. `L` rounds down. A by-weight deposit gives each range `L = multiplier × weight`.
+
+### Amount Derivation and Example
+
+Inside a range the pool behaves like a constant-product pool with virtual reserves `L / √P` of token X and `L × √P` of token Y. Moving the price from `√P` up to `√P_u` sells `L × (1/√P - 1/√P_u)` of X, which is the table's X formula. Moving it down to `√P_l` sells `L × (√P - √P_l)` of Y. Outside the range only one token is held, so the other term is zero and the formula uses the range's own edges.
+
+With `L = 1,000,000,000,000`, the range `[100, 110)` and the price on tick 105, using the square-root prices from the table above:
+
+| | Exact | Deposit, rounded up | Withdraw, rounded down |
+| --- | --- | --- | --- |
+| Token X | `L × (√P_u - √P) / (√P × √P_u)` | 248,647,491 | 248,647,490 |
+| Token Y | `L × (√P - √P_l)` | 251,271,912 | 251,271,911 |
+
+Going the other way, with the price on tick 5 and the range `[0, 10)`, a budget of `1,000,000` X funds `L_x = ⌊1,000,000 × √P √P_u / (√P_u - √P)⌋ = 4,001,700,267` and a budget of `1,000,000` Y funds `L_y = ⌊1,000,000 / (√P - √P_l)⌋ = 3,999,700,017`. The deposit uses the smaller, `3,999,700,017`, and needs 999,501 X and 1,000,000 Y.
+
+### Imbalanced Deposit
+
+For a deposit into one range, each token with a cap gives a budget equal to the smaller of its cap and the wallet balance, taken after the transfer fee. The liquidity from that budget uses the range from the larger of `√P_l` and `√P` up to the larger of `√P_u` and `√P` for X, and from the smaller of `√P_l` and `√P` up to the smaller of `√P_u` and `√P` for Y. The deposit takes the smaller of the two liquidities, or the one liquidity if only one cap is given or the range needs only one token:
+
+```math
+L = \min(L_x, L_y)
+```
+
+With the price on tick 5, the range `[0, 10)` and a wallet of 1,000,000 X and 5,000,000 Y, `L_x = 4,001,700,267` is the smaller, so the deposit takes 1,000,000 X and 1,000,501 Y and leaves 3,999,499 Y in the wallet. For the range `[20, 30)`, entirely above the price, 1,000,000 X alone gives `L = 2,002,601,540`.
+
+### By-Weight Multiplier
+
+A by-weight deposit sets the liquidity of range `i` to `L_i = m × w_i`, with `w_i` from 1 to 255 and `m` a 128-bit integer. No product can pass `2^127 - 1`. The program does not choose `m`. The SDK's `multiplierFromAmounts` finds the largest `m` whose exact, rounded-up deposit, transfer fee included, fits both budgets, by bisection, because the deposit grows with `m` but rounds per range. Take the stacked (horizontal) layout of a Curve with weights 1 2 3 4 5 4 3 2 1 from [Liquidity Shapes](/core-products/dlmm-pro/liquidity-shapes), at tick spacing 10, columns from tick -40 to 50 and the price on tick 5. It is five ranges of weight 1: `[-40, 50)`, `[-30, 40)`, `[-20, 30)`, `[-10, 20)` and `[0, 10)`. With budgets of 1,000,000,000 X and 1,000,000,000 Y, `m = 160,099,998,960`. Each range gets that liquidity, and the deposit is 999,500,150 X and 1,000,000,000 Y, so Y limits it.
+
+With `m = 1,000,000,000`, the same Curve as nine side-by-side (vertical) ranges and as five stacked ranges takes the same tokens:
+
+| Layout | Range | Liquidity | Deposit X | Deposit Y |
+| --- | --- | --- | --- | --- |
+| Vertical | `[-40, -30)` | 1,000,000,000 | 0 | 499,101 |
+| Vertical | `[-30, -20)` | 2,000,000,000 | 0 | 998,701 |
+| Vertical | `[-20, -10)` | 3,000,000,000 | 0 | 1,498,801 |
+| Vertical | `[-10, 0)` | 4,000,000,000 | 0 | 1,999,401 |
+| Vertical | `[0, 10)` | 5,000,000,000 | 1,249,469 | 1,250,094 |
+| Vertical | `[10, 20)` | 4,000,000,000 | 1,998,401 | 0 |
+| Vertical | `[20, 30)` | 3,000,000,000 | 1,498,052 | 0 |
+| Vertical | `[30, 40)` | 2,000,000,000 | 998,202 | 0 |
+| Vertical | `[40, 50)` | 1,000,000,000 | 498,852 | 0 |
+| Horizontal | `[-40, 50)` | 1,000,000,000 | 2,246,797 | 2,247,921 |
+| Horizontal | `[-30, 40)` | 1,000,000,000 | 1,747,946 | 1,748,820 |
+| Horizontal | `[-20, 30)` | 1,000,000,000 | 1,248,845 | 1,249,469 |
+| Horizontal | `[-10, 20)` | 1,000,000,000 | 749,494 | 749,869 |
+| Horizontal | `[0, 10)` | 1,000,000,000 | 249,894 | 250,019 |
+
+Both layouts deposit 6,242,976 X and 6,246,098 Y in total.
+
+## Trading Fee
+
+The fee rate is the base fee plus the dynamic fee, capped at 99%:
+
+```math
+f = \min(f_{\text{base}} + f_{\text{dynamic}},\; 990{,}000{,}000)
+```
+
+When the fee is taken from a whole amount `a` (the input, or the output, depending on the collect fee mode), the fee is rounded up:
+
+```math
+\text{fee} = \left\lceil \frac{a \times f}{10^{9}} \right\rceil
+```
+
+When the fee is taken from the input and a step uses only part of it, the program works back from the net amount `a_net` that the step fills: the gross input is `⌈a_net × 10^9 / (10^9 − f)⌉`, and the fee is the difference.
+
+With `f = 3,000,000` (0.30%), a gross amount of `1,000,001` has a fee of `⌈1,000,001 × 3,000,000 / 10^9⌉ = ⌈3,000.003⌉ = 3,001` and a net of `997,000`. Going back from a net of `997,000`, the gross is `⌈997,000 × 10^9 / 997,000,000⌉ = 1,000,000` and the fee is `3,000`. A gross of `1,000,000,000` has a fee of exactly `3,000,000`. The fee always rounds up, so the payer never pays less than the exact fee.
+
+The cap applies to the sum. With a base fee of 98.9% (`989,000,000`) and a dynamic fee of `5,000,000`, the sum is `994,000,000`, so the rate is `990,000,000`.
+
+### Fee Mode Example
+
+A 0.30% fee on a pool holding `1,000,000,000,000` liquidity at price 1, with a swap of `1,000,000,000` atoms:
+
+| Mode | Swap | Fee token | Fee | Taken from | The swapper receives |
+| --- | --- | --- | --- | --- | --- |
+| `OutputToken` | Buy X with Y | X | 2,997,003 | Output of 999,000,999 X | 996,003,996 X |
+| `OutputToken` | Sell X for Y | Y | 2,997,003 | Output of 999,000,999 Y | 996,003,996 Y |
+| `OnlyY` | Buy X with Y | Y | 3,000,000 | Input of 1,000,000,000 Y | 996,006,981 X |
+| `OnlyY` | Sell X for Y | Y | 2,997,003 | Output of 999,000,999 Y | 996,003,996 Y |
+
+In the `OnlyY` buy row the fee comes off the input first, so only `997,000,000` Y trades.
+
+### Swap Across a Tick
+
+Pool with tick spacing 10, price exactly on tick 0, a fixed 0.30% fee taken from the output, no referral and no partner. LPs hold liquidity `1,000,000,000,000` in `[-100, 100)` and `2,000,000,000,000` in `[100, 200)`. A maker has an ask of 5,000,000 X at tick 100. A swapper buys X with 5,200,000,000 Y.
+
+| Step | What happens | Y paid | X out before fee | Fee in X | LPs | Makers | Protocol |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | LP liquidity from tick 0 up to tick 100 | 5,012,269,624 | 4,987,272,070 | 14,961,817 | 13,465,636 | 0 | 1,496,181 |
+| 1 | The ask at tick 100, at the tick price | 5,050,249 | 5,000,000 | 15,000 | 0 | 7,500 | 7,500 |
+| 1 | Cross tick 100, liquidity goes to `2,000,000,000,000` | 0 | 0 | 0 | 0 | 0 | 0 |
+| 2 | LP liquidity in `[100, 200)` until the input runs out | 182,680,127 | 180,846,083 | 542,539 | 488,286 | 0 | 54,253 |
+
+The swapper pays 5,200,000,000 Y and receives 5,157,598,797 X. The pool ends at square-root price `18540889055449466691`, tick 101. The SDK's `quoteExactIn` returns the same figures. When the maker cancels, the ask pays `⌊5,000,000 × 1.0001^100⌋ = 5,050,248` Y plus a fee share of 7,500 X.
+
+## Base Fee Schedules
+
+Let `c` be the cliff fee, `r` the reduction factor and `N` the number of periods. After `n` periods (with `n` capped at `N`):
+
+| Curve | Fee after `n` periods |
+| --- | --- |
+| Linear | `c − r × n` |
+| Exponential | `c × (1 − r / 10,000)^n` |
+
+For the linear curve `r` is a fee numerator; for the exponential curve it is in basis points.
+
+**Time scheduler.** With period length `T` and activation point `t_0`:
+
+```math
+n = \min\left( \left\lfloor \frac{t - t_0}{T} \right\rfloor,\; N \right)
+```
+
+Before `t_0`, `n = N`, so the settled fee applies.
+
+**Market cap scheduler.** With initial square-root price `√P_0` and step size `step` in basis points:
+
+```math
+n = \min\left( \left\lfloor \frac{(\sqrt{P} - \sqrt{P_0}) \times 10{,}000}{\sqrt{P_0} \times \text{step}} \right\rfloor,\; N \right)
+```
+
+Before activation and after `t_0 + expiration`, `n = N`. At exactly `t_0 + expiration` the fee still follows the price. At or below the initial price, `n = 0` while the schedule is running.
+
+Examples with a cliff `c = 200,000,000` (20%) and `N = 10` periods:
+
+| Curve | Parameters | Period | Fee |
+| --- | --- | --- | --- |
+| Linear time scheduler | `r = 19,000,000`, `T = 60` seconds | 300 seconds after `t_0`, `n = 5` | `200,000,000 - 5 × 19,000,000 = 105,000,000`, 10.5% |
+| Linear time scheduler | The same | 600 seconds or more, `n = 10` | `200,000,000 - 10 × 19,000,000 = 10,000,000`, 1% |
+| Exponential time scheduler | `r = 2,588` bps | `n = 3` | `81,439,711` |
+| Exponential time scheduler | The same | `n = 10` | `10,008,848` |
+| Linear market cap scheduler | `r = 19,000,000`, `step = 1,000` bps | `√P = 1.414 × √P_0`, so `n = ⌊0.414 × 10,000 / 1,000⌋ = 4` | `200,000,000 - 4 × 19,000,000 = 124,000,000`, 12.4% |
+| Exponential market cap scheduler | `r = 2,588` bps, `step = 1,000` bps | The same `n = 4` | `60,363,114` |
+
+The exponential fee is `c × (1 - r / 10,000)^n`, computed as a Q64.64 power by repeated squaring and then truncated. The exact values are `81,439,711.7` for `n = 3` and `10,008,848.19` for `n = 10`, so in these examples the program's result is the exact value rounded down. The period counts floor in every case. With `r = 2,588` the settled fee `10,008,848` stays above the 1% ending fee of `10,000,000`, because the SDK picks the largest `r` whose settled fee does not fall below it.
+
+## Dynamic Fee
+
+The program measures price movement in 1 bp ticks. For two square-root prices with `√P_a ≥ √P_b`:
+
+```math
+\Delta\text{tick} \approx \frac{20{,}000 \times \sqrt{P_a}}{\sqrt{P_b}} - 20{,}000
+```
+
+The volatility accumulator compares the current price with a reference price `P_ref`:
+
+```math
+v_a = \min\left( \Delta\text{tick}(P, P_{\text{ref}}) \times 10{,}000 + v_r,\; v_{\max} \right)
+```
+
+and the dynamic fee numerator is:
+
+```math
+f_{\text{dynamic}} = \left\lceil \frac{\text{variable\_fee\_control} \times v_a^2}{10^{11}} \right\rceil
+```
+
+Before each swap, with `elapsed` the time since the later of the last reference update and the last significant swap:
+
+| Elapsed | Reference price | Volatility reference `v_r` |
+| --- | --- | --- |
+| Below the filter period | Unchanged | Unchanged |
+| Between the filter and decay periods | Current price | `v_a × reduction_factor / 10,000` |
+| At or above the decay period | Current price | 0 |
+
+The reference also resets if it is more than an hour old. After each swap, `v_a` is recomputed at the new price, and the swap counts as significant if it moved the price by at least `min_delta_tick_for_significant_swap`.
+
+The tick distance comes from `√(P_a / P_b) = 1.0001^(Δtick / 2)`, which is about `1 + Δtick / 20,000` for small moves. Solving for `Δtick` gives the formula above, and integer division floors it. The approximation is close for small moves and overstates large ones:
+
+| Price move | Exact ticks | Formula |
+| --- | --- | --- |
+| 1% | 99.51 | 99 |
+| 10% | 953.15 | 976 |
+| 50% | 4,054.85 | 4,494 |
+
+### Dynamic Fee Walk-Through
+
+A 0.25% base fee with `max_volatility_accumulator` 14,470,000, `variable_fee_control` 238, filter 10 seconds, decay 120 seconds and reduction 5,000 bps. The reference is set at time 1000 at the pool's price, and the square-root price after each swap is 1.004, 1.012, 1.030, 1.035 and 1.036 times the starting value. Square-root prices round down, so each of the first three moves measures one tick less than the exact ratio (79, 239 and 599 ticks).
+
+| Time | Seconds since the later of the reference and the last significant swap | Regime | Accumulator at fee time | Total fee numerator | Accumulator after the swap |
+| --- | --- | --- | --- | --- | --- |
+| 1000 | 0 | Same reference | 0 | 2,500,000 | 790,000 |
+| 1003 | 3 | Same reference | 790,000 | 2,501,486 | 2,390,000 |
+| 1006 | 3 | Same reference | 2,390,000 | 2,513,595 | 5,990,000 |
+| 1030 | 24 | Reference moves, 50% carries over | 2,995,000 | 2,521,349 | 3,965,000 |
+| 1200 | 170 | Reference moves, volatility resets | 0 | 2,500,000 | 190,000 |
+
+A swap pays for the volatility at the price when it starts, so the swap that moves the price is not charged for its own move. On a new pool the stored reference time is zero, so the first swap resets the reference to the current price.
+
+With `variable_fee_control = 238`, a price 1% above the reference gives `v_a = 99 × 10,000 = 990,000` and a surcharge of `⌈238 × 990,000² / 10^11⌉ = ⌈2,332.6⌉ = 2,333`. With 97 ticks of movement and `v_r = 2,995,000` carried over, `v_a = 97 × 10,000 + 2,995,000 = 3,965,000` and the surcharge is `⌈238 × 3,965,000² / 10^11⌉ = 37,417`. A `reduction_factor` of 5,000 halves the stored accumulator when the reference moves, so `5,990,000` becomes `v_r = 2,995,000`.
+
+## Fee Split
+
+In each swap step, with `a_LP` the part of the step filled by LP liquidity and `a_LO` the part filled by limit orders (measured on the side the fee is taken from):
+
+```math
+\text{fee}_{LP} = \left\lceil \text{fee} \times \frac{a_{LP}}{a_{LP} + a_{LO}} \right\rceil, \qquad \text{fee}_{LO} = \text{fee} - \text{fee}_{LP}
+```
+
+| Part | Protocol takes | Rest goes to |
+| --- | --- | --- |
+| `fee_LP` | `⌊fee_LP × p / 10,000⌋`, with `p` = 1,000 (2,000 on launch pools) | LPs in range |
+| `fee_LO` | `⌊fee_LO × 5,000 / 10,000⌋` | Filled limit orders |
+
+Two edge cases: if a step's limit-order fill rounds down to zero output, the protocol takes that step's whole `fee_LO`; if nothing is filled on the side the fee is taken from, the protocol takes the whole step fee.
+
+Over the whole swap, with `fee_LO`, `π_LP` and `π_LO` summed across steps:
+
+```math
+\text{host} = \left\lfloor \left( \pi_{LP} + \min\left(\pi_{LO}, \left\lfloor \frac{\text{fee}_{LO} \times p}{10{,}000} \right\rfloor\right) \right) \times \frac{2{,}000}{10{,}000} \right\rfloor
+```
+
+when the swap passes a referral account, and 0 otherwise. Then:
+
+```math
+\text{partner} = \left\lfloor (\pi_{LP} + \pi_{LO} - \text{host}) \times \frac{\text{partner\_fee\_bps}}{10{,}000} \right\rfloor
+```
+
+and the protocol keeps `π_LP + π_LO − host − partner`.
+
+Worked example for step 1 of the [swap across a tick](#swap-across-a-tick), with a fee of 0.30% on the output. LP liquidity fills `a_LP = 4,987,272,070` X and the ask fills `a_LO = 5,000,000` X:
+
+| Quantity | Calculation | Result |
+| --- | --- | --- |
+| Step fee | `⌈4,992,272,070 × 3,000,000 / 10^9⌉` | 14,976,817 |
+| `fee_LP` | `⌈14,976,817 × 4,987,272,070 / 4,992,272,070⌉` | 14,961,817 |
+| `fee_LO` | `14,976,817 - 14,961,817` | 15,000 |
+| Protocol, LP part | `⌊14,961,817 × 1,000 / 10,000⌋` | 1,496,181 |
+| LPs | `14,961,817 - 1,496,181` | 13,465,636 |
+| Protocol, order part | `⌊15,000 × 5,000 / 10,000⌋` | 7,500 |
+| Makers | `15,000 - 7,500` | 7,500 |
+
+Step 2 adds an LP-only fee of 542,539, of which the protocol takes 54,253. So `π_LP = 1,496,181 + 54,253 = 1,550,434` and `π_LO = 7,500`. With a referral on a normal pool, the order part of the host base is `min(7,500, ⌊15,000 × 1,000 / 10,000⌋) = 1,500`, so `host = ⌊(1,550,434 + 1,500) × 2,000 / 10,000⌋ = 310,386`. With a partner fee of 2,000 bps, `partner = ⌊(1,557,934 - 310,386) × 2,000 / 10,000⌋ = 249,509`, and the protocol keeps `1,557,934 - 310,386 - 249,509 = 998,039`.
+
+### Split and Rounding Example
+
+The [swap across a tick](#swap-across-a-tick) for a normal pool and a launch pool. A partner share of 2,000 bps is 20%, and only dynamic-config pools have a partner.
+
+| Pool | Referral | Partner share | LPs | Makers | Host | Partner | Protocol |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Normal | No | None | 13,953,922 | 7,500 | 0 | 0 | 1,557,934 |
+| Normal | Yes | None | 13,953,922 | 7,500 | 310,386 | 0 | 1,247,548 |
+| Normal | No | 2,000 bps | 13,953,922 | 7,500 | 0 | 311,586 | 1,246,348 |
+| Normal | Yes | 2,000 bps | 13,953,922 | 7,500 | 310,386 | 249,509 | 998,039 |
+| Launch | No | None | 12,403,486 | 7,500 | 0 | 0 | 3,108,370 |
+| Launch | Yes | None | 12,403,486 | 7,500 | 620,774 | 0 | 2,487,596 |
+
+The pool never pays out more than it collected:
+
+- The total fee is rounded up, and the swapper pays the difference.
+- The LP part is rounded up and the limit order part is the remainder.
+- The protocol's cut of each part is rounded down, and LPs or makers keep the remainder.
+- The host fee and the partner fee are rounded down, and the protocol keeps the remainder.
+- Each position's fee, each maker's fee share and each reward is rounded down when it is credited.
+
+## LP Fees and Rewards per Position
+
+The pool keeps a running total, `g_global`, of the LP fees earned per unit of liquidity, stored as a Q64.64 number. Each swap step adds to it the fee that LPs keep from that step, which is `fee_LP` minus the protocol's share from [Fee Split](#fee-split), divided by the liquidity `L` that was active during the step:
+
+```math
+g_{\text{global}} \mathrel{+}= \frac{\left(\text{fee}_{LP} - \left\lfloor \frac{\text{fee}_{LP} \times p}{10{,}000} \right\rfloor\right) \times 2^{64}}{L}
+```
+
+Each tick stores the growth on its far side, so the growth inside a range is `g_global − g_below(lower) − g_above(upper)`. A slot earns:
+
+```math
+\text{fees} = \frac{L_{\text{slot}} \times (g_{\text{inside}} - g_{\text{checkpoint}})}{2^{64}}
+```
+
+where `L_slot` counts unlocked, permanently locked and vesting liquidity. Rewards use the same scheme with:
+
+```math
+g_{\text{reward}} \mathrel{+}= \frac{\Delta t \times \text{emission\_per\_second}}{L}
+```
+
+`emission_per_second` is Q64.64. Seconds when `L = 0` are counted instead and become withdrawable as ineligible reward.
+
+A swap step that gives LPs a fee of `5,000,000` while `L = 1,000,000,000,000` is active raises `g_global` by `⌊5,000,000 × 2^64 / 10^12⌋ = 92,233,720,368,547`. A slot holding that liquidity, whose growth inside rose by the same amount, is credited `⌊10^12 × 92,233,720,368,547 / 2^64⌋ = 4,999,999`, one atom less than the fee. For example, a slot `S0` of `[-100, 100)` holds `1,000,000,000,000` liquidity and a slot `S1` of `[100, 200)` holds `3,000,000,000,000`:
+
+| Event | Active liquidity | LP fee in X | Growth added | Slot that earns |
+| --- | --- | --- | --- | --- |
+| Swap 1, price inside `S0` | 1,000,000,000,000 | 5,000,000 | 92,233,720,368,547 | `S0` |
+| Swap 2, price inside `S0` | 1,000,000,000,000 | 2,500,000 | 46,116,860,184,273 | `S0` |
+| Swap 3, price moved into `S1` | 3,000,000,000,000 | 6,000,000 | 36,893,488,147,419 | `S1` |
+
+Refreshing `S0` credits `⌊10^12 × (92,233,720,368,547 + 46,116,860,184,273) / 2^64⌋ = 7,499,999`, one atom below the 7,500,000 collected. Refreshing `S1` credits `5,999,999`.
+
+A reward at 1,000 atoms per second over 6 hours with `L = 10^12` raises the reward growth by `⌊21,600 × 1,000 × 2^64 / 10^12⌋ = 398,449,671,992,126`, which credits a slot of that liquidity `21,599,999` atoms. Fee credits add into 64-bit counters and fail on overflow. A reward credit that would exceed `2^64 - 1` is held at that value.
+
+## Rewards Funding
+
+Funding an emission from `t_open` to `t_end` transfers, before the mint's transfer fee:
+
+```math
+\text{amount} = \left\lceil \frac{(t_{\text{end}} - t_{\text{open}}) \times \text{emission\_per\_second}}{2^{64}} \right\rceil
+```
+
+An emission of `1,000,000,000` atoms over 604,800 seconds uses `emission_per_second = ⌊10^9 × 2^64 / 604,800⌋ = 30,500,568,904,943,041,693,121`. The product `604,800 × 30,500,568,904,943,041,693,121` is just under `10^9 × 2^64`, so the amount is `⌈...⌉ = 1,000,000,000` while rounding down would give `999,999,999`. Withdrawing ineligible reward rounds down, as does every position credit, so funding is never less than what is paid out. The elapsed time runs from the last pool update, is capped at the end time and uses the liquidity the pool held at the start of the interval.
+
+For example, an emission of 1,000 atoms per second over 86,400 seconds is funded as `86,400,000` atoms. Position P1 holds `1,000,000,000,000` liquidity from the start. Position P2 holds `3,000,000,000,000` and joins after 6 hours. The price leaves both ranges after 12 hours and returns after 15 hours:
+
+| Interval | Seconds | Active liquidity | Emitted | P1 earns | P2 earns | Ineligible |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 to 6 hours | 21,600 | `1,000,000,000,000` | 21,600,000 | 21,599,999 | 0 | 0 |
+| 6 to 12 hours | 21,600 | `4,000,000,000,000` | 21,600,000 | 5,399,999 | 16,199,999 | 0 |
+| 12 to 15 hours | 10,800 | 0 | 10,800,000 | 0 | 0 | 10,800,000 |
+| 15 to 24 hours | 32,400 | `4,000,000,000,000` | 32,400,000 | 8,099,999 | 24,299,999 | 0 |
+
+Refreshed at the end of each interval, P1 is credited `35,099,997` and P2 `40,499,998`, and `10,800,000` can be withdrawn as ineligible reward. The three add up to `86,399,995`, so 5 atoms stay in the vault from rounding. A position refreshed only once, at hour 24, is credited `35,099,999` (P1) or `40,499,999` (P2).
+
+## Limit Order Proceeds
+
+An order filled for amount `a` at a tick with price `P` receives, rounded down:
+
+| Side | Deposited | Receives |
+| --- | --- | --- |
+| Ask | `a` of token X | `⌊a × P⌋` of token Y |
+| Bid | `a` of token Y | `⌊a / P⌋` of token X |
+
+Within a batch, each order's filled amount rounds down: `filled = amount − ⌈amount × batch remaining / batch total⌉`.
+
+An ask of `5,000,000` X filled at tick 100, where `P = 1.0100496620928765688`, pays the maker `⌊5,000,000 × P⌋ = 5,050,248` Y, while the swapper pays `⌈5,000,000 × P⌉ = 5,050,249` Y. A bid that was filled for `5,050,249` Y pays `⌊5,050,249 / P⌋ = 5,000,000` X. Swappers round up, makers round down, and the pool keeps the remainder.
+
+For the batch rule, an order of `1,000,000` in a batch with `1,500,000` of `4,000,000` unfilled has `⌈1,000,000 × 1,500,000 / 4,000,000⌉ = 375,000` unfilled and `625,000` filled. For an order of `1,000,003`, the unfilled amount is `⌈375,001.125⌉ = 375,002` and the filled amount is `625,001`, so the canceler's unfilled share rounds up.
+
+### Maker Fee Share
+
+The maker fee collected on one side of a tick, `F`, is shared when each order is canceled. With `f_o` the filled amount of the canceling order and `f_total` the total filled amount at the tick that has not been canceled yet:
+
+```math
+\text{share} = \left\lfloor \frac{F \times f_o}{f_{\text{total}}} \right\rfloor, \qquad F \mathrel{-}= \text{share}, \quad f_{\text{total}} \mathrel{-}= f_o
+```
+
+With `F = 6,750`, `f_total = 4,500,000`, and orders filled by `1,000,000`, `3,000,000` and `500,000` canceling in that order, the shares are `⌊6,750 × 1,000,000 / 4,500,000⌋ = 1,500`, then `⌊5,250 × 3,000,000 / 3,500,000⌋ = 4,500`, then `⌊750 × 500,000 / 500,000⌋ = 750`. A referral gets `⌊share × 2,000 / 10,000⌋`, so 900 of the 4,500 share, and the owner gets 3,600.
+
+## Vesting
+
+A vesting schedule with cliff point `t_c`, cliff share `b_c`, per-period share `b_p` and period length `T` (with `b_c + N × b_p = 10,000`) has released, at time `t ≥ t_c`:
+
+```math
+\text{released share} = \min\left( b_c + \left\lfloor \frac{t - t_c}{T} \right\rfloor \times b_p,\; 10{,}000 \right) \text{ bps}
+```
+
+and nothing before `t_c`.
+
+With `b_c = 2,000`, `b_p = 2,000`, `N = 4`, `T = 604,800` seconds and a slot whose vesting plus released liquidity is `1,000,000,007`, the released liquidity is `⌊2,000 × 1,000,000,007 / 10,000⌋ = 200,000,001` at the cliff, `⌊4,000 × 1,000,000,007 / 10,000⌋ = 400,000,002` after one period, `600,000,004` after two, `800,000,005` after three and all `1,000,000,007` after four. The share is taken of the sum of the vesting and released liquidity, which stays fixed after the lock, and what is already released is subtracted, so each release is a difference of two rounded-down totals.
+
+## Transfer Fees
+
+A Token 2022 transfer fee is rounded up and capped at the mint's maximum fee. The program reads the fee for the current epoch. To find what a sender must send for the pool to receive an amount, it inverts the fee. With a 1% fee (100 bps):
+
+| Action | Amounts |
+| --- | --- |
+| Deposit that must reach the pool as `1,000,000` | The sender pays `1,010,102`, of which `10,102` is the fee. With a maximum fee of 5,000 the sender pays `1,005,000`. |
+| Limit order of `1,000,000` and `2,000,000` | The pool must receive `3,000,000`, so the sender pays `3,030,304`. |
+| Swap selling `1,000,000,000` of the fee token | The fee is `10,000,000`, the pool trades `990,000,000` and, with `1,000,000,000,000` liquidity at price 1 and a 0.30% trading fee, the swapper receives `986,053,806`. |
+| Swap output of `996,003,996` in the fee token | The transfer fee is `9,960,040` and the swapper receives `986,043,956`. |
+| Claim of `5,000,000` | The receiver gets `4,950,000`. |
+| Reward emission worth `1,000,000,000` | The funder sends `1,010,101,011` and the vault receives `1,000,000,000`. |
+| One atom sent | The fee rounds up to 1, so the receiver gets 0. |
+
+## Time-Weighted Average Tick
+
+Every swap adds the tick before the swap, weighted by the seconds since the latest observation was last updated:
+
+```math
+c_{\text{new}} = c_{\text{old}} + (t - t_{\text{last}}) \times \text{tick}_{\text{before}}
+```
+
+The average tick between two observations and the geometric mean price are:
+
+```math
+\bar{\imath} = \frac{c_2 - c_1}{t_2 - t_1}, \qquad \bar{P} = 1.0001^{\bar{\imath}}
+```
+
+With `c_1 = 700` at `t_1 = 1007` and `c_2 = 3930` at `t_2 = 1031`, `ī = 3,230 / 24 = 134.58` and `P̄ = 1.0001^134.58 = 1.01355`. To average up to time 1036 with the current tick at 145, extend the latest observation first: `c = 3,930 + 5 × 145 = 4,655`, so `ī = (4,655 - 700) / (1036 - 1007) = 136.38` and `P̄ = 1.01373`.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Ticks and Ranges" href="/core-products/dlmm-pro/ticks-and-ranges" icon="ruler-horizontal">
+    The price grid and how a swap moves through it.
+  </Card>
+  <Card title="Fees" href="/core-products/dlmm-pro/fees/overview" icon="percent">
+    What these fee formulas mean for LPs, makers and swappers.
+  </Card>
+</CardGroup>

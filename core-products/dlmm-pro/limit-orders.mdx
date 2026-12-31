@@ -1,207 +1,115 @@
 ---
-title: "Limit Orders"
+title: "DLMM Pro Limit Orders"
 sidebarTitle: "Limit Orders"
-description: "How DLMM Pro limit orders rest at single ticks inside the pool, fill at the tick price, earn a share of the trading fee, and are canceled and closed."
-llmsDescription: "Explains DLMM Pro limit orders: a Token 2022 limit-order NFT plus a LimitOrder PDA seeded by the NFT mint, up to 25 ticks per order (LIMIT_ORDER_MAX_TICK) on one side, asks selling token X strictly above the current tick and bids buying token X with token Y at or below it, absolute and relative tick ids with a slippage band, one side per tick, fills at the tick price after LP liquidity reaches the tick, batch fills with pro-rata sharing inside a batch, the limit-order share of the trading fee with 50% to the protocol (LIMIT_ORDER_PROTOCOL_FEE_BPS) and 50% to makers, the 20% order referral share (LIMIT_ORDER_REFERRAL_FEE_BPS), partial fill swaps that place an order crossing the current price, cancel and close lifecycle, rent, and the CancelLimitOrder delegate permission."
+description: "Buy lower or sell higher at an exact price with limit orders on every DLMM Pro pool, and earn part of the trading fee when you fill."
+keywords: ["maker order", "take profit", "buy the dip"]
 ---
 
-A DLMM Pro limit order is an amount of one token placed at one or more ticks inside the pool. When a swap moves the price to one of those ticks, it fills the order at that tick's exact price. Limit orders work on every DLMM Pro pool, alongside LP liquidity.
+import { OrderFills } from "/snippets/widgets/order-fills.jsx";
 
-Each order is a Token 2022 NFT plus a limit order account derived from the NFT's mint. Whoever holds the NFT can cancel the order and collect what it holds.
+With a DLMM Pro limit order, you leave an amount of one token at one or more prices, and when swaps reach a price, the order fills at exactly that price, with no price impact, and earns part of the trading fee. Limit orders work on every DLMM Pro pool, alongside LP liquidity.
 
-## Asks and Bids
+## Order Fills
 
-An order holds up to 25 ticks, all on the same side.
+A [swap](/core-products/dlmm-pro/ticks-and-ranges#swap-execution) trades against LP liquidity until the price reaches your level, then fills the orders there before it moves on. A large order can fill partly, over several swaps. Orders at the same price fill in batches:
 
-| Side | Deposits | Ticks | Fills when |
+1. When a swap starts filling a price, every order waiting there joins one batch.
+2. The batch fills pro rata: each order in it fills by the same fraction.
+3. Orders placed after the batch started wait for the next one, which starts only when the current batch is fully filled.
+
+Here your order of 1,000 tokens and another of 3,000 wait at one price. Buyers take 2,500, so both fill by 62.5%: 625 of your tokens and 1,875 of the others. An order for 2,000 placed after that first fill waits until the other 1,500 of the batch has filled.
+
+<OrderFills product="dlmm-pro" />
+
+## Selling 10 SOL at 165 USDC
+
+On a SOL-USDC pool with tick spacing 4 and a price of 150 USDC, a maker sells 10 SOL at 165 USDC. The closest tick is `-18020`, a price of 164.98 USDC.
+
+| Step | Result |
+| --- | --- |
+| The maker places the order | 10 SOL moves into the pool at tick `-18020` |
+| The price rises to the tick | Swaps buy the 10 SOL at 164.98 USDC |
+| The maker cancels the filled order | The maker receives 1,649.834841 USDC plus a fee share |
+
+The fee share depends on the pool. With a 0.30% fee collected in the output token, no referral and no other filled orders at that tick, it is about 0.015 SOL.
+
+## Placing an Order
+
+An order holds up to 25 prices, all on the same side:
+
+| Side | You deposit | Prices | You receive |
 | --- | --- | --- | --- |
-| Ask | Token X | Strictly above the current tick | The price rises to the tick. You receive token Y. |
-| Bid | Token Y | At or below the current tick | The price falls to the tick. You receive token X. |
+| Sell (ask) | Token X | Above the current price | Token Y, as the price rises to each one |
+| Buy (bid) | Token Y | At or below the current price | Token X, as the price falls to each one |
 
-Ticks must be usable ticks of the pool's tick spacing, listed in ascending order, each with a non-zero amount. A tick can hold orders on only one side at a time.
+- Each price is a tick that fits the pool's [tick spacing](/core-products/dlmm-pro/ticks-and-ranges#tick-spacing).
+- A price with unfilled orders on one side takes no orders on the other side.
+- You set a limit on the total deposit, transfer fee included. The order fails rather than take more.
+- The order is an NFT. Whoever holds it can cancel it and collect what it holds.
 
-Each order tick charges the payer one tick's worth of rent, refunded when the order is closed.
+The price can move before your transaction lands, and an order on the wrong side of the price fails. A **relative order** avoids this: you set each price as a number of steps from the current price, plus a band the current price must be in when the order is placed.
 
-### Placement Rules
+### Cost
 
-`open_limit_order` fails with `InvalidParameters` unless all of these hold:
+An order costs rent in SOL, which comes back when you close it:
 
-- The order has 1 to 25 ticks, each with an amount above zero, listed in strictly ascending tick order.
-- Every tick is a usable tick of the pool's tick spacing.
-- For an ask, the lowest tick is strictly above the current tick. For a bid, the highest tick is at or below the current tick.
-- Any tick that still holds an unfilled order of the other side is not used. A tick can switch side once none of its orders is waiting to be filled.
-- At each tick, the tick's fulfilled amount on the order's side, plus its pending orders and the new amount, is at most `u64::MAX`.
+| Prices in the order | Rent, about |
+| --- | --- |
+| 1 | 0.0036 SOL |
+| 5 | 0.0055 SOL |
+| 25 | 0.015 SOL |
 
-The pool must accept deposits from the owner, or the order fails with `InvalidActivationAccess`. `max_amount` caps the total deposit, transfer fee included, and a larger total fails with `ExceededSlippage`. An ask deposits token X and a bid deposits token Y, from the owner's token account. The payer of rent and the owner who signs and pays the tokens can be different accounts. The order can name a referral wallet, fixed for the life of the order.
+The figures are at Solana's current rent rate and include the NFT. A price in an unused part of the grid adds a [one-time cost that is not refunded](/core-products/dlmm-pro/ticks-and-ranges#rent-for-new-price-levels).
 
-With tick spacing 10, which ticks are accepted:
+## Orders That Cross the Price
 
-| Current tick | Order | Result |
+To sell below the current price or buy above it, at no worse than a price you set, use a **partial fill swap** and then place the order. The swap fills what it can, through LP liquidity and resting orders, up to your price. It takes only the input it fills, and the rest stays in your wallet. You then place a limit order for the rest at that price.
+
+For example, with the price at 150 USDC you want to sell SOL for no less than 149 USDC. A partial fill swap sells down to 149 USDC. Whatever did not sell becomes a sell order at 149 USDC.
+
+- Pick a price on the pool's tick spacing, so the same price works for the order.
+- The swap can stop before your price if the transaction does not cover enough of the price range. Check the pool's price before you place the order.
+
+The [Zap program](/developer-guides/zap/formulas#crossed-limit-order-amounts) does the swap and places the order in one transaction.
+
+## What Makers Earn
+
+Makers receive 50% of the [trading fee](/core-products/dlmm-pro/fees/overview) on what their orders filled.
+
+The makers' half is pooled at each price and side. When you cancel, you take a share in proportion to your filled amount among the filled orders there that are not canceled yet. Your share can therefore differ from the fees your own fill paid, and a newer order can share in fees from earlier fills.
+
+The fee share is paid in the token the fee was taken in:
+
+| Pool fee token | Sell orders earn | Buy orders earn |
 | --- | --- | --- |
-| 105 | Ask at 110 | Accepted |
-| 105 | Ask at 100 | Rejected, not above the current tick |
-| 105 | Bid at 100 | Accepted |
-| 105 | Bid at 110 | Rejected, above the current tick |
-| 100 | Ask at 100 | Rejected, an ask must be strictly above |
-| 100 | Bid at 100 | Accepted, a bid can sit on the current tick |
-| 100 | Ask at 110 | Accepted |
+| Output token | Token X | Token Y |
+| Token Y only | Token Y | Token Y |
 
-An order costs the rent of its account, which is 144 bytes plus 24 bytes per tick, plus one tick's rent per tick, any tick array that does not exist yet, and the NFT mint and token account:
+An app can name its wallet as the referral when the order is opened. It then takes 20% of your fee share at cancel, and you receive the other 80%, if the cancel includes the referral's token account. The referral cannot be changed later.
 
-| Ticks | Order account size | Order account rent in lamports |
-| --- | --- | --- |
-| 1 | 168 bytes | 2,060,160 |
-| 5 | 264 bytes | 2,728,320 |
-| 25 | 744 bytes | 6,069,120 |
+## Canceling and Collecting
 
-A 5 tick order on a pool without `LiquidityMining`, where the tick arrays exist, needs `2,728,320 + 5 × 1,113,600 = 8,296,320` lamports of rent, plus the NFT accounts. Lamport figures are at the current rent rate of 6,960 lamports per byte plus 128 bytes of account overhead. See [Tick Array Rent](/core-products/dlmm-pro/ticks-and-liquidity#tick-array-rent) for the tick figures.
+Filled proceeds are not sent automatically. You collect them by canceling, for some or all prices in the order. Each canceled price pays back what did not fill, what your fill received and your fee share. You can set a minimum for each token. Only the owner can close the order, once every price is canceled.
 
+## Pauses and Launch Rules
 
-### Relative Ticks
+While swaps are [paused](/core-products/dlmm-pro/pool-types#what-can-change-after-creation), orders do not fill, and a pause never stops you from canceling. With [activation rules](/core-products/dlmm-pro/activation-rules), placing an order counts as a deposit and canceling it as a withdrawal, so an order can fill before you are able to cancel it.
 
-The price can move between building a transaction and landing it, and an ask that ends up at or below the price is rejected. Relative orders avoid this. With a relative order, each tick is an offset, in units of tick spacing, from the current tick rounded down to the spacing when the transaction executes. You also give a band for that rounded tick, and the program rejects the order with `ExceededSlippage` if the price has moved outside it.
-
-The offsets must still be in strictly ascending order, and the resulting ticks must pass the placement rules. The band edges must be multiples of the tick spacing with the minimum at or below the maximum, or the order fails with `InvalidParameters`. An offset of 0 on an ask lands on the rounded tick, which is never above the current tick, so it fails with `InvalidParameters`.
-
-A relative bid ladder with offsets `-3, -2, -1, 0` and a band of `[90, 110]` at tick spacing 10:
-
-| Current tick when the order runs | Rounded tick | Ticks used | Result |
-| --- | --- | --- | --- |
-| 99 | 90 | 60, 70, 80, 90 | Accepted |
-| 105 | 100 | 70, 80, 90, 100 | Accepted |
-| 112 | 110 | 80, 90, 100, 110 | Accepted |
-| 121 | 120 | None | `ExceededSlippage` |
-| 85 | 80 | None | `ExceededSlippage` |
-
-An ask ladder with offsets `1, 2, 3` and the same band uses 110, 120, 130 at current tick 105 and 100, 110, 120 at current tick 99.
-
-### Orders That Cross the Price
-
-The placement rules reject an ask at or below the current tick and a bid above it. To place an order like that, run a partial fill swap first and open the order afterwards. `swap_partial_fill` takes the same accounts as `swap` and a `tick_id_limit`. It fills as much of the input as it can, through LP liquidity and resting orders, without moving the price past that tick, and takes only the input it fills. The rest stays in the trader's wallet, and a limit order at `tick_id_limit` places it at that price. The swap's limit does not have to be a multiple of the tick spacing, but the order's tick does, so use one for both.
-
-After a swap that reaches the limit, the current tick is where the placement rules accept an order at `tick_id_limit`:
-
-| Swap | Current tick after the fill | Order that can then be placed at `tick_id_limit` |
-| --- | --- | --- |
-| Sell X for Y | `tick_id_limit - 1` | An ask, which must be strictly above the current tick |
-| Sell Y for X | `tick_id_limit` | A bid, which can sit on the current tick |
-
-With tick spacing 10 and the current tick at 105, a seller of X who wants to sell at tick 100 cannot place that ask directly. A partial fill swap with `tick_id_limit` 100 trades down to the price of tick 100 and leaves the current tick at 99, and an ask at 100 is then accepted. A buyer of X who wants a bid at tick 110 runs a partial fill swap with `tick_id_limit` 110, which leaves the current tick at 110, and then opens the bid.
-
-What to know about the swap:
-
-- The fill is best-effort over the tick arrays the transaction passes. If a tick array with liquidity before the limit is missing, the swap stops short of the limit and leaves the rest of the input with the trader, so a long fill can take more than one transaction. Read the pool's current tick after the swap and before opening the order: an ask is accepted only above the current tick and a bid only at or below it.
-- A move through a range with no liquidity is free. When the liquidity runs out before the limit, or the pool has none, the price still moves to the limit, nothing more is filled, and no trading fee is charged for the move.
-- A swap whose price has already reached the limit fills nothing and succeeds when `minimum_output_amount` is 0. The order can then be opened right away.
-
-See [`swap_partial_fill`](/developer-guides/dlmm-pro/program/instructions#swap_partial_fill) for its arguments and accounts, and the TypeScript SDK reference for [`quotePartialFill`](/developer-guides/dlmm-pro/typescript-sdk/reference#quotepartialfill), which returns the tick arrays to pass, and [`swapPartialFill`](/developer-guides/dlmm-pro/typescript-sdk/reference#swappartialfill).
-
-To swap and place the order in one transaction, use the Zap program's `dlmm_pro_crossed_limit_order` (zap-sdk `openDlmmProCrossedLimitOrder`), which places what the swap leaves as the order. See the [Zap changelog](/developer-guides/zap/changelog).
-
-## How Orders Fill
-
-A swap trades against LP liquidity until the price reaches a tick, then fills the orders resting there before it crosses. An order fills at the tick's price, with no price impact. See [How a Swap Moves](/core-products/dlmm-pro/ticks-and-liquidity#how-a-swap-moves).
-
-Orders at the same tick fill in batches:
-
-1. When a swap starts filling a tick's orders, every order waiting at that tick joins one batch.
-2. The batch fills pro rata: each order in it is filled by the same fraction.
-3. Orders placed at the tick after the batch started wait for the next batch, which starts only once the current one is fully filled.
-
-If you cancel while your batch is partly filled, you receive your share of what has been filled so far and the rest of your order back.
-
-Each tick keeps the amount still open, the amount of the current batch, how much of that batch is unfilled, a batch counter, the total filled and not yet canceled, and the fee collected for makers. A swap fills the current batch first and only then starts the next one.
-
-Example at a tick with price exactly 1.0 (tick 0), tick spacing 10, a 0.30% fee, no LP liquidity there, and three ask orders:
-
-| Step | Open | Current batch | Batch unfilled | Result |
-| --- | --- | --- | --- | --- |
-| Orders A (1,000,000 X) and B (3,000,000 X) placed | 4,000,000 | 0 | 0 | Both wait in the open amount |
-| Swap 1 pays 2,500,000 Y | 0 | 4,000,000 | 1,500,000 | Starts a batch of A and B and fills 2,500,000 X. The swapper receives 2,492,500 X. |
-| Order C (2,000,000 X) placed | 2,000,000 | 4,000,000 | 1,500,000 | C waits for the next batch. |
-| Swap 2 pays 2,000,000 Y | 0 | 2,000,000 | 1,500,000 | Finishes the batch of A and B with 1,500,000 X, then starts a batch of C and fills 500,000 X. The swapper receives 1,994,000 X. |
-
-If A cancels right after swap 1, its batch is 1,500,000 of 4,000,000 unfilled. It gets back `⌈1,000,000 × 1,500,000 / 4,000,000⌉ = 375,000` X, which rounds up, and 625,000 filled. After swap 2, A and B are fully filled and C has `⌈2,000,000 × 1,500,000 / 2,000,000⌉ = 1,500,000` X unfilled and 500,000 filled. The swaps in this example, with the same fee and tick state, reproduce in the SDK's `quoteExactIn`.
-
-
-## Maker Fees
-
-Limit orders earn a share of the trading fee on the volume they fill. In each step of a swap, the fee is split between LP liquidity and limit orders in proportion to how much of the step each one filled. Of the limit-order share:
-
-- 50% goes to the protocol.
-- 50% goes to makers. It is pooled per tick and side, and a canceled order takes a share in proportion to its filled amount among the filled orders at that tick that are not canceled yet. A newer order can therefore share in fees from fills that happened before it was placed.
-
-An order can name a referral wallet when it is opened. When the order is canceled, 20% of its fee share goes to the referral, but only if the canceller passes a token account owned by the referral and the referral is not the order's owner. Otherwise the owner keeps the whole fee share. The fee share is paid in the token the fee was taken in: token X for asks and token Y for bids on `OutputToken` pools, and token Y for both on `OnlyY` pools. The referral's token account must be for that token. See [Fees](/core-products/dlmm-pro/fees#where-the-fee-goes) for the full split.
-
-When an order is canceled, it takes `⌊fee pool × order filled / total filled⌋`, and both the fee pool and the total filled shrink by what it took. In the example above, the two swaps added 3,750 X and 3,000 X to the makers' fee pool, so the pool holds 6,750 X against 4,500,000 X filled. Each order filled by 1,000,000 (A), 3,000,000 (B) and 500,000 (C) takes in order:
-
-| Cancel order | Order filled | Fee pool before | Total filled before | Share |
-| --- | --- | --- | --- | --- |
-| A | 1,000,000 | 6,750 | 4,500,000 | 1,500 |
-| B | 3,000,000 | 5,250 | 3,500,000 | 4,500 |
-| C | 500,000 | 750 | 500,000 | 750 |
-
-If A cancels after swap 1 instead, its 625,000 filled out of 2,500,000 takes `⌊3,750 × 625,000 / 2,500,000⌋ = 937`.
-
-The referral's 20% rounds down. With B's 4,500 X share, the referral gets `⌊4,500 × 2,000 / 10,000⌋ = 900` X and the owner 3,600 X. If any of the referral conditions above fails, the owner keeps all 4,500. The referral transfer can still fail after the checks pass, for example when the fee mint has a transfer hook and its accounts are missing, and then the whole cancel fails.
-
-
-## Lifecycle
-
-```mermaid
-%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
-flowchart LR
-  open["Open<br/>mint NFT, deposit at ticks"] --> rest["Resting"]
-  rest -- "swaps reach the ticks" --> filled["Partly or fully filled"]
-  rest -- "cancel" --> cancel
-  filled -- "cancel" --> cancel["Cancel<br/>unfilled amount, proceeds, fee share"]
-  cancel --> close["Close<br/>burn NFT, reclaim rent"]
-  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
-  classDef violet fill:#6E45FF,stroke:#6E45FF,color:#FFFFFF
-  class open violet
-  class cancel accent
-```
-
-Filled proceeds are not sent automatically. Canceling is how you collect: you can cancel some ticks or all of them, and each canceled tick pays out its unfilled amount, its filled proceeds and its fee share. Once every tick is canceled, close the order to burn the NFT and get its rent back.
-
-Opening an order counts as a deposit and canceling one counts as a withdrawal. On a pool with [activation rules](/core-products/dlmm-pro/pool-creation-and-activation#activation-rules), an order can be opened only once deposits are open and canceled only once withdrawals are open, unless the order's owner is the whitelisted wallet for that action. A pause on deposits also blocks new orders. Pool status never pauses a cancel, but the [circuit breaker](/core-products/dlmm-pro/pool-creation-and-activation#circuit-breaker) can disable canceling and closing orders.
-
-### Cancel and Close Details
-
-`cancel_limit_order` takes `tick_ids` in strictly ascending order with at least one entry, or it fails with `InvalidParameters`. A tick the order does not hold fails with `CannotFindLimitOrderByTickId`, and a tick already canceled fails with `CancelNonEmptyLimitOrder`. Its `min_amount_x` and `min_amount_y` are measured on what the owner receives after any transfer fee, and fail with `ExceededSlippage`. A side with nothing to send does not need a token account.
-
-Each canceled tick pays:
-
-| Order state | Unfilled amount back | Proceeds |
-| --- | --- | --- |
-| Still in the open amount | The whole amount | None |
-| In a partly filled batch | `⌈amount × batch unfilled / batch total⌉`, so an earlier canceller gets slightly more back | `⌊filled × price⌋` Y for an ask, `⌊filled / price⌋` X for a bid |
-| In a finished batch | None | The same, for the whole amount |
-
-Swappers pay proceeds rounded up and cancels pay them rounded down, so any remainder of less than one atom per order stays in the pool. The maker fee share is added to the owner's amount in the token the fee was taken in. In the batch example, once both swaps have run at price 1.0, canceling A pays 1,000,000 Y and a fee share of 1,500 X. B pays 3,000,000 Y and 4,500 X. C pays 500,000 Y, gets its unfilled 1,500,000 X back and takes 750 X of fee share.
-
-After the ticks are canceled their rent stays in the tick arrays until the order is closed. `close_limit_order` needs every tick canceled, or it fails with `LimitOrderIsNotEmpty`. Only the owner can close. It burns the NFT, closes the NFT token account, the NFT mint and the order account, and refunds the order account rent and each tick's rent to the account you name as the rent receiver. The tick arrays are not closed.
-
-### Pause and Activation Effects
-
-- A pause on swaps stops fills, so orders stay as they are. A pause on deposits blocks new orders, including from the whitelisted wallet. Neither pause stops a cancel.
-- With the `ActivationAccess` extension, a new order needs deposits to be open and a cancel needs withdrawals to be open, unless the order's owner is the whitelisted wallet for that action. Otherwise the call fails with `InvalidActivationAccess`.
-- Swaps can fill orders before withdrawals open, for example under a `BondingCurve` or `TimeBased` rule. The proceeds wait in the pool until withdrawals open and the order is canceled.
-
+Meteora's [global switch](/core-products/dlmm-pro/pool-types#what-can-change-after-creation) can also turn off placing, canceling and closing orders.
 
 ## Delegates
 
-The owner can approve a wallet on the NFT account (a Token 2022 `approve` of amount 0) and grant it the `CancelLimitOrder` permission. A delegate can cancel ticks, and everything it collects goes to the owner's associated token accounts. Only the owner can close the order.
+The owner can let another wallet cancel an order without handing over the NFT. Everything it collects goes to the owner, and it cannot close the order.
 
-The permission is a number where `CancelLimitOrder` is 1. Only the owner sets it with `update_limit_order_delegate_permission`, and a value above 1 fails with `InvalidPermission`. A delegate with the bit can cancel ticks and nothing else, and its payouts must go to the owner's associated token accounts, or the cancel fails with `IncorrectATA`. A wallet that is neither the owner nor the approved delegate fails with `InvalidAuthority`, and the delegate approval must have an amount of zero, or the call fails with `DelegatedAmountNonZero`. As with positions, the permission is stored on the order, so the next delegate approved on a transferred NFT inherits it.
+As with [positions](/core-products/dlmm-pro/locks-and-delegates#delegates), the permission is saved on the order. It stays after a revoke or a transfer, so clear it when you remove a delegate and check it on an order you receive.
 
-## Related
+## Next Steps
 
 <CardGroup cols={2}>
-  <Card title="Fees" href="/core-products/dlmm-pro/fees" icon="percent">
+  <Card title="Fees" href="/core-products/dlmm-pro/fees/overview" icon="percent">
     How a trading fee is split between LPs, makers, the protocol, referrals and partners.
   </Card>
   <Card title="TypeScript SDK Examples" href="/developer-guides/dlmm-pro/typescript-sdk/examples" icon="code">
-    Place a relative bid ladder from a liquidity shape, then cancel and close it.
+    Partial fill swaps, a relative bid ladder, then cancel and close.
   </Card>
 </CardGroup>

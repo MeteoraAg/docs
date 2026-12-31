@@ -1,75 +1,75 @@
 ---
 title: "Alpha Vault Whitelist and Access"
 sidebarTitle: "Whitelist and Access"
-description: "Understand Alpha Vault permissionless escrows, Merkle proof escrows, authority-created escrows, wallet caps, vault authority, and escrow fees."
-llmsDescription: "Explains Alpha Vault access control from source behavior: permissionless escrow creation, Merkle proof escrow creation using wallet and max cap leaves, authority-created escrows, permissioned max caps, escrow fee restrictions, vault authority and admin permissions, Merkle root metadata, and crank fee whitelist accounts."
+description: "Open your Alpha Vault to everyone, to a Merkle proof whitelist with a cap per wallet or to wallets you add yourself."
+keywords: ["allowlist", "Merkle proof", "permissioned vault"]
 ---
 
-Alpha Vault controls access at the escrow-creation layer. A user must have an escrow for the vault before they can deposit.
+A wallet needs an escrow in the vault before it can deposit, and escrows can only be created during the deposit window. The access model sets who can create escrows and how much each wallet can deposit.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Inter, ui-sans-serif, system-ui", "fontSize": "14px", "primaryColor": "#202031", "primaryTextColor": "#F9F9FB", "primaryBorderColor": "#434360", "lineColor": "#8585A1", "textColor": "#8585A1", "edgeLabelBackground": "#202031", "clusterBkg": "#12121C", "clusterBorder": "#2A2A3C"}}}%%
+flowchart TB
+  everyone["Everyone"] -- "no check" --> escrow["Escrow<br/>with the wallet's limit"]
+  list["Wallets on<br/>your list"] -- "Merkle proof" --> escrow
+  picked["Wallets<br/>you pick"] -- "you add them" --> escrow
+  escrow -- "deposits" --> vault["Alpha Vault"]
+  classDef accent fill:#F54B00,stroke:#F54B00,color:#FFFFFF
+  class vault accent
+```
 
 ## Access Models
 
-| Access model | Who can create the escrow | How user quota is set |
-| --- | --- | --- |
-| Permissionless | Anyone can create an escrow during the deposit window. | Permissionless FCFS uses `individual_depositing_cap`; permissionless Pro Rata effectively has no individual cap. |
-| Merkle proof | A user or payer creates an escrow with a valid Merkle proof. | The Merkle leaf includes the wallet and `max_cap`; the escrow stores that `max_cap`. |
-| Authority-managed | The vault authority creates the escrow for a selected wallet. | The authority passes a positive `max_cap`; the escrow stores that `max_cap`. |
+| Audience | Access model | Who creates the escrow | Wallet limit |
+| --- | --- | --- | --- |
+| Everyone | **Permissionless** | Anyone | FCFS: the wallet cap. Pro Rata: no limit. |
+| A large list with a limit per wallet | **Merkle proof** | Anyone who holds a valid proof for the wallet | The limit listed for that wallet |
+| A short list | **Authority-managed** | The vault creator | The limit the creator sets |
 
-## Permissionless Escrows
+Every model works with both Pro Rata and FCFS. In an FCFS vault, the deposit cap still limits the total.
 
-Permissionless mode lets anyone create an escrow while the vault is open. The escrow address is derived from the vault and owner, so each owner has one escrow per vault.
+Limits are checked at every deposit. A deposit above the room left is reduced to fit, and a deposit with no room left fails, as in the [FCFS example](/helper-products/alpha-vault/vault-modes#fcfs).
 
-Permissionless vaults may charge an escrow creation fee. The program caps this fee at `10,000,000` lamports (`0.01 SOL`) and sends it to the Meteora treasury account. The fee is recorded in `total_escrow_fee` and is not refunded when the escrow is closed.
+## Permissionless
 
-## Merkle Proof Escrows
+Anyone can open an escrow, for themselves or for another wallet.
 
-Merkle proof mode is built for larger allowlists.
+The vault can charge an [**escrow fee**](/helper-products/alpha-vault/what-is-alpha-vault#costs) when an escrow is opened.
 
-The vault authority or a program admin creates a `MerkleRootConfig` for the vault. Each user then proves membership with a leaf built from:
+## Merkle Proof
 
-```text
-owner pubkey + max_cap
-```
+One short fingerprint of your list, called a root, is stored on-chain. The list holds each wallet and its limit, and each wallet proves it is on the list to open its escrow.
 
-The program stores the supplied `max_cap` in the user's escrow after verifying the proof. Deposits are then limited by the escrow's remaining cap.
+For example, a list has 3,000 community members with up to 500 USDC each and 5 partners with up to 50,000 USDC each. All 3,005 wallets fit under one root.
 
-The program also supports Merkle proof metadata with a `proof_url`, which can point clients to off-chain proof data.
+Publish the root, then host the proofs and publish their URL on the vault so apps can fetch them. Meteora's [Merkle proof server](https://github.com/MeteoraAg/cloudflare-kv-merkle-proof) does this on your own Cloudflare account.
 
-<Note>
-  The Merkle root account is versioned, so teams can publish multiple root versions for the same vault when needed.
-</Note>
+You can publish more lists later, and earlier ones stay usable. **You cannot remove a published list**, so check it first. A wallet's escrow keeps the limit it was created with.
 
-## Authority-Managed Escrows
+## Authority-Managed
 
-Authority-managed mode is for curated lists. The vault authority signs the escrow creation transaction and selects the owner and `max_cap`.
+The vault creator pays the account rent for each wallet. This model needs no proofs or hosting and suits short lists, because wallets are added one at a time.
 
-This mode is operationally simple for small lists because the team can create the escrow accounts directly. It is less scalable than Merkle proof mode for large public allowlists.
+Merkle proof and authority-managed vaults cannot charge an escrow fee.
 
-## Permissioned Vault Fee Rule
+## What the Vault Creator Controls
 
-Permissioned vaults cannot charge an escrow creation fee.
+The wallet that created the vault is its **vault authority**. It can:
 
-The initialization path rejects any nonzero `escrow_fee` when `whitelist_mode` is Merkle proof or authority-managed. This avoids charging users or teams for escrow creation in permissioned flows where the project may create many escrows.
+- Publish lists on a Merkle proof vault.
+- Publish or remove the proof URL.
+- Add wallets to an authority-managed vault.
+- Hand this role to another wallet.
 
-## Vault Authority and Admins
+Meteora can also publish lists and proof URLs.
 
-The vault authority is normally the vault creator. It can:
+## Next Steps
 
-- Create Merkle root configs for a Merkle-proof vault.
-- Create Merkle proof metadata.
-- Create authority-managed escrows when the vault uses authority mode.
-- Transfer vault authority to a new pubkey.
-
-Program admins can create global Pro Rata and FCFS config accounts before release 0.4.2, which deprecates them. They can also update vault parameters through admin-only instructions, create crank-fee whitelist accounts, and also create Merkle root configs or metadata.
-
-## Wallet Caps
-
-Caps are enforced during deposit, not just during escrow creation.
-
-| Cap source | Applies when | Behavior |
-| --- | --- | --- |
-| `individual_depositing_cap` | Permissionless FCFS | Limits each escrow's accepted deposit. |
-| `u64::MAX` | Permissionless Pro Rata | Means the individual cap is effectively ignored. |
-| Escrow `max_cap` | Merkle proof and authority-managed vaults | Limits deposits for that permissioned escrow. |
-| `max_depositing_cap` | FCFS vaults | Limits total accepted vault deposits. |
-| `max_buying_cap` | Pro Rata vaults | Limits how much quote the vault can swap, not how much it can accept. |
+<CardGroup cols={2}>
+  <Card title="Merkle Proofs in the SDK" icon="code" iconType="solid" href="/developer-guides/alpha-vault/typescript-sdk/examples#set-up-merkle-proofs">
+    Create the tree, publish the root and add proofs to deposits.
+  </Card>
+  <Card title="Launch Timeline" icon="calendar-days" iconType="solid" href="/helper-products/alpha-vault/launch-timeline">
+    Every choice and date of a launch in order.
+  </Card>
+</CardGroup>

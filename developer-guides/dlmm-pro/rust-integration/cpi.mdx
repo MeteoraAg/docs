@@ -1,11 +1,12 @@
 ---
-title: "DLMM Pro Rust Integration CPI"
+title: "Call DLMM Pro From Your Program"
 sidebarTitle: "CPI"
-description: "Call DLMM Pro from your own Solana program with Anchor declare_program! bindings, the account list of each instruction, remaining accounts and the checks a calling program has to make."
-llmsDescription: "Explains DLMM Pro Rust CPI integration for programs that call the dlmm_pro program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n. Covers the program ID and pool authority with its circuit breaker and the read-only rule, generating bindings with Anchor declare_program! from the published IDL and why not to depend on dlmm-pro-commons on-chain, the CPI instruction scope, event CPI accounts, RemainingAccountsInfo slices, transfer hook accounts and tick array order and writability per instruction, a complete Anchor swap program with a user-signed and a PDA-signed path, full account tables for swap, swap_partial_fill with its tick_id_limit and fee_limit, open_position, add_liquidity, remove_liquidity, claim_fee, claim_reward, refresh_fees_and_rewards, open_limit_order, cancel_limit_order, close_position and close_limit_order, NFT delegates and the owner associated token account rule, optional accounts, exact-in swaps and NotConsumingFullAmountIn, partial fills and the circuit breaker errors ActionDisabled and PoolAuthorityMustBeReadOnly, slippage bounds and transfer fees, activation and pool status, reading a swap result from token balances, limits on accounts and CPI depth, off-chain account planning with the TypeScript SDK and the commons crate, common CPI failures, best practices, and testing with LiteSVM and on devnet."
+description: "Call DLMM Pro from your own Solana program with declare_program! bindings, the accounts of each instruction and the checks to make."
 ---
 
 Use CPI when your Solana program has to call DLMM Pro itself, for example to swap as part of a larger instruction, to hold a position or a limit order in a program-controlled account, or to claim fees and rewards on behalf of a vault.
+
+To start from working code, copy the [CPI example](https://github.com/MeteoraAg/dlmm-pro-sdk/tree/main/examples/cpi). It is an Anchor program with one instruction for each DLMM Pro instruction your users can call, signed by their wallet, with tests against the DLMM Pro binary.
 
 The integration contract is the deployed program ID, the published IDL and the TypeScript SDK. Take account lists from the IDL and compare them with an SDK-built instruction before you ship.
 
@@ -100,7 +101,7 @@ bytemuck = "1"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(feature, values("idl-build", "anchor-debug"))'] }
 ```
 
-The `[features]` entries declare the feature names that Anchor's macros test, and the `[lints]` entry registers the cfg names they use, so the crate builds without unknown-cfg warnings. The examples compile with Anchor 1.2.1 and 1.2.2, and DLMM Pro 0.2.0 is built on Anchor 1.2.1. Keep `anchor-lang`, `anchor-spl` and the Anchor macro crates on the same version. Anchor 1.1 and newer need Rust 1.89, so build with `cargo build-sbf` from a Solana release whose platform tools ship Rust 1.89 or newer (v1.52 with Agave 3.1, v1.54 with Agave 4.1).
+The `[features]` entries declare the feature names that Anchor's macros test, and the `[lints]` entry registers the cfg names they use, so the crate builds without unknown-cfg warnings. The examples compile with Anchor 1.2.1 and 1.2.2, and DLMM Pro 0.2.0 is built on Anchor 1.2.1. Keep `anchor-lang`, `anchor-spl` and the Anchor macro crates on the same version. Build with `cargo build-sbf --arch v3` from Solana CLI 4.1 or later. SBPF version 3 is the only version that mainnet accepts for new programs, and Anchor 1.1 and newer need the Rust 1.89 that ships with that CLI.
 
 `CpiContext::new` takes the program ID as a `Pubkey` in Anchor 1.x. In Anchor 0.31 it takes the program `AccountInfo`, so the code on this page does not build against 0.x.
 
@@ -150,7 +151,7 @@ The IDL lists 42 callable instructions. A program that integrates DLMM Pro usual
 | `open_limit_order`, `cancel_limit_order`, `close_limit_order` | Place, cancel and close limit orders. | [Limit Order Accounts](#limit-order-accounts) |
 | `update_position_delegate_permission`, `update_limit_order_delegate_permission` | Set what an NFT delegate may do. | [Signers and Delegates](#signers-and-delegates) |
 
-The remaining instructions are called the same way, with the account lists in the IDL: `expand_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `initialize_tick_array`, `initialize_tick_bitmap_extension`, `increase_oracle_length`, the pool creation instructions and the reward authority instructions. `pool_authority` comes right after `pool` in `expand_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `initialize_tick_array`, `initialize_tick_bitmap_extension`, `set_reward_emission` and `update_reward_authority`, and it is the first account of `increase_oracle_length`. See [Program Instructions](/developer-guides/dlmm-pro/program/instructions) for what each one does and who signs it. The operator and admin instructions are not callable by integrators.
+The remaining instructions are called the same way, with the account lists in the IDL: `expand_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `initialize_tick_array`, `initialize_tick_bitmap_extension`, `increase_oracle_length`, the pool creation instructions, `claim_partner_fee` and the reward authority instructions. `pool_authority` comes right after `pool` in `expand_position`, `remove_position`, `lock_permanent_position`, `lock_vesting_position`, `initialize_tick_array`, `initialize_tick_bitmap_extension`, `set_reward_emission` and `update_reward_authority`, and it is the first account of `increase_oracle_length`. See [Program Instructions](/developer-guides/dlmm-pro/program/instructions) for what each one does and who signs it. The operator and admin instructions are not callable by integrators.
 
 ## Event CPI Accounts
 
@@ -285,10 +286,10 @@ What to plan for:
 
 - A fill that reaches the limit leaves `tick_current_id` at `tick_id_limit - 1` for a sale of X and at `tick_id_limit` for a sale of Y, so an ask (sale of X) or a bid (sale of Y) can then be opened at `tick_id_limit` with `open_limit_order`, when that tick is a multiple of the tick spacing.
 - The fill is best-effort over the tick arrays you pass. When an array with liquidity before the limit is missing, the one that holds the limit included, the swap stops short and the rest of the input stays with the swapper. Read `tick_current_id` before you place an order at the limit.
-- A call whose price has already reached the limit succeeds without changing the pool or emitting an event, and fails with `ExceededSlippage` when `minimum_output_amount` is not 0.
+- A call whose price has already reached the limit changes nothing and emits no event. It succeeds when `minimum_output_amount` is 0 and fails with `ExceededSlippage` otherwise.
 - With `None` as the limit the swap must fill at least one unit of input. It fails with `LiquidityIsZero` when no tick array in the swap direction holds liquidity, and with `NothingFilled` when the arrays that hold it were not passed.
 
-Only the filled input leaves `user_token_in`, so read the result from the token balances as for `swap`, see [Reading the Result of a Swap](#reading-the-result-of-a-swap). [`swap_partial_fill`](/developer-guides/dlmm-pro/program/instructions#swap_partial_fill) lists every check and the events.
+Only the filled input leaves `user_token_in`, so read the result from the token balances as for `swap`, see [Reading the Result of a Swap](#reading-the-result-of-a-swap). [`swap_partial_fill`](/developer-guides/dlmm-pro/program/instructions/swaps#swap_partial_fill) lists every check and the events.
 
 ### Position Accounts
 
@@ -334,7 +335,7 @@ Remaining accounts: the tick arrays of every tick of the position, ascending, on
 
 ### Add and Remove Liquidity Accounts
 
-`add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` share one account list. Each deposits into slots of an existing position: `add_liquidity` takes a bitmap and one liquidity amount per selected slot, `add_liquidity_by_weight` takes a multiplier and one weight per slot, and `add_liquidity_imbalance` deposits into one slot with optional per-token caps and a slippage check. Position slots are selected by bit `i` of a `u64` bitmap, and `expected_layout_version` (`Option<u16>`) fails with `InvalidLayoutVersion` when it differs from the position's `layout_version`. Pass `None` to skip the check.
+`add_liquidity`, `add_liquidity_by_weight` and `add_liquidity_imbalance` share one account list. Each deposits into slots of an existing position: `add_liquidity` takes a bitmap and one liquidity amount per selected slot, `add_liquidity_by_weight` takes a multiplier and one weight per slot, and `add_liquidity_imbalance` deposits into one slot with per-token caps, where `None` takes nothing of that token, and a slippage check. Position slots are selected by bit `i` of a `u64` bitmap, and `expected_layout_version` (`Option<u16>`) fails with `InvalidLayoutVersion` when it differs from the position's `layout_version`. Pass `None` to skip the check.
 
 | Account | Mut | Signer | What it is and how to derive it |
 | --- | --- | --- | --- |
@@ -437,7 +438,7 @@ Remaining accounts: hook accounts in a `TransferHookReward` slice when the rewar
 
 ### Limit Order Accounts
 
-`open_limit_order` mints a limit order NFT and deposits one token into up to 25 ticks. An ask sells X above the current tick and a bid buys X below it. Its arguments are `OpenLimitOrderParameters { is_ask_side, max_amount, relative_tick, ticks }` and `remaining_account_info`. `max_amount` caps the deposit including the transfer fee. `ticks` must be strictly ascending with non-zero amounts. Ask ticks must lie above the current tick and bid ticks at or below it. The deposit is paid from `user_token` with `owner` as the transfer authority, so the owner must be able to sign for it.
+`open_limit_order` mints a limit order NFT and deposits one token into up to 25 ticks. An ask sells X above the current tick and a bid buys X below it. Its arguments are `OpenLimitOrderParameters { is_ask_side, max_amount, relative_tick, ticks }` and `remaining_account_info`. `max_amount` caps the deposit including the transfer fee. `ticks` must be strictly ascending with non-zero amounts. With `relative_tick` set, each tick `id` is an offset in tick spacings from the spacing-aligned current tick. Ask ticks must lie above the current tick and bid ticks at or below it. The deposit is paid from `user_token` with `owner` as the transfer authority, so the owner must be able to sign for it.
 
 | Account | Mut | Signer | What it is and how to derive it |
 | --- | --- | --- | --- |
@@ -705,9 +706,9 @@ What the example does and why:
 - `minimum_output_amount` is also passed through from the caller in this example. A program that swaps on its own account should compute or require a bound itself and not forward zero.
 - After the CPI the two token accounts are reloaded, because Anchor caches the account data it loaded at the start of the instruction. The differences are the amount that left `user_token_in` and the amount that reached `user_token_out`.
 
-This program was built for SBF with `cargo build-sbf` and run in LiteSVM against the DLMM Pro program binary from the SDK repository. A swap of 50,000 units of token X for token Y signed by a wallet, and a swap of 30,000 units of token Y for token X signed by the vault PDA, both moved exactly the input amount and delivered the amount the quote predicted.
+This program was run in LiteSVM against the DLMM Pro program binary from the SDK repository. A swap of 50,000 units of token X for token Y signed by a wallet, and a swap of 30,000 units of token Y for token X signed by the vault PDA, both moved exactly the input amount and delivered the amount the quote predicted.
 
-### Claiming Fees as the Owner and Approving a Delegate
+## Claiming Fees as the Owner and Approving a Delegate
 
 This second program shows the other two patterns of the section above: a PDA that owns a position claims its fees into token accounts that the PDA owns, and the PDA approves a delegate on its NFT account with an amount of 0. Both use the vault PDA of the seed `vault`.
 
@@ -835,33 +836,47 @@ pub struct ApproveDelegate<'info> {
 }
 ```
 
-Call `refresh_fees_and_rewards` for the slots that hold liquidity before `claim_fee`, in the same transaction, because the claim pays only what is already credited. This program was built for SBF and run in LiteSVM against the DLMM Pro binary from the SDK repository: the claim signed by the vault PDA and the approve both succeed.
+Call `refresh_fees_and_rewards` for the slots that hold liquidity before `claim_fee`, in the same transaction, because the claim pays only what is already credited. Only the owner or a delegate can sign the refresh, so for a position that a PDA owns, your program calls it by CPI too. This program was built for SBF and run in LiteSVM against the DLMM Pro binary from the SDK repository: the claim signed by the vault PDA and the approve both succeed.
 
 ## Off-Chain Account Planning
 
 Plan the accounts off-chain and have your client pass them to your program. The TypeScript SDK builds a correct instruction. Print its account metas and mirror them in the accounts your program forwards. The SDK may add token account instructions around the swap, so the snippet picks the instruction that targets the DLMM Pro program. The first 17 accounts of a swap are the fixed accounts in IDL order, and the rest are the remaining accounts: hook accounts, then tick arrays.
 
 ```typescript
-import { Connection, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { DLMM_PRO_PROGRAM_ID, DlmmProClient } from "@meteora-ag/dlmm-pro-sdk";
+import {
+  address,
+  createNoopSigner,
+  createSolanaRpc,
+  isSignerRole,
+  isWritableRole,
+} from "@solana/kit";
+import {
+  DLMM_PRO_PROGRAM_ADDRESS,
+  DlmmProClient,
+} from "@meteora-ag/dlmm-pro-sdk";
 
-const connection = new Connection("https://api.devnet.solana.com");
-const client = new DlmmProClient(connection);
+const client = new DlmmProClient(
+  createSolanaRpc("https://api.devnet.solana.com"),
+);
 
-// Replace with a pool and a wallet that holds the input token.
-const pool = new PublicKey("11111111111111111111111111111111");
-const user = new PublicKey("11111111111111111111111111111111");
+// Pass a devnet pool and a wallet that holds its token X.
+const pool = address(process.argv[2]!);
+const user = createNoopSigner(address(process.argv[3]!));
 
-const inputAmount = new BN(1_000_000);
+const inputAmount = 1_000_000n;
 const poolState = await client.state.fetchPool(pool);
 const { quote, tickArrays, tickArrayBitmapExtension } =
-  await client.pool.quoteExactIn({ pool, inputAmount, swapForY: true, swapper: user });
-if (!quote.amountLeft.isZero()) {
+  await client.pool.quoteExactIn({
+    pool,
+    inputAmount,
+    swapForY: true,
+    swapper: user.address,
+  });
+if (quote.amountLeft !== 0n) {
   throw new Error("Not enough liquidity in the loaded tick arrays");
 }
 
-const { tx } = await client.pool.swap({
+const { instructions } = await client.pool.swap({
   pool,
   tokenXMint: poolState.tokenXMint,
   tokenYMint: poolState.tokenYMint,
@@ -871,20 +886,25 @@ const { tx } = await client.pool.swap({
   tickArrayBitmapExtension,
   parameters: {
     inputAmount,
-    minimumOutputAmount: quote.transferFeeExcludedOutAmount.muln(9_950).divn(10_000),
+    minimumOutputAmount:
+      (quote.transferFeeExcludedOutAmount * 9_950n) / 10_000n,
   },
 });
 
 // The builder may add token account instructions around the swap. Pick the
 // instruction that targets DLMM Pro.
-const swap = tx.instructions.find((ix) => ix.programId.equals(DLMM_PRO_PROGRAM_ID));
-if (!swap) throw new Error("no DLMM Pro instruction");
+const swap = instructions.find(
+  (ix) => ix.programAddress === DLMM_PRO_PROGRAM_ADDRESS,
+);
+if (!swap?.accounts) throw new Error("no DLMM Pro instruction");
 
 const FIXED_ACCOUNTS = 17;
-swap.keys.forEach((meta, i) => {
-  const role = i < FIXED_ACCOUNTS ? "fixed" : "remaining";
-  const flags = `${meta.isSigner ? "signer" : "-"} ${meta.isWritable ? "writable" : "readonly"}`;
-  console.log(`${String(i).padStart(2)} ${role.padEnd(9)} ${meta.pubkey.toBase58()} ${flags}`);
+swap.accounts.forEach((meta, i) => {
+  const kind = i < FIXED_ACCOUNTS ? "fixed" : "remaining";
+  const flags = `${isSignerRole(meta.role) ? "signer" : "-"} ${isWritableRole(meta.role) ? "writable" : "readonly"}`;
+  console.log(
+    `${String(i).padStart(2)} ${kind.padEnd(9)} ${meta.address} ${flags}`,
+  );
 });
 ```
 
@@ -919,7 +939,7 @@ The commons crate does the same planning in Rust. `build_swap_instruction` in th
 - `user_token_out` rises by the amount after the output mint's transfer fee. That equals `transfer_fee_excluded_out_amount` of the quote and `amount_out` of the `EvtSwap` event, and it is the number that `minimum_output_amount` is compared with.
 - If a referral account is passed and a host fee is due, the fee goes to that account. With a separate referral account the swapper's amounts are unchanged. When the referral is `user_token_out` or `user_token_in` itself, that balance also moves by the host fee, so the balance difference no longer equals `amount_out` or `input_amount`. Pass a separate referral account if your program accounts by balance difference.
 
-For `swap_partial_fill`, `user_token_in` drops by `amount_in` of the `EvtSwap` event, which can be less than `input_amount` and is 0 when nothing is filled. The output side works as above. A call that fills nothing moves no tokens, so both balances stay the same.
+For `swap_partial_fill`, `user_token_in` drops by `amount_in` of the `EvtSwap` event, which can be less than `input_amount`. It does not drop when nothing is filled, and no `EvtSwap` is emitted then. The output side works as above. A call that fills nothing moves no tokens, so both balances stay the same.
 
 The event is an inner instruction of your transaction that an off-chain reader can decode, but a program cannot read inner instructions of its own CPI.
 
@@ -935,7 +955,7 @@ Program errors come from the IDL. Anchor errors come from account checks, in DLM
 | `NothingFilled` (6051) | `swap_partial_fill` without a `tick_id_limit` found liquidity in the swap direction but filled nothing, for example because the tick arrays that hold it were not passed. |
 | `ActionDisabled` (6053) | The circuit breaker disables the group of the instruction. |
 | `PoolAuthorityMustBeReadOnly` (6054) | `pool_authority` was passed writable to a user instruction. |
-| `LiquidityIsZero` (6023) | No tick array in the swap direction holds liquidity, or a liquidity amount is 0. `swap_partial_fill` with a `tick_id_limit` does not fail this way. It moves the price to the limit instead. |
+| `LiquidityIsZero` (6023) | No tick array in the swap direction holds liquidity, or a liquidity amount is 0. `swap_partial_fill` with a `tick_id_limit` does not fail this way. |
 | `InvalidActivationAccess` (6040) | Swaps or deposits are disabled in `pool_status`, or the activation rules do not allow that signer or owner yet. |
 | `InvalidRemainingAccountSlice` (6012) | A slice type is not accepted by the instruction, for example `TransferHookReward` on `swap`. |
 | `DuplicatedRemainingAccountTypes` (6013) | A slice type appears twice. |
@@ -992,7 +1012,7 @@ The SDK repository ships the program binaries its own tests run against. `tests/
 
 To test your program the same way:
 
-1. Build your program with `cargo build-sbf`.
+1. Build your program with `cargo build-sbf --arch v3`.
 2. Load `dlmm_pro.so` at the program ID `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`, the access registry at `regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr`, and your own `.so` at your program ID. LiteSVM provides the Token, Token 2022, associated token and memo programs.
 3. Set the clock to a realistic time, because fees, activation and the oracle read it.
 4. Create a pool the way the SDK tests do, add liquidity, then build your instruction with the generated `accounts` and `instruction` types of your crate and send it.
@@ -1025,7 +1045,7 @@ use solana_transaction::Transaction;
 const FIXTURES: &str = "../dlmm-pro-sdk/tests/fixtures";
 
 /// A LiteSVM instance with DLMM Pro, the access registry and the program under
-/// test loaded. `my_program_so` is the output of `cargo build-sbf` for your program.
+/// test loaded. `my_program_so` is the output of `cargo build-sbf --arch v3` for your program.
 pub fn svm_with_programs(my_program_id: Pubkey, my_program_so: &str) -> LiteSVM {
     let mut svm = LiteSVM::new();
     svm.add_program_from_file(dlmm_pro::ID, format!("{FIXTURES}/dlmm_pro.so"))

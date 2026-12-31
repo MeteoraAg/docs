@@ -1,274 +1,457 @@
 ---
-title: "DLMM TS SDK Examples"
+title: "DLMM TypeScript SDK Examples"
 sidebarTitle: "Examples"
-description: "Explore TypeScript examples for DLMM swaps, liquidity, positions, fees, rewards, limit orders, and pool creation."
-llmsDescription: "Explains practical @meteora-ag/dlmm TypeScript SDK examples aligned with the ts-client source. Covers setup, swap quotes and swaps, creating positions, adding and removing liquidity, fetching user positions, claiming fees and rewards, placing and canceling limit orders, creating permissionless pools, and when to use the SDK Reference for the complete API surface."
+description: "Copy a file, run it: swap, provide and remove liquidity, claim fees, place and cancel limit orders and create a DLMM pool."
 ---
 
-These examples are based on the current `ts-client` source in the DLMM SDK repository. They focus on transaction construction patterns. For the full method catalog, see the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
+import Env from "/snippets/sdk/env.mdx";
+import KitSetup from "/snippets/sdk/kit-setup.mdx";
+
+Each task is one complete file. Save it next to `setup.ts`, run it and change it into what you need. They all use the live SOL-USDC pool, so nothing needs filling in. For every method, see the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
 
 ## Setup
 
-```typescript
-import DLMM, { StrategyType } from "@meteora-ag/dlmm";
-import { Connection, Keypair, PublicKey, sendAndConfirmTransaction } from "@solana/web3.js";
-import BN from "bn.js";
+If you followed [Getting Started](/developer-guides/dlmm/typescript-sdk/getting-started), you already have this. Go to the first task.
 
-const connection = new Connection(process.env.RPC_URL!, "confirmed");
-const user = Keypair.fromSecretKey(/* your signer bytes */);
-const lbPair = new PublicKey("...");
+In a new folder, install the packages:
 
-const pool = await DLMM.create(connection, lbPair, {
-  cluster: "mainnet-beta",
-});
+```bash
+npm init -y
+npm pkg set type=module
+npm install @meteora-ag/dlmm@latest @solana/kit@8 @solana/kit-plugin-rpc@0.23 @solana/kit-plugin-signer@0.24
+npm install -D tsx typescript @types/node
 ```
 
-Use `cluster: "devnet"` for devnet. The SDK defaults to the public DLMM program ID; only pass a custom `programId` when Meteora has provided a compatible deployment or test harness.
+Save your settings and the shared file that every task imports:
 
-## Quote And Swap
+<Env />
 
-The swap flow is:
+<KitSetup />
 
-1. Load the pool.
-2. Fetch bin arrays in the swap direction.
-3. Quote using current pool state.
-4. Build the transaction with the quote's bin arrays and minimum output.
-5. Sign and send.
+Then [create a wallet and start the network](/developer-guides/dlmm/typescript-sdk/getting-started#create-a-wallet-and-start-the-network). To use devnet or your own RPC, see [Move to Mainnet or Devnet](/developer-guides/dlmm/typescript-sdk/getting-started#move-to-mainnet-or-devnet).
 
-```typescript
-const swapYtoX = true;
-const inAmount = new BN(5_000_000);
-const slippageBps = new BN(50);
+## Quote and Swap
 
-const binArrays = await pool.getBinArrayForSwap(swapYtoX, 4);
-const quote = pool.swapQuote(
-  inAmount,
-  swapYtoX,
-  slippageBps,
-  binArrays,
-  false,
-);
+Swap when you hold one token of the pool and want the other. The quote sets the smallest output you accept, so send soon after you quote.
 
-const [inToken, outToken] = swapYtoX
-  ? [pool.tokenY.mint.address, pool.tokenX.mint.address]
-  : [pool.tokenX.mint.address, pool.tokenY.mint.address];
+```typescript swap.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const tx = await pool.swap({
-  inToken,
-  outToken,
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+
+const swapForY = true; // SOL (token X) to USDC (token Y)
+const amount = 100_000_000n; // 0.1 SOL
+const slippageBps = 50; // 0.5%
+
+const binArrays = await pool.getBinArrayForSwap(swapForY);
+const quote = pool.swapQuote(amount, swapForY, slippageBps, binArrays);
+console.log(`Receive at least ${Number(quote.minOutAmount) / 1e6} USDC`);
+
+const [inToken, outToken] = swapForY ? [pool.tokenX, pool.tokenY] : [pool.tokenY, pool.tokenX];
+const { instructions } = await pool.swap({
+  inToken: inToken.publicKey,
+  outToken: outToken.publicKey,
   inAmount: quote.consumedInAmount,
   minOutAmount: quote.minOutAmount,
   lbPair: pool.pubkey,
-  user: user.publicKey,
+  user: wallet,
   binArraysPubkey: quote.binArraysPubkey,
 });
+await send(instructions);
+```
 
-const signature = await sendAndConfirmTransaction(connection, tx, [user]);
+```bash
+npx tsx --env-file=.env swap.ts
+```
+
+```text
+Receive at least 5.837628 USDC
+Confirmed: 2G6u8DJt3FvsTjrn875hwT8cP7kp3Szn1AcjhW8MHYQpxEJ9BgjNGy4iGPH7yKo4ro4mQL1yyZjiDi48t1UVpoYR
 ```
 
 <Tip>
   Use `quote.consumedInAmount` when partial fill is enabled. It may be lower than your requested input amount if the pool cannot consume the full input under the quote constraints.
 </Tip>
 
-## Create A Position And Add Liquidity
+## Create a Position and Add Liquidity
 
-For most LP flows, initialize the position and add liquidity in one transaction. The SDK initializes required bin arrays and token accounts when needed.
+Do this to start providing liquidity. One transaction creates the position and deposits into it, along with any missing bin arrays and token accounts. A new position pays rent, which you get back when you close it. This one deposits USDC, so run `swap.ts` first.
 
-```typescript
-const activeBin = await pool.getActiveBin();
-const position = Keypair.generate();
+```typescript open-position.ts
+import DLMM, { StrategyType } from "@meteora-ag/dlmm";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const minBinId = activeBin.binId - 10;
-const maxBinId = activeBin.binId + 10;
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const { binId } = await pool.getActiveBin();
+const position = await generateKeyPairSigner();
 
-const tx = await pool.initializePositionAndAddLiquidityByStrategy({
-  positionPubKey: position.publicKey,
-  user: user.publicKey,
-  totalXAmount: new BN(1_000_000),
-  totalYAmount: new BN(1_000_000),
+const { instructions } = await pool.initializePositionAndAddLiquidityByStrategy({
+  positionPubKey: position,
+  user: wallet,
+  totalXAmount: 50_000_000n, // 0.05 SOL
+  totalYAmount: 3_000_000n, // 3 USDC
   strategy: {
-    minBinId,
-    maxBinId,
+    minBinId: binId - 10,
+    maxBinId: binId + 10,
     strategyType: StrategyType.Spot,
   },
 });
-
-const signature = await sendAndConfirmTransaction(connection, tx, [
-  user,
-  position,
-]);
+await send(instructions);
+console.log(`Position: ${position.address}`);
 ```
 
-Use `StrategyType.Spot`, `StrategyType.BidAsk`, or `StrategyType.Curve` depending on the distribution you want. The product-level behavior of these strategies is covered in [DLMM Strategies and Use Cases](/core-products/dlmm/strategies-and-use-cases).
+```bash
+npx tsx --env-file=.env open-position.ts
+```
 
-## Add Liquidity To An Existing Position
+```text
+Confirmed: 63nEf3RFddo2r9Di5dCLA84ysmoniB6GYUWgwY6oZGgbPbPJJtbCh9rctdAXqmtbqdRm7E4UdttEWjv8pCvQdjpD
+Position: AkM5kzBvW9L7Nmvd9UABwP6Sj7Js98sLVHr4N8CSpNz7
+```
 
-```typescript
-const tx = await pool.addLiquidityByStrategy({
+Pick `StrategyType.Spot`, `StrategyType.Curve` or `StrategyType.BidAsk` for the shape you want. [DLMM Liquidity Strategies](/core-products/dlmm/liquidity-strategies) compares them.
+
+## Add Liquidity to an Existing Position
+
+Use this to top up a position you already have. The bin range must stay inside the position.
+
+```typescript add-liquidity.ts
+import DLMM, { StrategyType } from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const { userPositions } = await pool.getPositionsByUserAndLbPair(wallet.address);
+const [position] = userPositions;
+if (!position) throw new Error("No position in this pool. Run open-position.ts first");
+
+const { instructions } = await pool.addLiquidityByStrategy({
   positionPubKey: position.publicKey,
-  user: user.publicKey,
-  totalXAmount: new BN(500_000),
-  totalYAmount: new BN(500_000),
+  user: wallet,
+  totalXAmount: 10_000_000n, // 0.01 SOL
+  totalYAmount: 500_000n, // 0.5 USDC
   strategy: {
-    minBinId,
-    maxBinId,
+    minBinId: position.positionData.lowerBinId,
+    maxBinId: position.positionData.upperBinId,
     strategyType: StrategyType.Spot,
   },
 });
-
-await sendAndConfirmTransaction(connection, tx, [user]);
+await send(instructions);
 ```
 
-For large ranges, use `addLiquidityByStrategyChunkable` or the multiple-position helpers documented in the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
+```bash
+npx tsx --env-file=.env add-liquidity.ts
+```
+
+For a wide range, use `addLiquidityByStrategyChunkable` or the helpers for several positions in the [SDK Reference](/developer-guides/dlmm/typescript-sdk/reference).
 
 ## Fetch User Positions
 
-```typescript
-const { userPositions } = await pool.getPositionsByUserAndLbPair(
-  user.publicKey,
-);
+Read the positions of a wallet in this pool, with their amounts and pending fees.
 
-for (const position of userPositions) {
-  console.log(position.publicKey.toBase58());
-  console.log(position.positionData.lowerBinId);
-  console.log(position.positionData.upperBinId);
+```typescript positions.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, wallet } from "./setup.ts";
+
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const { activeBin, userPositions } = await pool.getPositionsByUserAndLbPair(wallet.address);
+
+const ui = (amount: bigint | string, decimals: number) => (Number(amount) / 10 ** decimals).toFixed(decimals);
+
+for (const { publicKey, positionData } of userPositions) {
+  const { lowerBinId, upperBinId, totalXAmount, totalYAmount, feeX, feeY } = positionData;
+  const inRange = activeBin.binId >= lowerBinId && activeBin.binId <= upperBinId;
+  console.log(publicKey, inRange ? "in range" : "out of range");
+  console.log(`  Holds ${ui(totalXAmount, 9)} SOL and ${ui(totalYAmount, 6)} USDC`);
+  console.log(`  Fees  ${ui(feeX, 9)} SOL and ${ui(feeY, 6)} USDC`);
 }
 ```
 
-Use `DLMM.getAllLbPairPositionsByUser(connection, user, opt)` when you need all DLMM positions for a wallet across pools.
+```bash
+npx tsx --env-file=.env positions.ts
+```
 
-## Remove Liquidity, Claim, And Close
+```text
+AkM5kzBvW9L7Nmvd9UABwP6Sj7Js98sLVHr4N8CSpNz7 in range
+  Holds 0.060129151 SOL and 3.492410 USDC
+  Fees  0.000000027 SOL and 0.000000 USDC
+```
 
-`removeLiquidity` returns one or more transactions because wide positions may need chunking.
+For the positions of a wallet in every pool, use `DLMM.getAllLbPairPositionsByUser(rpc, wallet.address)`.
 
-```typescript
-const txs = await pool.removeLiquidity({
+## Remove Liquidity, Claim and Close
+
+`removeLiquidity` returns one or more groups of instructions, because a wide position may not fit in one transaction. Send each group as its own transaction.
+
+```typescript close-position.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const { userPositions } = await pool.getPositionsByUserAndLbPair(wallet.address);
+const [position] = userPositions;
+if (!position) throw new Error("No position in this pool. Run open-position.ts first");
+
+const removals = await pool.removeLiquidity({
   position: position.publicKey,
-  user: user.publicKey,
-  fromBinId: minBinId,
-  toBinId: maxBinId,
-  bps: new BN(10_000),
+  user: wallet,
+  fromBinId: position.positionData.lowerBinId,
+  toBinId: position.positionData.upperBinId,
+  bps: 10_000, // 100%
   shouldClaimAndClose: true,
 });
-
-for (const tx of txs) {
-  await sendAndConfirmTransaction(connection, tx, [user]);
-}
+for (const { instructions } of removals) await send(instructions);
 ```
 
-`bps: 10_000` removes 100% of liquidity. Set `shouldClaimAndClose` only when the position should claim accrued fees/rewards and close after the remove flow.
-
-## Claim Fees And Rewards
-
-```typescript
-const txs = await pool.claimAllRewardsByPosition({
-  owner: user.publicKey,
-  position: position.publicKey,
-});
-
-for (const tx of txs) {
-  await sendAndConfirmTransaction(connection, tx, [user]);
-}
+```bash
+npx tsx --env-file=.env close-position.ts
 ```
 
-Use `claimSwapFee`, `claimAllSwapFee`, `claimLMReward`, `claimAllLMRewards`, `claimAllRewards`, or `claimAllRewardsByPosition` depending on whether you are claiming one position, one reward index, or a wallet-wide set of positions.
+`bps: 10_000` removes 100% of liquidity. Set `shouldClaimAndClose` to also claim the fees and close the position.
 
-## Place A Limit Order
+## Claim Fees
 
-Limit orders deposit token X on the ask side and token Y on the bid side. The SDK creates missing bin arrays, initializes bitmap extension accounts when needed, wraps SOL when needed, and builds the `place_limit_order` instruction.
+Swap fees stay in the position until you claim them. Run this before you remove the position, or whenever you want the fees. `claimSwapFee` throws when there is nothing to claim, so this picks a position that has fees.
 
-```typescript
-const limitOrder = Keypair.generate();
-await pool.refetchStates();
+```typescript claim-fees.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
 
-const activeId = pool.lbPair.activeId;
-const isAskSide = true;
-const binIds = [activeId + 1, activeId + 20];
-const amountPerBin = new BN(1_000_000);
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const { userPositions } = await pool.getPositionsByUserAndLbPair(wallet.address);
+const position = userPositions.find(({ positionData }) => positionData.feeX > 0n || positionData.feeY > 0n);
+if (!position) throw new Error("No fees to claim yet");
+const claims = await pool.claimSwapFee({ owner: wallet, position });
+for (const { instructions } of claims) await send(instructions);
+```
 
-const tx = await pool.placeLimitOrder({
-  owner: user.publicKey,
-  sender: user.publicKey,
-  payer: user.publicKey,
-  limitOrder: limitOrder.publicKey,
+```bash
+npx tsx --env-file=.env claim-fees.ts
+```
+
+On your local copy nobody else trades, so run `swap.ts` after you open a position to earn some fees.
+
+| To claim | Use |
+| --- | --- |
+| Swap fees of one position | `claimSwapFee` |
+| Swap fees of several positions | `claimAllSwapFee` |
+
+## Place a Limit Order
+
+Use a limit order to buy or sell at chosen prices without managing a position. It needs a limit order pool. An ask order deposits token X, a bid order deposits token Y. The SDK also creates missing bin arrays and the bitmap extension, and wraps SOL when needed.
+
+```typescript limit-order.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address, generateKeyPairSigner } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const activeBin = await pool.getActiveBin();
+const limitOrder = await generateKeyPairSigner();
+
+const targetPrice = Number(activeBin.price) * 1.05; // sell at 5% above the current price
+const sellBin = pool.getBinIdFromPrice(targetPrice, false); // false rounds up to the next bin
+
+const { instructions } = await pool.placeLimitOrder({
+  owner: wallet.address,
+  sender: wallet,
+  payer: wallet,
+  limitOrder,
   params: {
-    isAskSide,
+    isAskSide: true, // sell token X. false buys it with token Y
     relativeBin: null,
-    bins: binIds.map((id) => ({ id, amount: amountPerBin })),
+    bins: [{ id: sellBin, amount: 50_000_000n }], // 0.05 SOL
   },
 });
-
-await sendAndConfirmTransaction(connection, tx, [user, limitOrder]);
+await send(instructions);
+console.log(`Limit order: ${limitOrder.address} in bin ${sellBin}`);
 ```
 
-Before placing a limit order into existing bins, check whether the bins already contain pending limit order liquidity on the opposite side:
-
-```typescript
-const { bins } = await pool.getBinsBetweenLowerAndUpperBound(
-  Math.min(...binIds),
-  Math.max(...binIds),
-);
+```bash
+npx tsx --env-file=.env limit-order.ts
 ```
 
-Cancel by reading non-empty order bins and passing those bin IDs:
-
-```typescript
-const { limitOrderData } = await pool.getLimitOrder(limitOrder.publicKey);
-const binIdsToCancel = limitOrderData.limitOrderBinData
-  .filter((bin) => !bin.empty)
-  .map((bin) => bin.binId);
-
-const cancelTx = await pool.cancelLimitOrder({
-  limitOrderPubkey: limitOrder.publicKey,
-  owner: user.publicKey,
-  rentReceiver: user.publicKey,
-  binIds: binIdsToCancel,
-});
-
-await sendAndConfirmTransaction(connection, cancelTx, [user]);
+```text
+Confirmed: 5JNXogGj7PN6cb2hNVfkPa8Zr2HkvuAJQKo44BrhxLRxyJuHtknfzk5t8h6Z1D9RovT8oq1QjpFG6ZQLgEaWK3k7
+Limit order: 8bpKHQPjDwW54UJahbzbPLfZwn3iNtAfp8ecUrnjRW4u in bin -6968
 ```
 
-## Create A Permissionless V2 Pool
-
-Use `createLbPair2` for new permissionless pools. It reads `PresetParameter2`, supports SPL Token and Token-2022, and derives the pool PDA from the preset and token pair.
+An order fails in a bin that still holds unfilled orders of the other side. Check the bin first:
 
 ```typescript
-import { NATIVE_MINT } from "@solana/spl-token";
-import DLMM from "@meteora-ag/dlmm";
-import { PublicKey, sendAndConfirmTransaction } from "@solana/web3.js";
-import BN from "bn.js";
+const { bins } = await pool.getBinsBetweenLowerAndUpperBound(sellBin, sellBin);
+const unfilled = bins[0].openOrderAmount + bins[0].processedOrderRemainingAmount;
+if (unfilled > 0n && !bins[0].limitOrderAskSide) throw new Error("This bin holds buy orders");
+```
 
-const tokenX = new PublicKey("...");
-const tokenY = NATIVE_MINT;
-const presetParameter2 = new PublicKey("...");
+A buy order works the other way around: set `isAskSide` to `false`, use a price below the current one, pass `true` to `getBinIdFromPrice` to round down and give the amount in token Y.
 
-const presetState = await DLMM.getAllPresetParameters(connection, {
-  cluster: "devnet",
-});
+List your open orders to see their price and how much is filled. The amounts in `limitOrderData` are decimal strings in whole tokens, so do not divide them by the decimals:
 
-const binStep = presetState.presetParameter2.find((preset) =>
-  preset.publicKey.equals(presetParameter2),
-)?.account.binStep;
+```typescript limit-orders.ts
+import DLMM, { getPriceOfBinByBinId } from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, wallet } from "./setup.ts";
 
-if (!binStep) {
-  throw new Error("PresetParameter2 not found");
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const orders = await pool.getLimitOrderByUserAndLbPair(wallet.address);
+
+for (const { publicKey, limitOrderData } of orders) {
+  console.log(publicKey);
+  for (const bin of limitOrderData.limitOrderBinData.filter((bin) => !bin.empty)) {
+    const binPrice = getPriceOfBinByBinId(bin.binId, pool.lbPair.binStep);
+    const price = Number(pool.fromPricePerLamport(Number(binPrice))).toFixed(2);
+    console.log(`  Sells ${bin.depositAmountX} SOL at ${price} USDC`);
+    console.log(`  Sold ${bin.filledAmountX} SOL for ${bin.swappedAmountY} USDC`);
+  }
 }
+```
 
-const activeId = new BN(DLMM.getBinIdFromPrice(0.000008, binStep, true));
+```bash
+npx tsx --env-file=.env limit-orders.ts
+```
 
-const tx = await DLMM.createLbPair2(
-  connection,
-  user.publicKey,
+```text
+8bpKHQPjDwW54UJahbzbPLfZwn3iNtAfp8ecUrnjRW4u
+  Sells 0.05 SOL at 61.63 USDC
+  Sold 0 SOL for 0 USDC
+```
+
+To cancel, read the bins of the order that are not empty and pass their IDs. This is also how you collect a filled order:
+
+```typescript cancel-limit-order.ts
+import DLMM from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const pool = await DLMM.create(rpc, address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6")); // SOL-USDC
+const [order] = await pool.getLimitOrderByUserAndLbPair(wallet.address);
+if (!order) throw new Error("No limit order in this pool. Run limit-order.ts first");
+
+const { instructions } = await pool.cancelLimitOrder({
+  limitOrderPubkey: order.publicKey,
+  owner: wallet,
+  rentReceiver: wallet.address,
+  binIds: order.limitOrderData.limitOrderBinData.filter((bin) => !bin.empty).map((bin) => bin.binId),
+});
+await send(instructions);
+```
+
+```bash
+npx tsx --env-file=.env cancel-limit-order.ts
+```
+
+## Create a Permissionless Pool
+
+Use `createLbPair2` for new permissionless pools. There is one pool per preset and token pair. It reads `PresetParameter2`, supports SPL Token and Token 2022 and derives the pool PDA from the preset and token pair.
+
+You need a token first. If you do not have one, make a test token:
+
+```bash
+npm install @solana-program/token@0.19
+```
+
+```typescript create-token.ts
+import { generateKeyPairSigner } from "@solana/kit";
+import { tokenProgram } from "@solana-program/token";
+import { client, wallet } from "./setup.ts";
+
+const { token } = client.use(tokenProgram());
+const mint = await generateKeyPairSigner();
+const decimals = 6;
+
+await token.instructions
+  .createMint({ newMint: mint, decimals, mintAuthority: wallet.address })
+  .sendTransaction();
+await token.instructions
+  .mintToATA({
+    mint: mint.address,
+    owner: wallet.address,
+    mintAuthority: wallet,
+    amount: 1_000_000_000n * 10n ** BigInt(decimals), // 1 billion tokens
+    decimals,
+  })
+  .sendTransaction();
+console.log(`Token: ${mint.address}`);
+```
+
+```bash
+npx tsx --env-file=.env create-token.ts
+```
+
+```text
+Token: GZiLu4CBKME4N4htBGHv2VtLQCQrmjCXzexHV7ZsgaVr
+```
+
+Pass its address to create the pool against SOL:
+
+```typescript create-pool.ts
+import DLMM, { ConcreteFunctionType, CollectFeeMode, NATIVE_MINT } from "@meteora-ag/dlmm";
+import { address } from "@solana/kit";
+import { rpc, send, wallet } from "./setup.ts";
+
+const tokenX = address(process.argv[2]!); // your token, with 6 decimals
+const tokenY = NATIVE_MINT; // SOL, with 9 decimals
+const startPrice = 0.000008; // SOL per token
+
+// Pick a published preset: bin step 100, limit orders on, fees in SOL only
+const { presetParameter2 } = await DLMM.getAllPresetParameters(rpc);
+const preset = presetParameter2.find(
+  ({ account }) =>
+    account.binStep === 100 &&
+    account.concreteFunctionType === ConcreteFunctionType.LimitOrder &&
+    account.collectFeeMode === CollectFeeMode.OnlyY,
+);
+if (!preset) throw new Error("No preset with these settings");
+const { binStep, baseFactor, baseFeePowerFactor } = preset.account;
+
+const pricePerLamport = DLMM.getPricePerLamport(6, 9, startPrice);
+const startBin = DLMM.getBinIdFromPrice(pricePerLamport, binStep, true);
+
+const { instructions } = await DLMM.createLbPair2(rpc, wallet, tokenX, tokenY, preset.publicKey, startBin);
+await send(instructions);
+
+const pool = await DLMM.getPairPubkeyIfExists(
+  rpc,
   tokenX,
   tokenY,
-  presetParameter2,
-  activeId,
-  { cluster: "devnet" },
+  binStep,
+  baseFactor,
+  baseFeePowerFactor,
+  ConcreteFunctionType.LimitOrder,
+  CollectFeeMode.OnlyY,
 );
-
-await sendAndConfirmTransaction(connection, tx, [user]);
+console.log(`Pool: ${pool}`);
 ```
 
-From program release 0.13.1, pool creation fails with `Deprecated` when the preset's `concreteFunctionType` is `ConcreteFunctionType.LiquidityMining`, so pick a `PresetParameter2` whose `concreteFunctionType` is `ConcreteFunctionType.LimitOrder`.
+```bash
+npx tsx --env-file=.env create-pool.ts TOKEN_ADDRESS
+```
 
-Use `createCustomizablePermissionlessLbPair2` when the creator must configure activation behavior, base fee parameters, `ConcreteFunctionType`, or `CollectFeeMode`.
+```text
+Confirmed: iGsHSHFRVWzR7zHHw9rBS5kVs9NeGxnre2Ypk2DJjLzaXqbKUYv8vEmuEx4PqHVuxAFwdM1sQG2MVH9hqXdJZ4u
+Pool: EwAvnTSho3MMMkBEH9veyhb7xthsCctzTG6iTe1RoS5s
+```
+
+The new pool is empty. Open a position in it to add the first liquidity.
+
+Always pick a preset whose `concreteFunctionType` is `ConcreteFunctionType.LimitOrder`. With any other, pool creation fails with `Deprecated`.
+
+To set the activation, base fee and `CollectFeeMode` yourself, use `createCustomizablePermissionlessLbPair2`.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="SDK Reference" icon="code" iconType="solid" href="/developer-guides/dlmm/typescript-sdk/reference">
+    Every method and helper, with signatures.
+  </Card>
+  <Card title="Program Events" icon="bell" iconType="solid" href="/developer-guides/dlmm/program/events">
+    Confirm what your transaction did.
+  </Card>
+</CardGroup>

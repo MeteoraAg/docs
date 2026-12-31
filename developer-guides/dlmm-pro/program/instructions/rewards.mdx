@@ -1,0 +1,343 @@
+---
+title: "DLMM Pro Reward Instructions"
+sidebarTitle: "Rewards"
+description: "Set up, fund and claim liquidity mining rewards on a DLMM Pro pool, and take back rewards that nobody earned."
+---
+
+The instructions of [liquidity mining](/core-products/dlmm-pro/liquidity-mining) on DLMM Pro pools. Units, optional accounts and errors that every instruction shares are under [Conventions](/developer-guides/dlmm-pro/program/instructions#conventions).
+
+## Setup and Funding
+
+### initialize_reward
+
+Creates the reward vault of a reward slot and sets its mint and authority. Needs an operator with the InitializeReward permission, or the pool creator for slot 0. Only pools with the LiquidityMining extension have rewards.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `index` | `u8` | Reward slot, 0 or 1. The slot must not be initialized yet: its reward vault would already exist, so a second call fails when the vault account is created, with a system program error and not a program error. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. The reward slot is set up in its tail. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `reward_vault` | Yes | No | New token account for the reward, owned by the pool authority, created in `token_program` and paid by `payer`. PDA with seeds `"reward"`, `pool`, `index` (u8). |
+| `reward_mint` | No | No | Mint of the reward token. |
+| `token_badge` (optional) | No | No | Access registry `TokenBadge` account for the reward mint. Needed when the mint is not supported without a badge. When omitted, pass the program ID as placeholder. |
+| `operator` (optional) | No | No | `Operator` account of the signer. Pass it when an operator initializes the slot. When omitted, pass the program ID as placeholder, and the signer must then be the pool creator and the slot must be 0. |
+| `signer` | No | Yes | The operator wallet, or the pool creator for slot 0. |
+| `payer` | Yes | Yes | Pays the rent of the reward vault. |
+| `reward_authority` | No | No | Address that can set the emission of this slot and withdraw its ineligible rewards. Can be any account. |
+| `token_program` | No | No | Token program of the reward mint, Token or Token 2022. |
+| `system_program` | No | No | System program. Fixed address `11111111111111111111111111111111`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The pool must have the LiquidityMining extension, `index` must be 0 or 1, and the slot must not be initialized.
+- With `operator` passed, its `whitelisted_address` must equal the signer and its permission bitmask must include InitializeReward. The mint is then checked like a pool mint: native Token 2022 mint fails, a passed badge must match the mint, and without a badge the mint must be supported without one (a freeze authority is allowed).
+- Without `operator`, the signer must be the pool creator and `index` must be 0. The mint is checked the same way, but a freeze authority is not allowed without a badge, unless the mint is wrapped SOL or USDC.
+- Creates the vault and records the mint, the vault, the authority and the token program flag in the slot. No emission is set yet, so nothing is paid or accrued until `set_reward_emission`.
+
+#### Events
+
+[`EvtInitializeReward`](/developer-guides/dlmm-pro/program/events#evtinitializereward) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
+| `InvalidRewardIndex` | `index` is not 0 or 1. |
+| `InvalidPermission` | The signer is not the whitelisted wallet of `operator` or lacks InitializeReward, or no operator was passed and the signer is not the pool creator, or `index` is not 0. |
+| `UnsupportNativeMintToken2022` | The reward mint is the Token 2022 native mint. |
+| `UnsupportedMint` | The reward mint is not supported without a badge and none was passed, including a freeze authority when the pool creator initializes. |
+| `InvalidTokenBadge` | The badge passed belongs to another mint. |
+
+#### SDK
+
+`client.reward.initializeReward`. The builder covers the pool creator path only: slot 0 with no operator account. For an operator or slot 1, build it with `getInitializeRewardInstruction`.
+
+### update_reward_authority
+
+Changes the authority of a reward slot. The pool creator can do it for slot 0, and an operator with the UpdateRewardAuthority permission for any slot. The current reward authority cannot change itself.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `index` | `u8` | Reward slot, 0 or 1. The slot must be initialized. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. The authority is changed in its tail. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `signer` | No | Yes | The pool creator for slot 0, or an operator wallet. |
+| `new_authority` | No | No | New authority of the slot. Must differ from the current one. |
+| `operator` (optional) | No | No | `Operator` account of the signer. Needed unless the signer is the pool creator and `index` is 0. When omitted, pass the program ID as placeholder. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The pool must have the LiquidityMining extension, `index` must be 0 or 1, and the slot must be initialized.
+- `new_authority` must differ from the current authority.
+- If the signer is the pool creator and `index` is 0, no operator is needed. Otherwise `operator` must be passed, its `whitelisted_address` must equal the signer and its permission bitmask must include UpdateRewardAuthority.
+- Stores the new authority. The vault, mint and emission do not change.
+
+#### Events
+
+[`EvtUpdateRewardAuthority`](/developer-guides/dlmm-pro/program/events#evtupdaterewardauthority) is emitted.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidPoolType` | The pool does not have the LiquidityMining extension. |
+| `InvalidRewardIndex` | `index` is not 0 or 1. |
+| `RewardUninitialized` | The slot is not initialized. |
+| `InvalidParameters` | `new_authority` equals the current authority. |
+| `MissingOperatorAccount` | The signer is not the pool creator for slot 0 and no `operator` was passed. |
+| `InvalidPermission` | The operator is not the signer or lacks UpdateRewardAuthority. |
+
+#### SDK
+
+`client.reward.updateRewardAuthority`. The builder covers the pool creator path only: slot 0 with no operator account. For an operator or slot 1, build it with `getUpdateRewardAuthorityInstruction`.
+
+### set_reward_emission
+
+Funds the reward vault for a new emission window and sets its rate. The reward authority of the slot must sign, and a funder pays the tokens. The slot must have no emission running.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `parameters` | `SetRewardEmissionParameters` | Emission request. The fields follow. |
+| `parameters.index` | `u8` | Reward slot, 0 or 1. The slot must be initialized. |
+| `parameters.open_time` | `Option<u64>` | Unix timestamp in seconds at which emission starts. `None` starts now. Must be between now and 2592000 seconds (30 days) from now, inclusive. |
+| `parameters.end_time` | `u64` | Unix timestamp in seconds at which emission ends. The window `end_time - open_time` must be 86400 to 31536000 seconds inclusive. |
+| `parameters.emission_per_second` | `u128` | Tokens per second in atoms, Q64.64. Must be above 0. The amount funded is `emission_per_second * (end_time - open_time) / 2^64`, rounded up, and must be above 0. |
+| `parameters.max_amount` | `u64` | Most to take from the funder, in atoms, including the Token 2022 transfer fee of the reward mint. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts only `TransferHookReward`. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_accounts_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts only `TransferHookReward`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_accounts_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. The emission is set in its tail. |
+| `pool_authority` | No | No | Pool authority. It holds the circuit breaker once an operator has initialized it, and this instruction checks it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `reward_vault` | Yes | No | Reward vault of the slot. Must equal the vault recorded in the slot. |
+| `reward_mint` | No | No | Reward mint of the slot. Must equal the mint recorded in the slot. |
+| `funder_token_account` | Yes | No | Token account that pays the reward, for the reward mint. `funder` must be its authority. |
+| `funder` | No | Yes | Signs and pays the reward. |
+| `authority` | No | Yes | Signs. Must be the authority recorded in the slot. |
+| `token_program` | No | No | Token program of the reward mint, Token or Token 2022. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferHookReward` is accepted.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The pool must have the LiquidityMining extension, `index` must be 0 or 1, the slot must be initialized, and the mint and vault must be the ones of the slot. `authority` must be the authority of the slot.
+- `emission_per_second` is above 0.
+- Pool reward state is brought up to now first. The previous window must have ended, and no ineligible reward from it may be waiting (see `withdraw_ineligible_rewards`). A slot with no emission yet counts as ended.
+- The open time must not be before now and at most 30 days after it. The window must be 1 to 365 days.
+- The whole reward for the window is paid up front into the vault: the amount is computed with rounding up, the Token 2022 transfer fee is added so the vault receives exactly that, and the total must not exceed `max_amount`.
+- Sets the open time, end time and rate of the slot and the last update time to the open time. Rewards then accrue to in-range positions in proportion to their liquidity while the pool `liquidity` is above 0.
+
+#### Events
+
+[`EvtSetRewardEmission`](/developer-guides/dlmm-pro/program/events#evtsetrewardemission) is emitted with the resulting window and rate.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidPoolType` | The pool does not have the LiquidityMining extension. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
+| `InvalidRewardIndex` | `index` is not 0 or 1. |
+| `RewardUninitialized` | The slot is not initialized. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
+| `InvalidRewardMint` | `reward_mint` is not the mint of the slot. |
+| `InvalidRewardVault` | `reward_vault` is not the vault of the slot. |
+| `InvalidPermission` | `authority` is not the authority of the slot. |
+| `InvalidRewardState` | The previous emission has not ended, or it left ineligible rewards that were not withdrawn. |
+| `InvalidParameters` | `emission_per_second` is 0, `open_time` is in the past or more than 30 days ahead, or the window is outside 1 to 365 days. |
+| `ExceededSlippage` | The amount to fund plus the transfer fee is above `max_amount`. |
+| `MathOverflow` | `end_time` is before `open_time`, or adding the transfer fee overflows. |
+| `TypeCastFailed` | The amount to fund for the window does not fit in a `u64`. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` other than `TransferHookReward`. |
+
+#### SDK
+
+`client.reward.setRewardEmission`.
+
+## Claims and Withdrawals
+
+### claim_reward
+
+Pays out the pending amount of one reward slot, summed over every range slot of a position. The NFT owner can call it, or a delegate with the ClaimReward permission.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `reward_index` | `u8` | Reward slot, 0 or 1. |
+| `min_amount` | `u64` | Least reward the receiver must get, in atoms, after the Token 2022 transfer fee of the reward mint. 0 skips the check. |
+| `remaining_account_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts only `TransferHookReward`. |
+| `remaining_account_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_account_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts only `TransferHookReward`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_account_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | No | No | The pool. Only read. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `position` | Yes | No | Position array whose pending rewards for the slot are reset. |
+| `nft_account` | No | No | Token account that holds the position NFT, with amount 1 of the mint stored in `position`. |
+| `signer` | No | Yes | Owner of the NFT token account, or its delegate with ClaimReward. |
+| `reward_vault` | Yes | No | Reward vault of the slot. Must equal the vault recorded in the slot. |
+| `reward_mint` | No | No | Reward mint of the slot. Must equal the mint recorded in the slot. |
+| `user_token_account` | Yes | No | Token account that receives the reward, for the reward mint. A delegate must pass the associated token account of the NFT owner. |
+| `token_program` | No | No | Token program of the reward mint, Token or Token 2022. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slice from the `remaining_account_info` argument. Only `TransferHookReward` is accepted. No tick arrays are needed.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `ClaimReward` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The signer must be the NFT owner, or a delegate with a zero delegated amount and the ClaimReward permission. A delegate can only pay into the associated token account of the NFT owner for the reward mint.
+- The pool must have the LiquidityMining extension, `reward_index` must be 0 or 1, the slot must be initialized, and the mint and vault must be those of the slot.
+- Sums the pending reward of the slot over every range slot of the position and sets it to 0. Only rewards already accrued to the range slots are included, so refresh first (or have added or removed liquidity).
+- The vault pays the full amount. The receiver gets it minus the Token 2022 transfer fee, checked against `min_amount`, and 0 skips the check. A memo is written first if the receiver requires incoming transfer memos. Nothing is paid when the total is 0.
+
+#### Events
+
+[`EvtClaimReward`](/developer-guides/dlmm-pro/program/events#evtclaimreward) is emitted only when the amount paid is above 0.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `ClaimReward` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidAuthority` | The signer is not the owner of the NFT token account, and is not its delegate. |
+| `DelegatedAmountNonZero` | The signer is the delegate of the NFT token account, but the delegated amount is not 0. |
+| `InvalidPermission` | The signer is a delegate and the position or limit order permission bits do not include the permission this instruction needs. |
+| `IncorrectATA` | A delegate signed and `user_token_account` is not the associated token account of the NFT owner. |
+| `InvalidPoolType` | The pool does not have the LiquidityMining extension. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
+| `InvalidRewardIndex` | `reward_index` is not 0 or 1. |
+| `RewardUninitialized` | The slot is not initialized. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
+| `InvalidRewardMint` | `reward_mint` is not the mint of the slot. |
+| `InvalidRewardVault` | `reward_vault` is not the vault of the slot. |
+| `ExceededSlippage` | The reward after the transfer fee is below `min_amount`. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.reward.claimReward`.
+
+### withdraw_ineligible_rewards
+
+Withdraws the rewards that were emitted while the pool `liquidity` was 0, meaning no liquidity was in range at the current price, after the emission has ended. The reward authority of the slot signs and picks the receiving account.
+
+#### Arguments
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `index` | `u8` | Reward slot, 0 or 1. |
+| `min_amount` | `u64` | Least reward the receiver must get, in atoms, after the Token 2022 transfer fee of the reward mint. 0 skips the check. |
+| `remaining_accounts_info` | `RemainingAccountsInfo` | Describes the transfer hook accounts at the start of the remaining accounts. This instruction accepts only `TransferHookReward`. |
+| `remaining_accounts_info.slices` | `Vec<RemainingAccountsSlice>` | Slices in order. The program takes `length` accounts for each slice from the front of the remaining accounts. An empty list means no transfer hook accounts. |
+| `remaining_accounts_info.slices[].accounts_type` | `AccountsType` | Which mint the slice serves, one of `TransferHookX`, `TransferHookY`, `TransferHookReferral` and `TransferHookReward`. This instruction accepts only `TransferHookReward`. Each type may appear once with accounts. Any other type fails with InvalidRemainingAccountSlice. |
+| `remaining_accounts_info.slices[].length` | `u8` | Number of remaining accounts in the slice. A slice of length 0 is skipped. |
+
+#### Accounts
+
+| Account | Writable | Signer | Description |
+| --- | --- | --- | --- |
+| `pool` | Yes | No | The pool. Reward state is accrued and the ineligible counter is reset. |
+| `pool_authority` | No | No | Pool authority. It signs token transfers out of reserves and vaults, and holds the circuit breaker once an operator has initialized it. Must be passed read-only. Fixed address `FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru`. |
+| `reward_vault` | Yes | No | Reward vault of the slot. Must equal the vault recorded in the slot. |
+| `reward_mint` | No | No | Reward mint of the slot. Must equal the mint recorded in the slot. |
+| `receiver_token_account` | Yes | No | Token account that receives the reward. The authority chooses it, and it does not need to belong to the wallet that funded the reward. |
+| `authority` | No | Yes | Signs. Must be the authority recorded in the slot. |
+| `token_program` | No | No | Token program of the reward mint, Token or Token 2022. |
+| `memo_program` | No | No | Memo program. The program writes a memo before paying into a Token 2022 account that requires incoming transfer memos. Fixed address `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`. |
+| `event_authority` | No | No | Event authority, the standard Anchor event CPI account. |
+| `program` | No | No | The DLMM Pro program, required by event CPI. |
+
+#### Remaining Accounts
+
+Transfer hook slice from the `remaining_accounts_info` argument. Only `TransferHookReward` is accepted.
+
+#### Checks and Effects
+
+- The circuit breaker must leave the `RewardManagement` action group enabled, and `pool_authority` must be read-only. See [Circuit Breaker](/developer-guides/dlmm-pro/program/instructions#circuit-breaker).
+- The pool must have the LiquidityMining extension, `index` must be 0 or 1, the slot must be initialized, the mint and vault must be those of the slot, and `authority` must be the authority of the slot.
+- The pool reward state is brought up to now. The emission must have been set and must have ended, meaning the last update time equals the end time and is above 0.
+- The amount is the seconds counted with zero pool liquidity times `emission_per_second`, divided by 2^64, rounded down. The counter is reset to 0 and the amount is checked against `min_amount` after the transfer fee.
+- If the amount is 0 the call returns without moving tokens and without an event. Otherwise the vault pays the full amount, the receiver gets it minus the Token 2022 transfer fee, and a memo is written first if the receiver requires incoming transfer memos.
+- The slot only counts as finished for `set_reward_emission` after this counter is 0, so withdraw before starting a new emission.
+
+#### Events
+
+[`EvtWithdrawIneligibleReward`](/developer-guides/dlmm-pro/program/events#evtwithdrawineligiblereward) is emitted only when the amount is above 0.
+
+#### Errors
+
+| Error | Cause |
+| --- | --- |
+| `ActionDisabled` | The `RewardManagement` action group is disabled in the circuit breaker. |
+| `PoolAuthorityMustBeReadOnly` | `pool_authority` was passed writable. |
+| `InvalidPoolType` | The pool does not have the LiquidityMining extension. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
+| `InvalidRewardIndex` | `index` is not 0 or 1. |
+| `RewardUninitialized` | The slot is not initialized. With the derived reward vault the call fails earlier with the Anchor error `AccountNotInitialized` (3012), because the vault does not exist. |
+| `InvalidRewardMint` | `reward_mint` is not the mint of the slot. |
+| `InvalidRewardVault` | `reward_vault` is not the vault of the slot. |
+| `InvalidPermission` | `authority` is not the authority of the slot. |
+| `InvalidRewardState` | No emission was ever set, or it has not ended yet. |
+| `ExceededSlippage` | The amount after the transfer fee is below `min_amount`. |
+| `MissingRemainingAccountForTransferHook` | A mint in a transfer has a transfer hook program and no transfer hook slice with accounts of the matching type was passed. |
+| `NoTransferHookProgram` | A transfer hook slice with accounts was passed for a mint that has no transfer hook program. |
+| `InvalidRemainingAccountSlice` | A slice has an `accounts_type` that this instruction does not accept. |
+| `DuplicatedRemainingAccountTypes` | Two slices with accounts share the same `accounts_type`. |
+| `InsufficientRemainingAccounts` | A slice `length` is larger than the number of remaining accounts left. |
+
+#### SDK
+
+`client.reward.withdrawIneligibleRewards`.

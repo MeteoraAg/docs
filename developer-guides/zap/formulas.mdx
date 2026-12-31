@@ -1,0 +1,163 @@
+---
+title: "Zap Formulas"
+sidebarTitle: "Formulas"
+description: "Work out what a zap deposits or swaps on DAMM v2, DLMM and DLMM Pro and which slippage settings protect you."
+---
+
+These formulas show what a [zap](/helper-products/zap/what-is-zap) swaps and deposits, and which settings stop it at a price you do not want. Amounts round down unless noted, and DAMM v2, DLMM and DLMM Pro do the pool math.
+
+## Zap Out Amount
+
+A wallet holds 1,000 TOKEN, a withdrawal adds 5,000 and the zap out is set to 50% with a cap of 2,000. Zap sees an increase of 5,000, takes 50% of it (2,500) and swaps 2,000 because of the cap. The other 4,000 TOKEN stay in the wallet.
+
+```math
+\text{increase} = \text{balance after} - \text{balance before}
+```
+
+```math
+\text{swap amount} =
+\min\left(
+\left\lfloor\frac{\text{increase} \times \text{percentage}}{100}\right\rfloor,
+\text{cap}
+\right)
+```
+
+| Setting | Effect | Limit |
+| --- | --- | --- |
+| Share to swap (`percentageToZapOut`) | Swaps this share of what arrived. At 100, all of it up to the cap. | 1 to 100 |
+| Cap (`maxSwapAmount`) | Never swaps more than this. | Any amount |
+
+If the balance did not go up, Zap succeeds without swapping.
+
+## Slippage Settings
+
+Set these from a fresh quote. A setting that is too loose accepts a worse price, and one that is too tight fails the transaction.
+
+| Setting (SDK name) | Applies to | What it limits | Example |
+| --- | --- | --- | --- |
+| Price move before the deposit (`maxSqrtPriceChangeBps`) | DAMM v2 zap in | How far the pool price may move from your quote | 100 allows about 2% |
+| Price move after the swap (`maxSqrtPricePostSwapChangeBps`) | DAMM v2 zap in | The same, including the zap's own swap | 150 allows about 3% |
+| Least liquidity added (`minLiquidity`) | DAMM v2 zap in | A deposit smaller than quoted. Not set by default | 99% of a simulated result |
+| Active bin move (`maxActiveBinSlippage`) | DLMM zap in | How many bins the price may move | 5 bins at bin step 25 is about 1.26% |
+| Tick move (`maxTickSlippage`) | DLMM Pro zap in | How many ticks the price may move | 100 ticks is about 1% |
+| Least multiplier (`minMultiplier`) | DLMM Pro zap in | A deposit smaller than quoted. Not set by default | 99% of the estimate |
+| Swap slippage (`slippageBps`, `swapSlippageBps`) | Swaps built for a zap in | How far a swap may fall short of its quote | 150 is 1.5% |
+| Minimum output (`minimumSwapAmountOut`) | Zap out through a Meteora pool | The least you receive | 1% under a quote of 4.925126 SOL is 4.875875 SOL |
+| Fee bounds (`feeLimit`) | Crossed limit order | The swap fee and transfer fees you accept | No bound unless set |
+
+<Warning>
+  A zap out changes only the input amount of the swap you give it. The minimum output stays as written in that swap, so set it for the amount you expect to swap. A minimum of 0 accepts any output.
+</Warning>
+
+Three limits of these settings:
+
+- The swap inside a DAMM v2 zap in has no minimum output of its own. The price bound after the swap and the least liquidity protect it.
+- `maxTickSlippage` alone does not protect the size of a DLMM Pro deposit. When a range edge sits within a few ticks of the price, a small move can change the multiplier many times over, and the zap in still succeeds with less liquidity. Set `minMultiplier` too.
+- A slippage setting guards against movement after your quote. It does not make a bad quote good, so check the quoted price first.
+
+## DAMM v2 Price Checks and Swap Size
+
+The DAMM v2 bounds are on the square root of the price:
+
+```math
+\text{price move bps}
+=
+\left\lceil
+\frac{|\sqrt{P_\text{pool}} - \sqrt{P_\text{quoted}}| \times 10{,}000}
+{\sqrt{P_\text{quoted}}}
+\right\rceil
+```
+
+Zap checks it before the first deposit and again after its own swap. The zap fails when the move is above the bound of that check.
+
+Zap first deposits what fits the pool ratio. It then swaps part of the token left over through the same pool and deposits again. It searches for the swap size in up to 20 steps and stops when the two sides are within 0.1% of the pool ratio, so a small remainder can stay in the wallet. In the [10 SOL example](/helper-products/zap/what-is-zap#turn-10-sol-into-a-position), the swap moves this measure by 50 bps (about 1% in price), so a bound of 40 after the swap fails it. If no swap size works, Zap keeps the first deposit and leaves the rest in the wallet.
+
+## Token 2022 Transfer Fees
+
+Zap sizes every deposit from what arrives after the mint's transfer fee in the current epoch:
+
+```math
+\text{net amount} = \text{amount sent} - \text{transfer fee}
+```
+
+## DLMM Range
+
+The range is set in bins around the active bin, the bin that holds the current price. The [position limits](/helper-products/zap/supported-flows#limits) set how many bins it can cover.
+
+```math
+\text{lower bin} = \text{active bin} + \text{lowest offset}
+```
+
+```math
+\text{bins} = \text{highest offset} - \text{lowest offset} + 1
+```
+
+Token Y goes into the bins below the price and token X into the bins above it. You choose which of the two the active bin takes.
+
+## DLMM Strategy Shapes
+
+| Shape | How each side is spread | Pick it when |
+| --- | --- | --- |
+| Spot | Evenly. Each bin holds about the same value | You want broad, even coverage |
+| Curve | More near the current price | You expect the price to stay close |
+| Bid Ask | More toward the edges of the range | You expect larger swings |
+
+Each side spreads its own amount. Unequal amounts give two sides of different height, and a range entirely above or below the price takes only one token.
+
+## DLMM Pro Multiplier
+
+A DLMM Pro position is a set of price ranges with a weight from 1 to 255 each. Zap picks the largest multiplier that both of your balances can fund, after transfer fees:
+
+```math
+\text{liquidity}_i = \text{multiplier} \times \text{weight}_i
+```
+
+For example, the pool tick is 0 (price 1). The shape is a wide range from tick -1,000 to 1,000 with weight 1, plus a narrow range from tick -200 to 200 with weight 2. You hold 1,000 X and 600 Y.
+
+| Range | X deposited | Y deposited |
+| --- | --- | --- |
+| Wide, weight 1 | about 426.1 | about 426.1 |
+| Narrow, weight 2 | about 173.9 | about 173.9 |
+| Total | about 600 | about 600 |
+
+Y runs out first, so about 400 X is left over. A range above the price takes only token X, one below it takes only token Y and one that contains it takes both. The zap fails when the balances are too small to add any liquidity.
+
+## DLMM Pro Leftover Ranges
+
+You can give the zap one extra range on each side for the token that is left. Only the side with a leftover is opened: above the price for token X, below it for token Y. In the example above, the 400 X would go into the range above the price.
+
+The edge next to the price can be fixed, or follow the pool price at the moment of the zap in. A following edge survives price moves within your tick slippage, but a move toward the far edge makes the range narrower, and the zap fails if no room is left.
+
+A range weight is 1 to 255, and ticks run from -443,636 to 443,636. See the [position limits](/helper-products/zap/supported-flows#limits) and the [transaction limits](/developer-guides/zap/program/instructions#transaction-limits).
+
+## Crossed Limit Order Amounts
+
+A crossed limit order swaps up to the order price, then rests what is left as a limit order at that price:
+
+```math
+\text{remainder} = \text{amount} - \text{filled amount}
+```
+
+```math
+\text{order amount} = \text{remainder} - \text{transfer fee}
+```
+
+The swap has no minimum output. The order price bounds the price of the fill, and fees come on top of it, bounded only by your fee bounds. When the pool price has already reached the order price, Zap skips the swap and places the whole amount as a limit order.
+
+| After the swap | Result |
+| --- | --- |
+| Nothing is left | The order is filled. No limit order is placed |
+| Some is left and the price reached the order price | The rest is placed as a limit order |
+| Some is left and the swap stopped short | The transaction fails. With partial fill allowed (`allowPartialFill`), the fill is kept and the rest stays in the wallet. A swap that filled nothing fails either way |
+| What is left would be taken entirely by the transfer fee | No order is placed. The transaction fails if nothing was filled |
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Supported Flows" icon="plug" iconType="solid" href="/helper-products/zap/supported-flows">
+    What you can zap, from what and into what.
+  </Card>
+  <Card title="Instruction Reference" icon="list" iconType="solid" href="/developer-guides/zap/program/instructions">
+    Arguments, accounts, checks and errors of every instruction.
+  </Card>
+</CardGroup>
