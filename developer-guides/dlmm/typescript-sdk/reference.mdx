@@ -4,7 +4,7 @@ sidebarTitle: "Reference"
 description: "Look up the real signature of any @meteora-ag/dlmm method, from pool creation and swaps to rebalancing and limit orders."
 ---
 
-Every method and export of `@meteora-ag/dlmm` 2.0.1. To learn the SDK, start with [Getting Started](/developer-guides/dlmm/typescript-sdk/getting-started). The package exports the `DLMM` class as its default export, plus helper modules, constants, IDL types, account filters, the generated program client and low-level wrappers.
+Every method and export of `@meteora-ag/dlmm` 2.0.2. To learn the SDK, start with [Getting Started](/developer-guides/dlmm/typescript-sdk/getting-started). The package exports the `DLMM` class as its default export, plus helper modules, constants, IDL types, account filters, the generated program client and low-level wrappers.
 
 ```typescript
 import DLMM, {
@@ -574,8 +574,8 @@ interface DlmmInstance {
 
 | Method | Description |
 | --- | --- |
-| `increasePositionLength(position, side, length, funder, owner, allowParallelExecution?)` | Extends the lower or upper side, up to `POSITION_MAX_LENGTH`. |
-| `decreasePositionLength(position, side, length, owner, allowParallelExecution?)` | Shrinks an empty lower or upper segment. The position keeps at least one bin. |
+| `increasePositionLength(position, side, length, funder, owner, allowParallelExecution?)` | Extends the lower or upper side, up to `POSITION_MAX_LENGTH`. Returns an empty array when there is nothing to add. |
+| `decreasePositionLength(position, side, length, owner, allowParallelExecution?)` | Shrinks an empty lower or upper segment. The position keeps at least one bin. Returns an empty array when there is nothing to remove. |
 | `closePosition({ owner, position })` | Closes an empty position with `closePosition2`. Fails with `NonEmptyPosition` otherwise. |
 | `closePositionIfEmpty({ owner, position })` | Closes only when empty and does nothing otherwise, without an error. |
 | `enablePositionPermissionlessClaimFee({ position, owner })` | Sets the position permission bit for permissionless fee claiming. |
@@ -591,14 +591,14 @@ interface DlmmInstance {
     funder: TransactionSigner,
     owner: TransactionSigner,
     allowParallelExecution?: boolean /* = true */,
-  ): Promise<{ instructions: Instruction[] }[] | undefined>;
+  ): Promise<{ instructions: Instruction[] }[]>;
   decreasePositionLength(
     position: Address,
     side: ResizeSide,
     length: number,
     owner: TransactionSigner,
     allowParallelExecution?: boolean /* = true */,
-  ): Promise<{ instructions: Instruction[] }[] | undefined>;
+  ): Promise<{ instructions: Instruction[] }[]>;
   closePosition(params: {
     owner: TransactionSigner;
     position: LbPosition;
@@ -626,7 +626,7 @@ A deposit or partial withdrawal fails with `InvalidMinimumLiquidity` if it leave
 | `initializeMultiplePositionAndAddLiquidityByStrategy(...)` | `Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse>` | Splits a range into positions of up to `POSITION_MAX_LENGTH` bins and returns grouped instructions. |
 | `initializeMultiplePositionAndAddLiquidityByStrategy2(...)` | `Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse2>` | Current multi-position path. Supports extended positions and an optional address lookup table, and returns groups of instructions. |
 | `addLiquidityByStrategy(params)` | `Promise<{ instructions }>` | Adds liquidity to an existing position using `addLiquidityByStrategy2`. |
-| `addLiquidityByStrategyChunkable(params)` | `Promise<{ instructions }[]>` | Adds strategy liquidity over several transactions through `rebalance_liquidity`, which can also grow the position. |
+| `addLiquidityByStrategyChunkable(params)` | `Promise<{ instructions }[]>` | Adds strategy liquidity over several transactions through `rebalance_liquidity`, which can also grow the position. When the deposit reaches bins outside the position, send the transactions in the returned order. |
 
 ```typescript
 interface DlmmInstance {
@@ -669,7 +669,7 @@ The single-position params are these. `positionPubKey` is a new signer when the 
 | `totalXAmount`, `totalYAmount` | `bigint` |
 | `strategy` | `StrategyParameters` |
 | `user` | `TransactionSigner` |
-| `slippage` | `number`, in percent. How far the price may move before the deposit fails. Pass it on every deposit |
+| `slippage` | `number`, in percent. How far the active bin may move before the deposit fails. `0` allows no movement. The default is 3 bins |
 
 ### Weight-Based Liquidity
 
@@ -1016,7 +1016,7 @@ Seed liquidity helpers are for launch/operator workflows and return instruction 
 | Field | Description |
 | --- | --- |
 | `sendPositionOwnerTokenProveIxs` | Optional owner proof instructions. |
-| `initializeBinArraysAndPositionIxs` | Grouped setup instructions. |
+| `initializeBinArraysAndPositionIxs` | Grouped setup instructions, including the operator's token Y account when a deposit needs it. Send them before the deposits. |
 | `addLiquidityIxs` | Grouped deposit instructions. |
 | `costBreakdown` | Estimated rent/lamport costs. |
 
@@ -1115,10 +1115,11 @@ Internally, transaction builders use:
 
 ```typescript
 interface DlmmInstance {
-  getPotentialToken2022IxDataAndAccounts(
-    actionType: ActionType,
-    rewardIndex?: number,
-  ): { slices: RemainingAccountsInfoSlice[]; accounts: AccountMeta[] };
+  getTransferHookAccounts(
+    owner: Address,
+    directionX: TransferDirection /* "toPool" | "fromPool" | "both" */,
+    directionY: TransferDirection,
+  ): Promise<{ slices: RemainingAccountsInfoSlice[]; accounts: AccountMeta[] }>;
 }
 ```
 
@@ -1126,7 +1127,9 @@ This returns `RemainingAccountsInfoSlice[]` and account metas for Token 2022 tra
 
 | Helper | Description |
 | --- | --- |
-| `getPotentialToken2022IxDataAndAccounts(actionType, rewardIndex?)` | Instance helper that returns remaining-account slices and metas for Token 2022 transfer hooks used by liquidity, swap, fee and reward flows. |
+| `getTransferHookAccounts(owner, directionX, directionY)` | Instance helper that returns the slices and accounts of the transfer hooks for moving both tokens between the pool and the associated token accounts of `owner`. Pass `"both"` for an instruction that can move a token either way. Added in `2.0.2`. |
+| `getPotentialToken2022IxDataAndAccounts(actionType, rewardIndex?)` | Deprecated from `2.0.2`. Use `getTransferHookAccounts`. |
+| `resolveTransferHook(rpc, mint, { source, destination, authority, recipient? })` | Resolves the transfer hook accounts of one transfer. Pass `recipient`, the owner of `destination`, when the transaction can create that account. Added in `2.0.2`. |
 | `calculateTransferFeeIncludedAmount(amount, mint, epoch)` | Grosses up an amount so the receiver gets the intended net amount after transfer fee. |
 | `calculateTransferFeeExcludedAmount(amount, mint, epoch)` | Calculates net amount after transfer fee. |
 | `getExtraAccountMetasForTransferHook(rpc, mintAddress, mintAccountInfo)` | Reads the extra account metas of the transfer hook for one mint. |
@@ -1173,9 +1176,11 @@ The `derive*` functions are async, take the program address as their last argume
 | --- | --- |
 | `wrapPosition` | Wraps raw account data in a position wrapper. |
 | `getBinArrayIndexesCoverage`, `getBinArrayKeysCoverage`, `getBinArrayAccountMetasCoverage` | Derive bin array coverage for ranges. |
+| `getPositionBinsWithLiquidity` | Returns the bins of a position that hold liquidity, fees or rewards. Added in `2.0.2`. |
 | `getPositionLowerUpperBinIdWithLiquidity` | Trims a position range to bins with liquidity. |
 | `isPositionNoFee`, `isPositionNoReward` | Checks whether processed position data has claimable fees/rewards. |
 | `chunkBinRangeIntoExtendedPositions`, `chunkBinRange`, `chunkPositionBinRange` | Splits bin ranges for transaction and dynamic-position limits. |
+| `chunkBinIds` | Groups ascending bin IDs into ranges of up to 70 bins. No range covers a bin array that holds none of the bins. Added in `2.0.2`. |
 | `calculatePositionSize`, `getPositionRentExemption`, `getPositionExpandRentExemption` | Rent and account-size helpers. |
 | `getExtendedPositionBinCount`, `decodeExtendedPosition` | Dynamic position data helpers. |
 
@@ -1243,7 +1248,7 @@ The `derive*` functions are async, take the program address as their last argume
 | `buildLiquidityStrategyParameters` | Builds rebalance liquidity strategy parameters. |
 | `buildBitFlagAndNegateStrategyParameters` | Encodes rebalance deposit/withdraw flags. |
 | `getAmountInBinsBidSide`, `getAmountInBinsAskSide`, `toAmountIntoBins` | Convert rebalance amounts into per-bin values. |
-| `getRebalanceBinArrayIndexesAndBitmapCoverage` | Computes bin array coverage and bitmap extension requirements for rebalance. |
+| `getRebalanceBinArrayIndexesAndBitmapCoverage` | Computes bin array coverage and bitmap extension requirements for rebalance. Pass `RebalancePosition.expandedBinRanges`, the bins that the rebalance adds, as the last parameter to count their bin arrays too. |
 
 ### Low-Level Export Notes
 
